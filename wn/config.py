@@ -4,7 +4,7 @@ import dataclasses
 import json
 import os
 import tempfile
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from wn.backends.utm import DEFAULT_UTMCTL_PATH, DEFAULT_VM_NAME
 from wn.errors import WnError
@@ -16,6 +16,15 @@ CONFIG_RELATIVE_PATH = os.path.join(CONFIG_DIRECTORY, "config.json")
 
 class ConfigError(WnError):
 	"""Raised when the config file cannot be read or has bad values."""
+
+
+@dataclasses.dataclass(frozen=True)
+class VMSettings:
+	camera: bool = False
+	battery_sync: bool = True
+	screen_size: Optional[str] = None
+	battery_file: Optional[str] = None
+	qmp_socket: Optional[str] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -33,25 +42,36 @@ class Config:
 	battery_file: Optional[str] = None
 	camera: bool = False
 	shares: Tuple[Share, ...] = ()
+	default_vm: Optional[str] = None
+	vms: Dict[str, VMSettings] = dataclasses.field(default_factory=dict)
+
+	def vm(self, name):
+		"""Return the settings of VM ``name``, or the defaults when the config does not list it."""
+		return self.vms.get(name, VMSettings())
 
 
 FIELD_TYPES = {
-	"vm_name": (str,),
 	"backend": (str,),
 	"utmctl_path": (str,),
-	"qmp_socket": (str, type(None)),
 	"key_delay_ms": (int,),
 	"keygrab_binary": (str, type(None)),
 	"keygrab_keycodes": (str, type(None)),
 	"keygrab_send_repeats": (bool,),
-	"screen_size": (str, type(None)),
-	"battery_sync": (bool,),
-	"battery_file": (str, type(None)),
-	"camera": (bool,),
 	"shares": (list,),
+	"default_vm": (str, type(None)),
+	"vms": (dict,),
+}
+VM_FIELD_TYPES = {
+	"camera": (bool,),
+	"battery_sync": (bool,),
+	"screen_size": (str, type(None)),
+	"battery_file": (str, type(None)),
+	"qmp_socket": (str, type(None)),
 }
 OBSOLETE_FIELDS = ("qmp_port", "qmp_session_port")
-PATH_FIELDS = ("utmctl_path", "qmp_socket", "keygrab_binary", "keygrab_keycodes", "battery_file")
+PATH_FIELDS = ("utmctl_path", "keygrab_binary", "keygrab_keycodes")
+VM_PATH_FIELDS = ("battery_file", "qmp_socket")
+VM_NAME_FORBIDDEN = "/"
 REMOVE_SETTING = object()
 
 
@@ -69,15 +89,43 @@ def _read_json(path):
 		raise ConfigError("cannot read {}: {}".format(path, error)) from None
 
 
+def _has_type(value, allowed_types):
+	return isinstance(value, allowed_types) and (not isinstance(value, bool) or bool in allowed_types)
+
+
+def check_vm_name(name, path=None):
+	"""Raise ConfigError when ``name`` cannot be a key in vms."""
+	if not name or VM_NAME_FORBIDDEN in name:
+		raise ConfigError("{}: vms: the VM name '{}' must not be empty or contain '/'".format(path or config_path(), name))
+
+
+def _vm_problem(path, name, entry):
+	if not isinstance(entry, dict):
+		return "{}: vms.{} must be an object".format(path, name)
+	for key, value in entry.items():
+		if key not in VM_FIELD_TYPES:
+			return "{}: vms.{}: unknown setting '{}'. Known settings: {}".format(path, name, key, ", ".join(VM_FIELD_TYPES))
+		if not _has_type(value, VM_FIELD_TYPES[key]):
+			return "{}: vms.{}: setting '{}' has the wrong type".format(path, name, key)
+	return None
+
+
 def _validate(path, values):
 	if not isinstance(values, dict):
 		raise ConfigError("{} must contain a JSON object".format(path))
 	for key, value in values.items():
 		if key not in FIELD_TYPES:
 			raise ConfigError("{}: unknown setting '{}'. Known settings: {}".format(path, key, ", ".join(FIELD_TYPES)))
-		allowed_types = FIELD_TYPES[key]
-		if not isinstance(value, allowed_types) or (isinstance(value, bool) and bool not in allowed_types):
+		if not _has_type(value, FIELD_TYPES[key]):
 			raise ConfigError("{}: setting '{}' has the wrong type".format(path, key))
+	for name, entry in values.get("vms", {}).items():
+		check_vm_name(name, path)
+		problem = _vm_problem(path, name, entry)
+		if problem:
+			raise ConfigError(problem)
+	default = values.get("default_vm")
+	if default is not None and default not in values.get("vms", {}):
+		raise ConfigError("{}: default_vm '{}' is not in vms".format(path, default))
 	if "shares" in values:
 		problems = split_shares(path, values["shares"])[1]
 		if problems:
@@ -91,6 +139,27 @@ def _read_values(path):
 	return values
 
 
+def _vm_settings(entry):
+	values = dict(entry)
+	for field in VM_PATH_FIELDS:
+		if values.get(field):
+			values[field] = os.path.expanduser(values[field])
+	return VMSettings(**values)
+
+
+def _effective_default(config):
+	if config.default_vm is not None:
+		return config.default_vm
+	if len(config.vms) == 1:
+		return next(iter(config.vms))
+	return DEFAULT_VM_NAME
+
+
+def _with_derived_fields(config):
+	name = _effective_default(config)
+	return dataclasses.replace(config, vm_name=name, **dataclasses.asdict(config.vm(name)))
+
+
 def _build(path, values):
 	_validate(path, values)
 	for field in PATH_FIELDS:
@@ -98,7 +167,8 @@ def _build(path, values):
 			values[field] = os.path.expanduser(values[field])
 	if "shares" in values:
 		values["shares"] = tuple(Share(**item) for item in values["shares"])
-	return Config(**values)
+	vms = {name: _vm_settings(entry) for name, entry in values.pop("vms", {}).items()}
+	return _with_derived_fields(Config(vms=vms, **values))
 
 
 def load_config(path=None):
@@ -128,9 +198,7 @@ def load_config_skipping_bad_shares(path=None):
 def update_config_file(values, path=None):
 	"""Write ``values`` into the config file and keep every other setting. Create the file when it is missing. A value of REMOVE_SETTING removes that setting."""
 	path = path or config_path()
-	current = _read_json(path) if os.path.exists(path) else {}
-	if not isinstance(current, dict):
-		raise ConfigError("{} must contain a JSON object".format(path))
+	current = _current_values(path)
 	for key, value in values.items():
 		if value is REMOVE_SETTING:
 			current.pop(key, None)
@@ -147,3 +215,47 @@ def update_config_file(values, path=None):
 			os.unlink(config_file.name)
 			raise
 	os.replace(config_file.name, path)
+
+
+def _current_values(path):
+	current = _read_json(path) if os.path.exists(path) else {}
+	if not isinstance(current, dict):
+		raise ConfigError("{} must contain a JSON object".format(path))
+	return current
+
+
+def update_vm_settings(name, values, path=None):
+	"""Write ``values`` into the entry of VM ``name`` in vms, and create the entry when it is missing. The first VM in vms becomes the default VM."""
+	path = path or config_path()
+	check_vm_name(name, path)
+	vms = dict(_current_values(path).get("vms") or {})
+	update = {}
+	if not vms:
+		update["default_vm"] = name
+	vms[name] = dict(vms.get(name, {}), **values)
+	update["vms"] = vms
+	update_config_file(update, path)
+
+
+def set_default_vm(name, path=None):
+	update_config_file({"default_vm": name}, path)
+
+
+def remove_vm_settings(name, path=None):
+	"""Remove VM ``name`` and its shares from the config. When it was the default VM, the last VM left becomes the default, or the default is cleared when more than one is left."""
+	path = path or config_path()
+	current = _current_values(path)
+	vms = dict(current.get("vms") or {})
+	vms.pop(name, None)
+	shares = [item for item in current.get("shares", []) if not (isinstance(item, dict) and item.get("vm") == name)]
+	update = {"vms": vms, "shares": shares or REMOVE_SETTING}
+	if current.get("default_vm") == name:
+		update["default_vm"] = next(iter(vms)) if len(vms) == 1 else REMOVE_SETTING
+	update_config_file(update, path)
+
+
+def agent_has_work(config):
+	"""Return True when a VM in the config has battery_sync or camera on, or has shares, so the agent has something to serve."""
+	if any(settings.battery_sync or settings.camera for settings in config.vms.values()):
+		return True
+	return any(share.vm in config.vms for share in config.shares)

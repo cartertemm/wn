@@ -10,7 +10,7 @@ from unittest import mock
 
 from fakes import FakeBackend, FakeClock, write_config
 from wn.backends.utm import UnknownVMError, UTMCtlError
-from wn.config import REMOVE_SETTING, ConfigError, load_config, update_config_file
+from wn.config import REMOVE_SETTING, ConfigError, load_config, update_config_file, update_vm_settings
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, ShareTools
 from wn.guest_runner import GuestError
 from wn import share_commands
@@ -394,13 +394,13 @@ class AgentTests(ShareCommandTestCase):
 		self.assertEqual(self.installs, [])
 
 	def test_a_stopped_agent_with_nothing_to_do_is_left_to_launchd(self):
-		update_config_file({"battery_sync": False})
+		update_vm_settings("Windows", {"battery_sync": False})
 		self.commands(agent_running=lambda: False).add_share(self.mac_folder, VM_PATH)
 		self.assertEqual(self.installs, [])
 		self.assertEqual(len(load_config().shares), 1)
 
 	def test_a_stopped_agent_waits_long_enough_for_a_launchd_restart(self):
-		update_config_file({"battery_sync": False})
+		update_vm_settings("Windows", {"battery_sync": False})
 		os.remove(self.paths.state_file)
 		real_read = share_commands.read_mac_state
 
@@ -1409,13 +1409,13 @@ class RemoveTests(SavedShareTestCase):
 
 	def test_the_last_unshare_removes_the_shares_setting(self):
 		other = self.make_mac_folder("Other")
-		update_config_file({"battery_sync": False})
+		update_vm_settings("Windows", {"battery_sync": False})
 		self.save(self.share(), self.share("Other", mac_path=other, vm_path="C:\\Other", port=FIRST_PORT + 1))
 		self.guest_reports({})
 		self.remove()
 		self.assertEqual([item["name"] for item in json.loads(self.config_text())["shares"]], ["Other"])
 		self.remove("Other")
-		self.assertEqual(json.loads(self.config_text()), {"battery_sync": False})
+		self.assertEqual(json.loads(self.config_text()), {"default_vm": "Windows", "vms": {"Windows": {"battery_sync": False}}})
 
 	def test_cleanup_runs_only_after_the_last_share(self):
 		other = self.make_mac_folder("Other")

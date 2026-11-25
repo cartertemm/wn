@@ -15,7 +15,7 @@ from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME
 from wn.battery_file import battery_writer, prepare_battery_file
 from wn.battery_sync import run_battery_command
-from wn.config import config_path, load_config, load_config_skipping_bad_shares, update_config_file
+from wn.config import agent_has_work, config_path, load_config, load_config_skipping_bad_shares, update_vm_settings
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
@@ -23,7 +23,7 @@ from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
 from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, SetupOptions
 from wn.share_commands import ShareCommands
-from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY, shares_for_vm
+from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
 from wn.unattend import DEFAULT_EDITION, GENERIC_PRODUCT_KEYS
 from wn.utm_config import (
@@ -39,7 +39,6 @@ from wn.utm_config import (
 	_bundle_vm_name,
 	argument_units,
 	battery_file_for_bundle,
-	camera_socket_file,
 	update_additional_arguments,
 )
 
@@ -470,21 +469,17 @@ def run_update_vm_args(context):
 
 def _update_camera_setting(context, bundle):
 	camera = context.arguments.camera
-	config = context.config
-	bundle_vm_name = _bundle_vm_name(bundle)
-	if bundle_vm_name != config.vm_name and os.path.exists(config_path()):
-		context.print("Warning: the agent serves VM '{}', so update-vm-args left camera in {} as it was".format(config.vm_name, config_path()))
+	vm_name = _bundle_vm_name(bundle)
+	if vm_name not in context.config.vms:
+		context.print("Warning: VM '{0}' is not in vms in {1}, so update-vm-args did not set camera for it. Run wn default {0} to add it".format(vm_name, config_path()))
+		return
+	update_vm_settings(vm_name, {"camera": camera})
+	if camera:
+		context.print("Set camera to true in {}. Run python3 -m wn agent --install so the agent starts wn-camera".format(config_path()))
+	elif agent_has_work(load_config()):
+		context.print("Set camera to false in {}. Run python3 -m wn agent --install so the agent stops wn-camera".format(config_path()))
 	else:
-		update_config_file({"camera": camera})
-		if camera:
-			context.print("Set camera to true in {}. Run python3 -m wn agent --install so the agent starts wn-camera".format(config_path()))
-		elif config.battery_sync or shares_for_vm(config.shares, config.vm_name):
-			context.print("Set camera to false in {}. Run python3 -m wn agent --install so the agent stops wn-camera".format(config_path()))
-		else:
-			context.print("Set camera to false in {}. battery_sync is also false, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(config_path()))
-	if camera and bundle_vm_name != config.vm_name:
-		context.print("Warning: the VM listens on {}, but the agent connects to {}. Set vm_name in {}".format(
-			camera_socket_file(bundle_vm_name), camera_socket_file(config.vm_name), config_path()))
+		context.print("Set camera to false in {}. No VM has battery_sync, camera, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(config_path()))
 
 
 def _argument_lines(arguments):
@@ -614,7 +609,6 @@ def run_setup(context):
 		downloads_dir=arguments.downloads_dir,
 		battery=not arguments.no_battery,
 		camera=not arguments.no_camera,
-		battery_file=context.config.battery_file,
 		**answers
 	)
 	Installer(options, context.stdout).run()

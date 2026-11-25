@@ -9,6 +9,7 @@ from fakes import FakeClock, share_item, short_temporary_directory
 from test_efivars import secure_flash
 from wn.backend import VMStatus
 from wn.backends.utm import UTMCtlError
+from wn.config import ConfigError, update_vm_settings
 from wn.downloads import Downloads
 from wn.efivars import EFI_IMAGE_SECURITY_DATABASE_GUID, find, parse_signature_lists, qcow2_image, read_flash
 from wn.authenticode import file_authenticode_sha256
@@ -242,24 +243,6 @@ class RunTests(InstallerTestCase):
 		self.assertIn(os.path.join(self.group_container, "wn-battery-Windows.bin"), output)
 		self.assertNotIn("Warning", output)
 
-	def test_warns_when_the_agent_writes_another_file(self):
-		path = os.path.join(self.directory.name, ".config", "wn", "config.json")
-		os.makedirs(os.path.dirname(path))
-		with open(path, "w") as config_file:
-			json.dump({"vm_name": "Other"}, config_file)
-		self.installer().run()
-		self.assertIn("Warning: the VM reads", self.output.getvalue())
-
-	def test_warns_when_the_agent_uses_another_camera_socket(self):
-		path = os.path.join(self.directory.name, ".config", "wn", "config.json")
-		os.makedirs(os.path.dirname(path))
-		with open(path, "w") as config_file:
-			json.dump({"vm_name": "Other"}, config_file)
-		self.installer(battery=False).run()
-		output = self.output.getvalue()
-		self.assertIn("Warning: the VM listens on {}, but the agent connects to {}".format(
-			os.path.join(self.group_container, "wn-Windows-camera.sock"), os.path.join(self.group_container, "wn-Other-camera.sock")), output)
-
 	def test_no_battery(self):
 		self.installer(battery=False, camera=False).run()
 		arguments = self.bundle_config()["QEMU"]["AdditionalArguments"]
@@ -290,30 +273,18 @@ class RunTests(InstallerTestCase):
 		self.assertNotIn("Click Allow", self.output.getvalue())
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
 			config = json.load(config_file)
-		self.assertFalse(config["camera"])
-		self.assertTrue(config["battery_sync"])
+		self.assertEqual(config["vms"]["Windows"], {"camera": False, "battery_sync": True})
 
 	def test_camera_without_battery_turns_battery_sync_off(self):
 		self.installer(battery=False).run()
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
 			config = json.load(config_file)
-		self.assertTrue(config["camera"])
-		self.assertFalse(config["battery_sync"])
+		self.assertEqual(config["vms"]["Windows"], {"camera": True, "battery_sync": False})
 
-	def test_no_battery_and_no_camera_leave_the_agent_settings_alone(self):
+	def test_no_battery_and_no_camera_register_the_vm_with_both_off(self):
 		self.installer(battery=False, camera=False).run()
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
-			self.assertEqual(json.load(config_file), {"backend": "utm", "vm_name": "Windows"})
-
-	def test_other_vm_keeps_the_agent_settings(self):
-		path = os.path.join(self.directory.name, ".config", "wn", "config.json")
-		os.makedirs(os.path.dirname(path))
-		with open(path, "w") as config_file:
-			json.dump({"vm_name": "Other", "battery_sync": True}, config_file)
-		self.installer(battery=False).run()
-		with open(path) as config_file:
-			self.assertEqual(json.load(config_file), {"vm_name": "Other", "battery_sync": True})
-		self.assertIn("Warning: the agent serves VM 'Other', so wn setup left camera and battery_sync in {} as they were".format(path), self.output.getvalue())
+			self.assertEqual(json.load(config_file), {"default_vm": "Windows", "vms": {"Windows": {"camera": False, "battery_sync": False}}})
 
 	def test_no_battery_and_no_camera_with_the_agent_installed_says_how_to_remove_it(self):
 		agent_path = os.path.join(self.directory.name, "Library", "LaunchAgents", "com.wn.agent.plist")
@@ -322,14 +293,14 @@ class RunTests(InstallerTestCase):
 		self.installer(battery=False, camera=False).run()
 		self.assertIn("If you no longer want the wn agent, run python3 -m wn agent --uninstall", self.output.getvalue())
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
-			self.assertEqual(json.load(config_file), {"backend": "utm", "vm_name": "Windows"})
+			self.assertEqual(json.load(config_file), {"default_vm": "Windows", "vms": {"Windows": {"camera": False, "battery_sync": False}}})
 
 	def test_no_battery_and_no_camera_with_shares_does_not_suggest_uninstall(self):
 		share = share_item()
 		config_file_path = os.path.join(self.directory.name, ".config", "wn", "config.json")
 		os.makedirs(os.path.dirname(config_file_path))
 		with open(config_file_path, "w") as config_file:
-			json.dump({"vm_name": "Windows", "shares": [share]}, config_file)
+			json.dump({"default_vm": "Other", "vms": {"Other": {"battery_sync": False}}, "shares": [dict(share, vm="Other")]}, config_file)
 		agent_path = os.path.join(self.directory.name, "Library", "LaunchAgents", "com.wn.agent.plist")
 		os.makedirs(os.path.dirname(agent_path))
 		open(agent_path, "w").close()
@@ -370,19 +341,27 @@ class RunTests(InstallerTestCase):
 		self.assertEqual(self.fetch_calls, [("/dl", False)])
 		self.assertIsNone(self.payload_calls[0][3])
 
-	def test_writes_config_when_absent(self):
-		self.installer(name="Windows").run()
+	def config_values(self):
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
-			self.assertEqual(json.load(config_file), {"backend": "utm", "vm_name": "Windows", "camera": True, "battery_sync": True})
+			return json.load(config_file)
 
-	def test_keeps_existing_config(self):
+	def test_registers_the_first_vm_as_the_default(self):
+		self.installer(name="Windows").run()
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {"camera": True, "battery_sync": True}}})
+
+	def test_keeps_the_other_settings(self):
 		path = os.path.join(self.directory.name, ".config", "wn", "config.json")
 		os.makedirs(os.path.dirname(path))
 		with open(path, "w") as config_file:
 			config_file.write('{"key_delay_ms": 30}')
 		self.installer().run()
-		with open(path) as config_file:
-			self.assertEqual(json.load(config_file), {"key_delay_ms": 30, "camera": True, "battery_sync": True})
+		self.assertEqual(self.config_values(), {"key_delay_ms": 30, "default_vm": "Windows", "vms": {"Windows": {"camera": True, "battery_sync": True}}})
+
+	def test_second_vm_is_registered_and_the_default_stays(self):
+		update_vm_settings("Home", {})
+		self.installer().run()
+		self.assertEqual(self.config_values(), {"default_vm": "Home", "vms": {"Home": {}, "Windows": {"camera": True, "battery_sync": True}}})
+		self.assertNotIn("Warning", self.output.getvalue())
 
 	def test_progress_lines_have_elapsed_time(self):
 		self.installer().run()
@@ -394,6 +373,19 @@ class RunTests(InstallerTestCase):
 
 
 class FailureTests(InstallerTestCase):
+	def test_name_with_a_slash(self):
+		with self.assertRaises(ConfigError) as context:
+			self.installer(name="a/b").run()
+		self.assertIn("the VM name 'a/b' must not be empty or contain '/'", str(context.exception))
+		self.assertEqual(self.fetch_calls, [])
+
+	def test_name_already_in_the_config(self):
+		update_vm_settings("Windows", {})
+		with self.assertRaises(SetupError) as context:
+			self.installer().run()
+		self.assertEqual(str(context.exception), "the config already has a VM named 'Windows'. Pick another name, or run wn delete Windows first")
+		self.assertEqual(self.fetch_calls, [])
+
 	def test_existing_vm(self):
 		self.backend.known = True
 		with self.assertRaises(SetupError):

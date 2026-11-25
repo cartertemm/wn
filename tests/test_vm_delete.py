@@ -112,20 +112,20 @@ class ConfigUpdateTests(DeleteTestCase):
 	def remove_config_item(self, name):
 		plan_delete(name, load_config(), self.backend, False)[-1].remove()
 
-	def test_active_vm_removes_vm_name_and_its_shares_and_keeps_other_settings(self):
-		write_config(self.home.name, {"vm_name": "Windows", "camera": True, "shares": [share_item(), OTHER_SHARE]})
+	def test_default_vm_removes_its_entry_and_its_shares_and_keeps_other_settings(self):
+		write_config(self.home.name, {"vm_name": "Windows", "camera": True, "key_delay_ms": 30, "shares": [share_item(), OTHER_SHARE]})
 		self.remove_config_item("Windows")
-		self.assertEqual(self.config_values(), {"camera": True, "shares": [OTHER_SHARE]})
+		self.assertEqual(self.config_values(), {"key_delay_ms": 30, "vms": {}, "shares": [OTHER_SHARE]})
 
-	def test_another_vm_keeps_vm_name(self):
+	def test_another_vm_keeps_the_default_vm(self):
 		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item(), OTHER_SHARE]})
 		self.remove_config_item("Other")
-		self.assertEqual(self.config_values(), {"vm_name": "Windows", "shares": [share_item()]})
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}}, "shares": [share_item()]})
 
 	def test_last_share_removes_the_shares_setting(self):
 		write_config(self.home.name, {"vm_name": "Windows", "shares": [OTHER_SHARE]})
 		self.remove_config_item("Other")
-		self.assertEqual(self.config_values(), {"vm_name": "Windows"})
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}}})
 
 	def test_share_item_removes_the_host_keys_and_the_log(self):
 		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item()]})

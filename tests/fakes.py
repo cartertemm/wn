@@ -9,10 +9,18 @@ import tempfile
 from wn.appbundle import CLANG_PATH
 from wn.backend import Backend, VMStatus
 from wn.backends.utm import UTMCtlError
+from wn.config import VM_FIELD_TYPES
 from wn.shares import FIRST_PORT, MAC_TO_VM
 
 
 def write_config(home, values):
+	"""Write the config file. Values without "vms" are for one VM: vm_name (default Windows) becomes the default VM, and the per-VM settings move into its entry."""
+	if "vms" not in values:
+		values = dict(values)
+		name = values.pop("vm_name", "Windows")
+		entry = {key: values.pop(key) for key in VM_FIELD_TYPES if key in values}
+		values.setdefault("default_vm", name)
+		values["vms"] = {name: entry}
 	directory = os.path.join(home, ".config", "wn")
 	os.makedirs(directory, exist_ok=True)
 	with open(os.path.join(directory, "config.json"), "w") as config_file:

@@ -4,7 +4,20 @@ import tempfile
 import unittest
 from unittest import mock
 
-from wn.config import REMOVE_SETTING, Config, ConfigError, config_path, load_config, load_config_skipping_bad_shares, update_config_file
+from wn.config import (
+	REMOVE_SETTING,
+	Config,
+	ConfigError,
+	VMSettings,
+	agent_has_work,
+	config_path,
+	load_config,
+	load_config_skipping_bad_shares,
+	remove_vm_settings,
+	set_default_vm,
+	update_config_file,
+	update_vm_settings,
+)
 from wn.shares import MAC_TO_VM, Share
 
 
@@ -38,19 +51,19 @@ class ConfigTests(unittest.TestCase):
 
 	def test_values_are_loaded(self):
 		self.write_config(json.dumps({
-			"vm_name": "Win11",
 			"backend": "qemu",
-			"qmp_socket": "~/vm/qmp.sock",
 			"key_delay_ms": 35,
+			"default_vm": "Win11",
+			"vms": {"Win11": {"qmp_socket": "~/vm/qmp.sock"}},
 		}))
 		config = load_config()
-		self.assertEqual(config.vm_name, "Win11")
+		self.assertEqual(config.default_vm, "Win11")
 		self.assertEqual(config.backend, "qemu")
-		self.assertEqual(config.qmp_socket, os.path.join(self.home.name, "vm", "qmp.sock"))
+		self.assertEqual(config.vm("Win11").qmp_socket, os.path.join(self.home.name, "vm", "qmp.sock"))
 		self.assertEqual(config.key_delay_ms, 35)
 
 	def test_partial_file_keeps_other_defaults(self):
-		self.write_config(json.dumps({"vm_name": "Other"}))
+		self.write_config(json.dumps({"backend": "utm"}))
 		self.assertEqual(load_config().key_delay_ms, Config().key_delay_ms)
 
 	def test_invalid_json(self):
@@ -101,7 +114,8 @@ class ConfigTests(unittest.TestCase):
 
 	def test_utm_defaults(self):
 		config = load_config()
-		self.assertEqual(config.vm_name, "Windows")
+		self.assertIsNone(config.default_vm)
+		self.assertEqual(config.vms, {})
 		self.assertEqual(config.utmctl_path, "/Applications/UTM.app/Contents/MacOS/utmctl")
 
 	def test_utm_settings_are_loaded(self):
@@ -109,17 +123,22 @@ class ConfigTests(unittest.TestCase):
 		config = load_config()
 		self.assertEqual(config.utmctl_path, os.path.join(self.home.name, "bin", "utmctl"))
 
-	def test_screen_size_defaults_to_none(self):
-		self.assertIsNone(load_config().screen_size)
+	def test_vm_settings_defaults(self):
+		self.assertEqual(VMSettings(), VMSettings(camera=False, battery_sync=True, screen_size=None, battery_file=None, qmp_socket=None))
+		self.assertEqual(load_config().vm("Missing"), VMSettings())
 
-	def test_screen_size_is_loaded(self):
-		self.write_config(json.dumps({"screen_size": "1920x1080"}))
-		self.assertEqual(load_config().screen_size, "1920x1080")
+	def test_vm_settings_are_loaded(self):
+		self.write_config(json.dumps({"vms": {"Work": {"camera": True, "battery_sync": False, "screen_size": "1920x1080", "battery_file": "~/wn-battery.bin", "qmp_socket": None}}}))
+		self.assertEqual(load_config().vm("Work"), VMSettings(camera=True, battery_sync=False, screen_size="1920x1080", battery_file=os.path.join(self.home.name, "wn-battery.bin")))
+
+	def test_vms_keep_the_file_order(self):
+		self.write_config(json.dumps({"vms": {"Work": {}, "Home": {}, "Lab": {}}}))
+		self.assertEqual(list(load_config().vms), ["Work", "Home", "Lab"])
 
 	def test_old_qmp_port_settings_are_ignored(self):
-		self.write_config(json.dumps({"vm_name": "Win11", "qmp_port": 4444, "qmp_session_port": 4445}))
+		self.write_config(json.dumps({"vms": {"Win11": {}}, "qmp_port": 4444, "qmp_session_port": 4445}))
 		config = load_config()
-		self.assertEqual(config.vm_name, "Win11")
+		self.assertEqual(list(config.vms), ["Win11"])
 		self.assertFalse(hasattr(config, "qmp_port"))
 
 	def test_utmctl_path_must_be_string(self):
@@ -128,61 +147,134 @@ class ConfigTests(unittest.TestCase):
 			load_config()
 		self.assertIn("utmctl_path", str(context.exception))
 
-	def test_battery_sync_defaults(self):
-		self.assertTrue(load_config().battery_sync)
+	def test_old_vm_settings_are_unknown_settings(self):
+		for key, value in (("vm_name", "Windows"), ("camera", True), ("battery_sync", False), ("screen_size", "1x1"), ("battery_file", "/b"), ("qmp_socket", "/q")):
+			with self.subTest(key=key):
+				self.write_config(json.dumps({key: value}))
+				with self.assertRaises(ConfigError) as context:
+					load_config()
+				self.assertIn("unknown setting '{}'".format(key), str(context.exception))
 
-	def test_battery_sync_settings_are_loaded(self):
-		self.write_config(json.dumps({"battery_sync": False}))
-		self.assertFalse(load_config().battery_sync)
+	def test_vm_errors(self):
+		cases = (
+			({"vms": []}, "{path}: setting 'vms' has the wrong type"),
+			({"default_vm": 3}, "{path}: setting 'default_vm' has the wrong type"),
+			({"vms": {"": {}}}, "{path}: vms: the VM name '' must not be empty or contain '/'"),
+			({"vms": {"a/b": {}}}, "{path}: vms: the VM name 'a/b' must not be empty or contain '/'"),
+			({"vms": {"Work": []}}, "{path}: vms.Work must be an object"),
+			({"vms": {"Work": {"cam": True}}}, "{path}: vms.Work: unknown setting 'cam'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
+			({"vms": {"Work": {"camera": "yes"}}}, "{path}: vms.Work: setting 'camera' has the wrong type"),
+			({"vms": {"Work": {"battery_sync": 1}}}, "{path}: vms.Work: setting 'battery_sync' has the wrong type"),
+			({"vms": {"Work": {}}, "default_vm": "Home"}, "{path}: default_vm 'Home' is not in vms"),
+			({"default_vm": "Home"}, "{path}: default_vm 'Home' is not in vms"),
+		)
+		for values, message in cases:
+			with self.subTest(values=values):
+				self.write_config(json.dumps(values))
+				with self.assertRaises(ConfigError) as context:
+					load_config()
+				self.assertEqual(str(context.exception), message.format(path=config_path()))
 
-	def test_battery_sync_type(self):
-		self.write_config(json.dumps({"battery_sync": 1}))
-		with self.assertRaises(ConfigError) as context:
-			load_config()
-		self.assertIn("battery_sync", str(context.exception))
+	def test_derived_fields_follow_the_default_vm(self):
+		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Home": {}, "Work": {"camera": True, "screen_size": "1x1"}}}))
+		config = load_config()
+		self.assertEqual((config.vm_name, config.camera, config.screen_size), ("Work", True, "1x1"))
 
-	def test_battery_file_default(self):
-		self.assertIsNone(load_config().battery_file)
-
-	def test_battery_file_is_loaded(self):
-		self.write_config(json.dumps({"battery_file": "~/wn-battery.bin"}))
-		self.assertEqual(load_config().battery_file, os.path.expanduser("~/wn-battery.bin"))
-
-	def test_camera_is_off_unless_the_config_turns_it_on(self):
-		self.assertFalse(load_config().camera)
-		self.write_config(json.dumps({"camera": True}))
-		self.assertTrue(load_config().camera)
-
-	def test_camera_type(self):
-		self.write_config(json.dumps({"camera": "yes"}))
-		with self.assertRaises(ConfigError) as context:
-			load_config()
-		self.assertIn("camera", str(context.exception))
+	def test_derived_fields_use_the_only_vm(self):
+		self.write_config(json.dumps({"vms": {"Work": {"battery_sync": False}}}))
+		config = load_config()
+		self.assertEqual((config.vm_name, config.battery_sync), ("Work", False))
 
 	def test_update_creates_the_file(self):
-		update_config_file({"camera": True})
+		update_config_file({"key_delay_ms": 30})
 		with open(config_path()) as config_file:
-			self.assertEqual(json.load(config_file), {"camera": True})
+			self.assertEqual(json.load(config_file), {"key_delay_ms": 30})
 
 	def test_update_keeps_other_settings(self):
-		self.write_config(json.dumps({"vm_name": "Win11", "camera": True}))
-		update_config_file({"camera": False})
+		self.write_config(json.dumps({"backend": "utm", "key_delay_ms": 30}))
+		update_config_file({"key_delay_ms": 40})
 		with open(config_path()) as config_file:
-			self.assertEqual(json.load(config_file), {"vm_name": "Win11", "camera": False})
+			self.assertEqual(json.load(config_file), {"backend": "utm", "key_delay_ms": 40})
 
 	def test_update_keeps_the_old_file_when_the_write_fails(self):
-		self.write_config(json.dumps({"camera": True}))
+		self.write_config(json.dumps({"key_delay_ms": 30}))
 		with mock.patch("wn.config.json.dump", side_effect=OSError("disk full")):
 			with self.assertRaises(OSError):
-				update_config_file({"camera": False})
+				update_config_file({"key_delay_ms": 40})
 		with open(config_path()) as config_file:
-			self.assertEqual(json.load(config_file), {"camera": True})
+			self.assertEqual(json.load(config_file), {"key_delay_ms": 30})
 		self.assertEqual(os.listdir(os.path.dirname(config_path())), ["config.json"])
 
 	def test_update_refuses_a_file_that_is_not_an_object(self):
 		self.write_config("[]")
 		with self.assertRaises(ConfigError):
-			update_config_file({"camera": True})
+			update_config_file({"key_delay_ms": 30})
+
+	def read_file(self):
+		with open(config_path()) as config_file:
+			return json.load(config_file)
+
+	def test_first_vm_becomes_the_default(self):
+		update_vm_settings("Work", {"camera": True})
+		self.assertEqual(self.read_file(), {"vms": {"Work": {"camera": True}}, "default_vm": "Work"})
+
+	def test_update_vm_settings_refuses_a_bad_name(self):
+		for name in ("", "a/b"):
+			with self.subTest(name=name):
+				with self.assertRaises(ConfigError) as context:
+					update_vm_settings(name, {})
+				self.assertEqual(str(context.exception), "{}: vms: the VM name '{}' must not be empty or contain '/'".format(config_path(), name))
+				self.assertFalse(os.path.exists(config_path()))
+
+	def test_second_vm_is_not_the_default(self):
+		update_vm_settings("Work", {})
+		update_vm_settings("Home", {"battery_sync": False})
+		self.assertEqual(self.read_file(), {"vms": {"Work": {}, "Home": {"battery_sync": False}}, "default_vm": "Work"})
+
+	def test_update_vm_settings_merges_into_the_entry(self):
+		update_vm_settings("Work", {"camera": True})
+		update_vm_settings("Work", {"battery_sync": False})
+		self.assertEqual(self.read_file()["vms"], {"Work": {"camera": True, "battery_sync": False}})
+
+	def test_set_default_vm(self):
+		update_vm_settings("Work", {})
+		update_vm_settings("Home", {})
+		set_default_vm("Home")
+		self.assertEqual(self.read_file()["default_vm"], "Home")
+
+	def share_of(self, vm, name="docs", port=SHARE_PORT):
+		return dict(make_share(port).to_dict(), name=name, vm=vm)
+
+	def test_removing_the_default_with_one_vm_left_moves_the_default(self):
+		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Work": {}, "Home": {}}, "shares": [self.share_of("Work")]}))
+		remove_vm_settings("Work")
+		self.assertEqual(self.read_file(), {"default_vm": "Home", "vms": {"Home": {}}})
+
+	def test_removing_the_default_with_two_vms_left_clears_the_default(self):
+		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Work": {}, "Home": {}, "Lab": {}}}))
+		remove_vm_settings("Work")
+		self.assertEqual(self.read_file(), {"vms": {"Home": {}, "Lab": {}}})
+
+	def test_removing_another_vm_keeps_the_default_and_the_other_shares(self):
+		work_share = self.share_of("Work", name="other", port=SHARE_PORT + 1)
+		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Work": {}, "Home": {}}, "shares": [self.share_of("Home"), work_share]}))
+		remove_vm_settings("Home")
+		self.assertEqual(self.read_file(), {"default_vm": "Work", "vms": {"Work": {}}, "shares": [work_share]})
+
+	def test_removing_the_last_vm_keeps_an_empty_vms(self):
+		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Work": {}}}))
+		remove_vm_settings("Work")
+		self.assertEqual(self.read_file(), {"vms": {}})
+
+	def test_agent_has_work(self):
+		share = Share(name="docs", vm="W", direction=MAC_TO_VM, mac_path="/Users/you/Documents", vm_path="C:\\Users\\you\\Mac", read_only=False, port=SHARE_PORT)
+		quiet = VMSettings(battery_sync=False)
+		self.assertFalse(agent_has_work(Config()))
+		self.assertFalse(agent_has_work(Config(vms={"W": quiet})))
+		self.assertTrue(agent_has_work(Config(vms={"W": VMSettings()})))
+		self.assertTrue(agent_has_work(Config(vms={"W": VMSettings(battery_sync=False, camera=True)})))
+		self.assertTrue(agent_has_work(Config(vms={"W": quiet}, shares=(share,))))
+		self.assertFalse(agent_has_work(Config(vms={"X": quiet}, shares=(share,))))
 
 	def test_shares_default_to_none(self):
 		self.assertEqual(load_config().shares, ())
@@ -213,20 +305,20 @@ class ConfigTests(unittest.TestCase):
 	def test_skipping_load_leaves_out_bad_shares_and_names_them(self):
 		good = make_share()
 		other = Share(name="other", vm="Windows", direction=MAC_TO_VM, mac_path="/Users/you/Other", vm_path="C:\\Users\\you\\Other", read_only=False, port=SHARE_PORT + 1)
-		self.write_config(json.dumps({"vm_name": "Win", "shares": [good.to_dict(), dict(make_share(BAD_PORT).to_dict(), name="other"), other.to_dict()]}))
+		self.write_config(json.dumps({"default_vm": "Win", "vms": {"Win": {}}, "shares": [good.to_dict(), dict(make_share(BAD_PORT).to_dict(), name="other"), other.to_dict()]}))
 		config, problems = load_config_skipping_bad_shares()
-		self.assertEqual(config.vm_name, "Win")
+		self.assertEqual(config.default_vm, "Win")
 		self.assertEqual(config.shares, (good, other))
 		self.assertEqual(problems, ["{}: shares[1]: port must be a whole number from 47321 to 47420".format(config_path())])
 
 	def test_skipping_load_leaves_out_shares_that_are_not_a_list(self):
-		self.write_config(json.dumps({"camera": True, "shares": {}}))
+		self.write_config(json.dumps({"vms": {"Windows": {"camera": True}}, "shares": {}}))
 		config, problems = load_config_skipping_bad_shares()
-		self.assertEqual((config.camera, config.shares), (True, ()))
+		self.assertEqual((config.vm("Windows").camera, config.shares), (True, ()))
 		self.assertEqual(problems, ["{}: setting 'shares' has the wrong type".format(config_path())])
 
 	def test_skipping_load_still_checks_the_other_settings(self):
-		self.write_config(json.dumps({"camera": "yes", "shares": [make_share(BAD_PORT).to_dict()]}))
+		self.write_config(json.dumps({"vms": {"Windows": {"camera": "yes"}}, "shares": [make_share(BAD_PORT).to_dict()]}))
 		with self.assertRaisesRegex(ConfigError, "'camera' has the wrong type"):
 			load_config_skipping_bad_shares()
 
@@ -234,15 +326,15 @@ class ConfigTests(unittest.TestCase):
 		self.assertEqual(load_config_skipping_bad_shares(), (Config(), []))
 
 	def test_update_removes_a_setting(self):
-		self.write_config(json.dumps({"camera": True, "shares": []}))
-		update_config_file({"shares": REMOVE_SETTING, "battery_sync": REMOVE_SETTING})
+		self.write_config(json.dumps({"key_delay_ms": 30, "shares": []}))
+		update_config_file({"shares": REMOVE_SETTING, "backend": REMOVE_SETTING})
 		with open(config_path()) as config_file:
-			self.assertEqual(json.load(config_file), {"camera": True})
+			self.assertEqual(json.load(config_file), {"key_delay_ms": 30})
 
 	def test_update_keeps_none_as_a_value(self):
-		update_config_file({"battery_file": None})
+		update_config_file({"default_vm": None})
 		with open(config_path()) as config_file:
-			self.assertEqual(json.load(config_file), {"battery_file": None})
+			self.assertEqual(json.load(config_file), {"default_vm": None})
 
 	def test_top_level_must_be_object(self):
 		self.write_config("[]")

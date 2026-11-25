@@ -32,6 +32,7 @@ class CLITestCase(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		self.addCleanup(self.home.cleanup)
 		self.backend = FakeBackend()
+		write_config(self.home.name, {})
 		self.qmp_log = []
 		sleep_patcher = mock.patch("wn.keys.time.sleep")
 		sleep_patcher.start()
@@ -814,7 +815,7 @@ class UpdateVMArgsTests(CLITestCase):
 			"-device", "usb-redir,chardev=wncam,id=wncam0,bus=wncam-xhci.0",
 		])
 		with open(os.path.join(self.home.name, ".config", "wn", "config.json")) as config_file:
-			self.assertTrue(json.load(config_file)["camera"])
+			self.assertTrue(json.load(config_file)["vms"]["Windows"]["camera"])
 		self.assertIn("python3 -m wn agent --install", stdout)
 
 	def test_no_camera_removes_the_usb_webcam(self):
@@ -823,7 +824,7 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_plist()["QEMU"]["AdditionalArguments"], OLD_ARGUMENTS)
 		with open(os.path.join(self.home.name, ".config", "wn", "config.json")) as config_file:
-			self.assertFalse(json.load(config_file)["camera"])
+			self.assertFalse(json.load(config_file)["vms"]["Windows"]["camera"])
 
 	def test_no_camera_with_battery_sync_on_says_to_install_the_agent_again(self):
 		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
@@ -849,36 +850,34 @@ class UpdateVMArgsTests(CLITestCase):
 		with open(os.path.join(self.home.name, ".config", "wn", "config.json")) as config_file:
 			return json.load(config_file)
 
-	def test_camera_for_another_vm_leaves_the_config_and_warns_about_the_socket(self):
+	def test_camera_for_a_vm_not_in_the_config_warns_and_leaves_the_config(self):
 		write_config(self.home.name, {"vm_name": "Other"})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn("usb-redir,chardev=wncam,id=wncam0,bus=wncam-xhci.0", self.read_plist()["QEMU"]["AdditionalArguments"])
-		self.assertEqual(self.read_config(), {"vm_name": "Other"})
-		self.assertIn("Warning: the agent serves VM 'Other', so update-vm-args left camera in {} as it was".format(
+		self.assertEqual(self.read_config(), {"default_vm": "Other", "vms": {"Other": {}}})
+		self.assertIn("Warning: VM 'Windows' is not in vms in {}, so update-vm-args did not set camera for it. Run wn default Windows to add it".format(
 			os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
-		self.assertIn("Warning: the VM listens on {}, but the agent connects to {}. Set vm_name in".format(
-			os.path.join(self.group_container, "wn-Windows-camera.sock"), os.path.join(self.group_container, "wn-Other-camera.sock")), stdout)
 		self.assertNotIn("Set camera to", stdout)
 
-	def test_no_camera_for_another_vm_leaves_the_config(self):
+	def test_no_camera_for_a_vm_not_in_the_config_leaves_the_config(self):
 		self.assertEqual(self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")[0], 0)
 		write_config(self.home.name, {"vm_name": "Other", "camera": True})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_plist()["QEMU"]["AdditionalArguments"], OLD_ARGUMENTS)
-		self.assertEqual(self.read_config(), {"vm_name": "Other", "camera": True})
-		self.assertIn("Warning: the agent serves VM 'Other', so update-vm-args left camera in", stdout)
-		self.assertNotIn("Set camera to", stdout)
+		self.assertEqual(self.read_config(), {"default_vm": "Other", "vms": {"Other": {"camera": True}}})
+		self.assertIn("Warning: VM 'Windows' is not in vms in", stdout)
 
-	def test_camera_without_a_config_writes_the_camera_key(self):
+	def test_camera_for_a_second_vm_sets_its_entry(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Other": {}}})
 		bundle = os.path.join(self.home.name, "Other.utm")
 		os.makedirs(bundle)
 		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
 			plistlib.dump({"Information": {"Name": "Other"}, "QEMU": {"AdditionalArguments": OLD_ARGUMENTS, "UEFIBoot": True}}, plist_file)
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", bundle, "--camera")
 		self.assertEqual(exit_code, 0, stderr)
-		self.assertTrue(self.read_config()["camera"])
+		self.assertEqual(self.read_config()["vms"], {"Windows": {}, "Other": {"camera": True}})
 		self.assertIn("Set camera to true", stdout)
 
 	def test_camera_for_the_configured_vm_has_no_warning(self):
@@ -916,7 +915,7 @@ class DeleteCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn(("delete",), self.backend.calls)
 		self.assertFalse(os.path.exists(self.battery))
-		self.assertEqual(self.config_values(), {"camera": True})
+		self.assertEqual(self.config_values(), {"vms": {}})
 		self.assertIn("Removed the VM Windows in UTM, with its disk\n", stdout)
 
 	def test_running_vm_is_refused(self):
@@ -945,12 +944,12 @@ class DeleteCommandTests(CLITestCase):
 		self.assertIn("Add --yes", stderr)
 		self.assertNotIn(("delete",), self.backend.calls)
 
-	def test_another_vm_keeps_vm_name_and_other_shares(self):
+	def test_another_vm_keeps_the_default_vm_and_other_shares(self):
 		other = share_item(name="Other", vm="Other", mac_path="/Users/c/Other", vm_path="C:\\Users\\c\\Other", port=FIRST_PORT + 1)
 		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item(), other]})
 		exit_code, _, stderr = self.run_cli("delete", "Other", "--yes")
 		self.assertEqual(exit_code, 0, stderr)
-		self.assertEqual(self.config_values(), {"vm_name": "Windows", "shares": [share_item()]})
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}}, "shares": [share_item()]})
 		self.assertTrue(os.path.exists(self.battery))
 
 	def test_vm_unknown_to_utm_still_removes_its_files(self):
@@ -988,7 +987,7 @@ class DeleteCommandTests(CLITestCase):
 		self.assertEqual(self.backend.calls, [])
 		self.assertFalse(os.path.exists(cache))
 		self.assertTrue(os.path.exists(self.battery))
-		self.assertEqual(self.config_values(), {"vm_name": "Windows"})
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}}})
 		self.assertEqual(stdout, "wn delete removes:\n  the download cache {0}\nRemoved the download cache {0}\n".format(cache))
 
 	def test_cache_asks_first(self):
@@ -1013,9 +1012,10 @@ class DeleteCommandTests(CLITestCase):
 			self.assertEqual(self.backend.calls, [])
 
 	def test_nothing_to_delete(self):
+		write_config(self.home.name, {"vms": {}})
 		os.remove(self.battery)
 		self.backend.in_utm = False
-		exit_code, stdout, _ = self.run_cli("delete", "--yes")
+		exit_code, stdout, _ = self.run_cli("delete", "Windows", "--yes")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("nothing to delete for Windows\n", stdout)
 
@@ -1101,10 +1101,10 @@ class SetupCommandTests(CLITestCase):
 		_, options, _, _ = self.run_setup("--yes", "--no-camera")
 		self.assertFalse(options.camera)
 
-	def test_battery_file_comes_from_the_config(self):
+	def test_battery_file_is_not_taken_from_the_config(self):
 		write_config(self.home.name, {"battery_file": "/tmp/wn-battery.bin"})
 		_, options, _, _ = self.run_setup("--yes")
-		self.assertEqual(options.battery_file, "/tmp/wn-battery.bin")
+		self.assertIsNone(options.battery_file)
 
 	def test_end_of_input_uses_defaults(self):
 		exit_code, options, _, _ = self.run_setup(answers="")

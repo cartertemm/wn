@@ -1,7 +1,6 @@
 """Create a Windows 11 ARM64 VM in UTM and install it with no input after the questions."""
 
 import dataclasses
-import json
 import os
 import shutil
 import subprocess
@@ -12,21 +11,19 @@ from typing import Optional, Tuple
 
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
 from wn.backends.utm import DEFAULT_VM_NAME, UTMBackend, UTMCtlError
-from wn.battery_file import battery_file_path, prepare_battery_file
-from wn.config import config_path, load_config, update_config_file
+from wn.battery_file import prepare_battery_file
+from wn.config import agent_has_work, check_vm_name, config_path, load_config, update_vm_settings
 from wn.downloads import BYTES_PER_GB, fetch_all
 from wn.errors import WnError
 from wn.payload import BATTERY_DRIVER, build_payload_iso
 from wn.qcow2 import create_empty_qcow2
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import looks_drawn, take_screendump
-from wn.shares import shares_for_vm
 from wn.unattend import DEFAULT_EDITION, SETUP_DONE_MARKER, SETUP_DONE_TEXT, SETUP_REBOOTING_TEXT, UnattendOptions, computer_name_for, mac_time_zone
 from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DATA_DIRECTORY_NAME,
 	DEFAULT_OPTIONS,
-	camera_socket_file,
 	check_qmp_socket_files,
 	default_battery_file,
 	detach_drives,
@@ -168,7 +165,7 @@ class Installer:
 		else:
 			self.finish_bundle(display=None)
 		address = self.wait_for_ip()
-		self.write_config_if_absent()
+		self.register_vm()
 		self.update_agent()
 		self.print_summary(address)
 		return address
@@ -176,7 +173,10 @@ class Installer:
 	def check_ready(self):
 		if not os.path.isdir(UTM_APP_PATH):
 			raise SetupError("UTM is not installed. Get it from https://mac.getutm.app and put it in /Applications")
+		check_vm_name(self.options.name)
 		check_qmp_socket_files(self.options.name)
+		if self.options.name in load_config().vms:
+			raise SetupError("the config already has a VM named '{0}'. Pick another name, or run wn delete {0} first".format(self.options.name))
 		if self.backend.exists():
 			raise SetupError("UTM already has a VM named '{}'. Pick another name, or delete that VM first".format(self.options.name))
 		if os.path.exists(self.bundle):
@@ -387,38 +387,22 @@ class Installer:
 		self.restart_utm_and_wait()
 		self.backend.start()
 
-	def write_config_if_absent(self):
-		path = config_path()
-		if os.path.exists(path):
-			return
-		os.makedirs(os.path.dirname(path), exist_ok=True)
-		values = {"backend": "utm", "vm_name": self.options.name}
-		with open(path, "w") as config_file:
-			json.dump(values, config_file, indent="\t")
-			config_file.write("\n")
-		self.report("Wrote {}".format(path))
+	def register_vm(self):
+		update_vm_settings(self.options.name, {"camera": self.options.camera, "battery_sync": self.options.battery})
+		self.report("Added {} to {}".format(self.options.name, config_path()))
 
 	def update_agent(self):
-		config = load_config()
-		vm_name = config.vm_name
-		if not self.options.battery and not self.options.camera:
-			if vm_name == self.options.name and os.path.exists(launch_agent_path()) and not shares_for_vm(config.shares, vm_name):
-				self.output.write("If you no longer want the wn agent, run python3 -m wn agent --uninstall\n")
-			return
-		if vm_name == self.options.name:
-			update_config_file({"camera": self.options.camera, "battery_sync": self.options.battery})
-		else:
-			self.output.write("Warning: the agent serves VM '{}', so wn setup left camera and battery_sync in {} as they were\n".format(vm_name, config_path()))
-		self.start_agent()
+		if self.options.battery or self.options.camera:
+			self.start_agent()
+		elif os.path.exists(launch_agent_path()) and not agent_has_work(load_config()):
+			self.output.write("If you no longer want the wn agent, run python3 -m wn agent --uninstall\n")
 
 	def start_agent(self):
 		"""Install and start the launch agent that writes the Mac's battery to the battery file and runs wn-camera."""
 		path = self.install_agent()
-		config = load_config()
-		agent_file = battery_file_path(config)
 		lines = ["Installed the wn agent and started it: {}".format(path)]
 		if self.options.battery:
-			lines.append("It writes the Mac's battery status to {} for the battery in Windows.".format(agent_file))
+			lines.append("It writes the Mac's battery status to {} for the battery in Windows.".format(self.battery_file))
 		if self.options.camera:
 			lines.append(CAMERA_PROMPT_TEXT)
 		lines += [
@@ -427,10 +411,6 @@ class Installer:
 		]
 		for line in lines:
 			self.output.write(line + "\n")
-		if self.options.battery and agent_file != self.battery_file:
-			self.output.write("Warning: the VM reads {}, but the agent writes {}. Set vm_name or battery_file in {}\n".format(self.battery_file, agent_file, config_path()))
-		if self.options.camera and config.vm_name != self.options.name:
-			self.output.write("Warning: the VM listens on {}, but the agent connects to {}. Set vm_name in {}\n".format(camera_socket_file(self.options.name), camera_socket_file(config.vm_name), config_path()))
 
 	def print_summary(self, address):
 		self.report("Done")
