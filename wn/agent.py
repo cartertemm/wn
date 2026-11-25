@@ -17,10 +17,10 @@ from wn.appbundle import build_app, camera_executable_path, executable_path, rem
 from wn.backend import create_backend
 from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
-from wn.config import load_config_skipping_bad_shares
+from wn.config import agent_has_work, config_path, load_config_skipping_bad_shares
 from wn.errors import WnError
 from wn.qmp import qmp_client_for
-from wn.share_sftp import SERVING_STATE, SftpServerSupervisor, read_mac_state, share_paths, utc_now
+from wn.share_sftp import SERVING_STATE, SftpServerSupervisor, read_mac_state, remove_file, share_paths, utc_now
 from wn.shares import HOST_ADDRESS, REMOVE_COMMAND, shares_for_vm
 from wn.utm_config import camera_socket_file
 
@@ -45,17 +45,20 @@ POWER_SOURCES_NOTIFICATION = b"com.apple.system.powersources"
 NOTIFY_STATUS_OK = 0
 NOTIFY_READ_BYTES = 4096
 NOTIFIED_POLL_SECONDS = WRITE_INTERVAL_SECONDS
-CAMERA_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "camera.pid")
+CAMERA_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "camera-{}.pid")
+OLD_CAMERA_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "camera.pid")
 CAMERA_RESTART_SECONDS = 5
 CAMERA_STOP_SECONDS = 3
 CAMERA_LOG_PREFIX = "camera: "
 CAMERA_ACCESS_PREFIX = "wn-camera: access: "
 CAMERA_ACCESS_ALLOWED = "allowed"
 LOG_TAIL_BYTES = 64 * 1024
-IDLE_WAIT_SECONDS = 3600
 BOOTOUT_POLL_SECONDS = 0.1
 BOOTOUT_WAIT_SECONDS = 10
 INVALID_SHARE_LOG_PREFIX = "shares: ignoring an invalid share until it is fixed: "
+NOTHING_TO_DO_MESSAGE = "no VM in the config has battery_sync, camera, or shares, so the agent has nothing to do"
+CONFIG_LOG_PREFIX = "config: "
+VM_LINE_INDENT = "  "
 
 
 class AgentError(WnError):
@@ -89,8 +92,8 @@ def battery_status(run=None):
 	return parse_pmset(result.stdout, utc_now())
 
 
-def qmp_address(config, backend_factory=create_backend):
-	return config.qmp_socket or backend_factory(config, config.vm_name).qmp_socket_path()
+def qmp_address(config, vm_name, backend_factory=create_backend):
+	return config.vm(vm_name).qmp_socket or backend_factory(config, vm_name).qmp_socket_path()
 
 
 def sync_once(sync, status):
@@ -132,8 +135,8 @@ def launchd_state(run, uid):
 	return True, int(match.group(1)) if match else None
 
 
-def camera_pid_file_path():
-	return os.path.expanduser(CAMERA_PID_FILE)
+def camera_pid_file_path(vm_name):
+	return os.path.expanduser(CAMERA_PID_FILE.format(vm_name))
 
 
 def _write_pid_file(path, pid):
@@ -162,8 +165,8 @@ def foreground_pid():
 	return _live_pid(pid_file_path())
 
 
-def camera_pid():
-	return _live_pid(camera_pid_file_path())
+def camera_pid(vm_name):
+	return _live_pid(camera_pid_file_path(vm_name))
 
 
 def render_launch_agent(python, working_directory):
@@ -252,17 +255,18 @@ def _stop_on_sigterm(signum, frame):
 	raise KeyboardInterrupt
 
 
-def camera_command(config):
-	return [camera_executable_path(), "--socket", camera_socket_file(config.vm_name)]
+def camera_command(vm_name):
+	return [camera_executable_path(), "--socket", camera_socket_file(vm_name)]
 
 
 class CameraSupervisor:
-	"""Runs wn-camera as a child, starts it again 5 s after it exits, and stops it with the agent.
+	"""Runs wn-camera for one VM as a child, starts it again 5 s after it exits, and stops it with the agent.
 
-	wn-camera inherits the agent's stdout and stderr, so its lines land in the agent log. The supervisor logs a message only when it differs from the last one.
+	wn-camera writes to a pipe, and the supervisor copies each line to the agent log with the VM name in front. The supervisor logs its own message only when it differs from the last one.
 	"""
 
-	def __init__(self, command, log, popen=subprocess.Popen, wait=None):
+	def __init__(self, vm_name, command, log, popen=subprocess.Popen, wait=None):
+		self.vm_name = vm_name
 		self.command = command
 		self.log = log
 		self.popen = popen
@@ -272,33 +276,45 @@ class CameraSupervisor:
 		self.process = None
 		self.thread = None
 		self.last_message = None
+		self.pid_file = camera_pid_file_path(vm_name)
 
 	def _write(self, message):
 		if message == self.last_message:
 			return
 		self.last_message = message
-		self.log.write(CAMERA_LOG_PREFIX + message + "\n")
+		self.log.write("{}: {}{}\n".format(self.vm_name, CAMERA_LOG_PREFIX, message))
 		self.log.flush()
+
+	def _copy_output(self, stream):
+		with stream:
+			for line in iter(stream.readline, b""):
+				self.log.write("{}: {}\n".format(self.vm_name, line.decode("utf-8", "replace").rstrip("\r\n")))
+				self.log.flush()
 
 	def _spawn(self):
 		with self.lock:
 			if self.stopping.is_set():
-				return None
+				return None, None
 			try:
-				self.process = self.popen(self.command)
+				self.process = self.popen(self.command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 			except OSError as error:
 				self._write("cannot start {}: {}".format(self.command[0], error))
-				return None
-			_write_pid_file(camera_pid_file_path(), self.process.pid)
-			return self.process
+				return None, None
+			_write_pid_file(self.pid_file, self.process.pid)
+			reader = None
+			if self.process.stdout is not None:
+				reader = threading.Thread(target=self._copy_output, args=(self.process.stdout,), daemon=True)
+				reader.start()
+			return self.process, reader
 
 	def run(self):
 		while not self.stopping.is_set():
-			process = self._spawn()
+			process, reader = self._spawn()
 			if process is not None:
 				code = process.wait()
-				if os.path.exists(camera_pid_file_path()):
-					os.remove(camera_pid_file_path())
+				if reader is not None:
+					reader.join(CAMERA_STOP_SECONDS)
+				remove_file(self.pid_file)
 				if self.stopping.is_set():
 					return
 				self._write("wn-camera exited with code {}. Starting it again in {} s".format(code, CAMERA_RESTART_SECONDS))
@@ -333,40 +349,100 @@ def load_serving_config(log, path=None):
 	return config
 
 
+class AgentServices:
+	"""Keeps one CameraSupervisor per VM with camera on, and the battery file of each VM with battery_sync, in line with the config file."""
+
+	def __init__(self, output, popen=subprocess.Popen, config_file=None):
+		self.output = output
+		self.popen = popen
+		self.config_file = config_file or config_path()
+		self.config_mtime = None
+		self.config_error = None
+		self.cameras = {}
+		self.battery_files = {}
+
+	def _mtime(self):
+		try:
+			return os.stat(self.config_file).st_mtime_ns
+		except FileNotFoundError:
+			return None
+
+	def start(self, config):
+		self.config_mtime = self._mtime()
+		self.apply(config)
+
+	def apply(self, config):
+		self.battery_files = {name: BatteryFile(battery_file_path(name, settings), create=False) for name, settings in config.vms.items() if settings.battery_sync}
+		wanted = [name for name, settings in config.vms.items() if settings.camera]
+		for name in [name for name in self.cameras if name not in wanted]:
+			self.cameras[name].stop()
+			del self.cameras[name]
+		for name in wanted:
+			if name not in self.cameras:
+				camera = CameraSupervisor(name, camera_command(name), self.output, self.popen)
+				self.cameras[name] = camera
+				camera.start()
+
+	def _log_config_error(self, message):
+		if message != self.config_error:
+			self.config_error = message
+			self.output.write(CONFIG_LOG_PREFIX + message + "\n")
+			self.output.flush()
+
+	def refresh(self):
+		"""Load and apply the config again when the file changed, and return the battery files to write.
+
+		A failed load or apply is logged once and tried again on the next call. Invalid shares are left out without a log line, because the share supervisor logs them.
+		"""
+		mtime = self._mtime()
+		if mtime != self.config_mtime:
+			try:
+				config = load_config_skipping_bad_shares(self.config_file)[0]
+			except WnError as error:
+				self._log_config_error("cannot read the config, keeping the last good one: {}".format(error))
+				return self.battery_files
+			try:
+				self.apply(config)
+			except Exception as error:
+				self._log_config_error("cannot apply the config, trying again: {}".format(error))
+				return self.battery_files
+			self.config_mtime = mtime
+			self.config_error = None
+		return self.battery_files
+
+	def stop(self):
+		for camera in self.cameras.values():
+			camera.stop()
+		self.cameras = {}
+
+
 def serve(config, output, wait=None, popen=subprocess.Popen):
-	"""Run the battery sync loop, the camera helper and the share servers until Ctrl+C or SIGTERM, with the PID in the pid file while it runs."""
-	shares = shares_for_vm(config.shares, config.vm_name)
-	if not config.battery_sync and not config.camera and not shares:
-		raise AgentError("battery_sync and camera are off and the config has no shares for VM '{}', so the agent has nothing to do".format(config.vm_name))
+	"""Serve every VM in the config until Ctrl+C or SIGTERM: battery files, camera helpers, and share servers. Config changes are picked up each tick. The PID is in the pid file while it runs."""
+	if not agent_has_work(config):
+		raise AgentError(NOTHING_TO_DO_MESSAGE)
 	running = foreground_pid()
 	if running is not None:
 		raise AgentError("the agent is already running with PID {}. Run wn agent stop first".format(running))
 	path = pid_file_path()
 	_write_pid_file(path, os.getpid())
+	remove_file(os.path.expanduser(OLD_CAMERA_PID_FILE))
 	previous_handler = signal.signal(signal.SIGTERM, _stop_on_sigterm)
-	camera = CameraSupervisor(camera_command(config), output, popen) if config.camera else None
+	services = AgentServices(output, popen)
 	share_supervisor = SftpServerSupervisor(output, popen=popen, load=lambda path: load_serving_config(output, path))
 	try:
 		output.write("Running the agent in the foreground with PID {}. Press Ctrl+C to stop\n".format(os.getpid()))
 		output.flush()
-		if camera is not None:
-			camera.start()
+		services.start(config)
 		share_supervisor.start()
-		if config.battery_sync:
-			poll_seconds = POLL_SECONDS
-			if wait is None:
-				wait, poll_seconds = power_change_waiter(output)
-			run_sync_loop(BatteryFile(battery_file_path(config.vm_name, config.vm(config.vm_name))), battery_status, output, wait, poll_seconds)
-		else:
-			wait = wait or time.sleep
-			while not wait(IDLE_WAIT_SECONDS):
-				pass
+		poll_seconds = POLL_SECONDS
+		if wait is None:
+			wait, poll_seconds = power_change_waiter(output)
+		run_sync_loop(services.refresh, battery_status, output, wait, poll_seconds)
 	except KeyboardInterrupt:
 		pass
 	finally:
 		share_supervisor.stop()
-		if camera is not None:
-			camera.stop()
+		services.stop()
 		signal.signal(signal.SIGTERM, previous_handler)
 		os.remove(path)
 
@@ -432,8 +508,8 @@ def _battery_file_line(path):
 	return "Battery file: {} (updated {})".format(path, updated.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
 
-def last_camera_access(log_path):
-	"""Return the text of the last camera access line wn-camera wrote to the log, or None."""
+def last_camera_access(log_path, vm_name):
+	"""Return the text of the last camera access line that VM ``vm_name``'s wn-camera wrote to the log, or None."""
 	try:
 		with open(log_path, "rb") as log_file:
 			log_file.seek(0, os.SEEK_END)
@@ -441,23 +517,24 @@ def last_camera_access(log_path):
 			text = log_file.read().decode("utf-8", "replace")
 	except OSError:
 		return None
-	states = [line[len(CAMERA_ACCESS_PREFIX):] for line in text.splitlines() if line.startswith(CAMERA_ACCESS_PREFIX)]
+	prefix = "{}: {}".format(vm_name, CAMERA_ACCESS_PREFIX)
+	states = [line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)]
 	return states[-1] if states else None
 
 
-def _camera_lines(config):
-	if not config.camera:
+def _camera_lines(vm_name, settings):
+	if not settings.camera:
 		return ["Camera: off in the config"]
-	pid = camera_pid()
+	pid = camera_pid(vm_name)
 	lines = ["Camera: running, PID {}".format(pid) if pid is not None else "Camera: stopped"]
-	access = last_camera_access(os.path.expanduser(LOG_PATH))
+	access = last_camera_access(os.path.expanduser(LOG_PATH), vm_name)
 	if access is not None and access != CAMERA_ACCESS_ALLOWED:
 		lines.append("Camera access: {}".format(access))
 	return lines
 
 
-def _share_lines(config, running):
-	shares = shares_for_vm(config.shares, config.vm_name)
+def _share_lines(config, vm_name, running):
+	shares = shares_for_vm(config.shares, vm_name)
 	if not shares:
 		return ["Shares: none in the config"]
 	lines = ["Shares: {0} ({0} Mac to Windows)".format(len(shares))]
@@ -481,8 +558,14 @@ def _uninstall_share_warning(count):
 	return "{} shares are still in the config. They stop working until you install the agent again. To remove them for good, run wn {} NAME for each before you uninstall.\n".format(count, REMOVE_COMMAND)
 
 
-def agent_status(config, output, run=None, uid=None):
-	"""Print whether the agent is installed and running, and what it talks to. Return 0 when it runs, else 1."""
+def _vm_status_lines(config, vm_name, running):
+	settings = config.vm(vm_name)
+	battery = _battery_file_line(battery_file_path(vm_name, settings)) if settings.battery_sync else "Battery file: off in the config"
+	return [_qmp_line(qmp_address(config, vm_name)), battery] + _camera_lines(vm_name, settings) + _share_lines(config, vm_name, running)
+
+
+def agent_status(config, output, vm_name=None, run=None, uid=None):
+	"""Print whether the agent is installed and running, and what it serves for each VM. Return 0 when it runs, else 1."""
 	run = run or subprocess.run
 	uid = os.getuid() if uid is None else uid
 	path = launch_agent_path()
@@ -493,26 +576,31 @@ def agent_status(config, output, run=None, uid=None):
 	lines = [
 		"Installed: yes ({})".format(path) if installed else "Installed: no",
 		"Running: yes, PID {}".format(pid) if pid is not None else "Running: no",
-		_qmp_line(qmp_address(config)),
-		_battery_file_line(battery_file_path(config.vm_name, config.vm(config.vm_name))),
-	] + _camera_lines(config) + _share_lines(config, pid is not None)
+	]
+	names = list(config.vms) if vm_name is None else [vm_name]
+	if not names:
+		lines.append("VMs: none in the config")
+	for name in names:
+		lines.append(name + ":")
+		lines += [VM_LINE_INDENT + line for line in _vm_status_lines(config, name, pid is not None)]
 	output.write("".join(line + "\n" for line in lines))
 	return EXIT_RUNNING if pid is not None else EXIT_NOT_RUNNING
 
 
-def run_agent_command(arguments, config, output, messages=None, wait=None):
+def run_agent_command(arguments, config, output, messages=None, wait=None, vm_name=None):
 	messages = messages or sys.stderr
 	if arguments.once:
 		status = battery_status()
 		output.write(json.dumps(status, indent="\t") + "\n")
 		output.flush()
-		if config.battery_sync:
-			messages.write(sync_once(BatteryFile(battery_file_path(config.vm_name, config.vm(config.vm_name))), status) + "\n")
+		for name, settings in config.vms.items():
+			if settings.battery_sync:
+				messages.write("{}: {}\n".format(name, sync_once(BatteryFile(battery_file_path(name, settings)), status)))
 	elif arguments.install:
 		path = install_launch_agent(sys.executable, REPOSITORY_DIRECTORY)
 		output.write("Installed {}. The agent now starts when you log in. Log: {}\n".format(path, os.path.expanduser(LOG_PATH)))
 	elif arguments.uninstall:
-		shares = shares_for_vm(config.shares, config.vm_name)
+		shares = [share for share in config.shares if share.vm in config.vms]
 		if shares and os.path.exists(launch_agent_path()):
 			output.write(_uninstall_share_warning(len(shares)))
 		if uninstall_launch_agent():
@@ -524,4 +612,4 @@ def run_agent_command(arguments, config, output, messages=None, wait=None):
 	elif arguments.agent_command == "stop":
 		stop_agent(output)
 	elif arguments.agent_command == "status":
-		return agent_status(config, output)
+		return agent_status(config, output, vm_name)

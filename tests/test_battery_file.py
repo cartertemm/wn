@@ -92,6 +92,15 @@ class BatteryFileTests(unittest.TestCase):
 			missing.write(battery_reading(DISCHARGING_STATUS))
 		self.assertIn("cannot write the battery file", str(caught.exception))
 
+	def test_write_without_create_needs_the_file(self):
+		battery_file = BatteryFile(self.path, clock=lambda: UPDATED_UNIX, create=False)
+		with self.assertRaises(BatteryBlockError) as context:
+			battery_file.write(battery_reading(DISCHARGING_STATUS))
+		self.assertIn("cannot write the battery file {}".format(self.path), str(context.exception))
+		self.assertFalse(os.path.exists(self.path))
+		self.battery_file.write(battery_reading(DISCHARGING_STATUS))
+		self.assertEqual(battery_file.write(battery_reading(CHARGING_STATUS)), self.path)
+
 	def test_prepare_writes_a_default_block_only_once(self):
 		prepare_battery_file(self.path, clock=lambda: UPDATED_UNIX)
 		block = decode_block(self.read_file())

@@ -11,6 +11,7 @@ from unittest import mock
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
 from fakes import FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config
+from wn.agent import launch_agent_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
 from wn.errors import WnError
@@ -901,6 +902,52 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertIn(("status",), self.backends["Lab"].calls)
 		self.assertNotIn(("status",), self.backend.calls)
 		self.assertEqual(self.read_config(), before)
+
+	def test_camera_with_the_agent_installed_says_the_agent_picks_it_up(self):
+		os.makedirs(os.path.dirname(launch_agent_path()))
+		open(launch_agent_path(), "w").close()
+		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
+		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertNotIn("--install", stdout)
+
+	def test_battery_turns_battery_sync_on(self):
+		self.add_memory_size(8192)
+		write_config(self.home.name, {"battery_sync": False})
+		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True})
+		self.assertIn("Set battery_sync to true in {}. Run python3 -m wn agent --install so the agent starts".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+
+	def test_no_battery_turns_battery_sync_off(self):
+		write_config(self.home.name, {"battery_sync": True, "camera": True})
+		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-battery")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": False, "camera": True})
+		self.assertIn("Set battery_sync to false", stdout)
+
+	def test_no_battery_with_nothing_left_says_to_uninstall_the_agent(self):
+		write_config(self.home.name, {"battery_sync": True})
+		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-battery")
+		self.assertIn("Set battery_sync to false in {}. No VM has battery_sync, camera, or shares".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+
+	def test_battery_for_a_vm_not_in_the_config_warns_and_leaves_the_config(self):
+		self.add_memory_size(8192)
+		write_config(self.home.name, {"vm_name": "Other"})
+		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(self.read_config(), {"default_vm": "Other", "vms": {"Other": {}}})
+		self.assertIn("Warning: VM 'Windows' is not in vms in {}, so update-vm-args did not set battery_sync for it. Run wn default Windows to add it".format(
+			os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+
+	def test_warning_quotes_a_vm_name_with_a_space(self):
+		bundle = os.path.join(self.home.name, "My VM.utm")
+		os.makedirs(bundle)
+		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
+			plistlib.dump({"Information": {"Name": "My VM"}, "QEMU": {"AdditionalArguments": OLD_ARGUMENTS, "UEFIBoot": True}}, plist_file)
+		self.backends["My VM"].state = "stopped"
+		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", bundle, "--camera")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("so update-vm-args did not set camera for it. Run wn default 'My VM' to add it", stdout)
 
 	def test_camera_for_the_configured_vm_has_no_warning(self):
 		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")

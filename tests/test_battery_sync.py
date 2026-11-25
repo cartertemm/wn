@@ -13,6 +13,7 @@ from wn.battery_sync import (
 	run_sync_loop,
 )
 from fakes import write_config
+from wn.battery_file import BatteryFile
 from wn.cli import main
 
 UPDATED = "2026-11-11T12:00:00Z"
@@ -113,7 +114,7 @@ class LoopTests(unittest.TestCase):
 			polls["left"] -= 1
 			return polls["left"] == 0
 
-		run_sync_loop(sync, read_status, log, wait, poll_seconds, monotonic=lambda: clock["now"])
+		run_sync_loop(lambda: {"Windows": sync}, read_status, log, wait, poll_seconds, monotonic=lambda: clock["now"])
 		return sync, log.getvalue()
 
 	def test_writes_first_reading_and_only_changes_within_30_seconds(self):
@@ -143,6 +144,50 @@ class LoopTests(unittest.TestCase):
 		sync, log = self.run_loop([RuntimeError("boom"), DISCHARGING_STATUS])
 		self.assertEqual(len(sync.readings), 1)
 		self.assertIn("boom", log)
+
+	def test_writes_every_vm_and_logs_each_once(self):
+		log = io.StringIO()
+		windows = FakeSync([])
+		work = FakeSync(["/tmp/work.bin"])
+		waits = []
+		run_sync_loop(lambda: {"Windows": windows, "Work": work}, lambda: DISCHARGING_STATUS, log, lambda seconds: waits.append(seconds) or len(waits) == 2)
+		self.assertEqual(len(windows.readings), 1)
+		self.assertEqual(len(work.readings), 1)
+		self.assertEqual(log.getvalue(), "Windows: battery sync: battery file {} written\nWork: battery sync: battery file /tmp/work.bin written\n".format(BATTERY_PATH))
+
+	def test_logs_a_missing_file_once_while_the_other_vm_keeps_writing(self):
+		directory = tempfile.TemporaryDirectory()
+		self.addCleanup(directory.cleanup)
+		missing = os.path.join(directory.name, "wn-battery-Work.bin")
+		windows = FakeSync([])
+		work = BatteryFile(missing, create=False)
+		clock = {"now": 0.0}
+		polls = []
+
+		def wait(seconds):
+			clock["now"] += seconds
+			polls.append(seconds)
+			return len(polls) == 13
+		log = io.StringIO()
+		run_sync_loop(lambda: {"Windows": windows, "Work": work}, lambda: DISCHARGING_STATUS, log, wait, monotonic=lambda: clock["now"])
+		self.assertEqual(len(windows.readings), 3)
+		self.assertFalse(os.path.exists(missing))
+		lines = log.getvalue().splitlines()
+		self.assertEqual(len(lines), 2)
+		self.assertEqual(lines[0], "Windows: battery sync: battery file {} written".format(BATTERY_PATH))
+		self.assertTrue(lines[1].startswith("Work: battery sync: cannot write the battery file {}: ".format(missing)))
+
+	def test_reads_no_battery_status_without_battery_files(self):
+		read_status = mock.Mock(side_effect=AssertionError("pmset must not run"))
+		log = io.StringIO()
+		run_sync_loop(lambda: {}, read_status, log, lambda seconds: True)
+		read_status.assert_not_called()
+		self.assertEqual(log.getvalue(), "")
+
+	def test_a_failure_of_one_vm_does_not_stop_the_other(self):
+		log = io.StringIO()
+		run_sync_loop(lambda: {"Windows": FakeSync([BatteryBlockError("cannot write")]), "Work": FakeSync([])}, lambda: DISCHARGING_STATUS, log, lambda seconds: True)
+		self.assertEqual(log.getvalue(), "Windows: battery sync: cannot write\nWork: battery sync: battery file {} written\n".format(BATTERY_PATH))
 
 
 class FileBatteryCommandTests(unittest.TestCase):

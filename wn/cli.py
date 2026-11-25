@@ -122,7 +122,7 @@ def build_parser():
 	grab.add_argument("--dry-run", action="store_true", help="print the QMP commands as JSON instead of sending them")
 	_add_update_vm_args_parser(subcommands, vm_option)
 	_add_setup_parser(subcommands)
-	_add_agent_parser(subcommands)
+	_add_agent_parser(subcommands, vm_filter)
 	_add_battery_parser(subcommands, vm_option)
 	_add_share_parsers(subcommands, vm_option, vm_filter)
 	return parser
@@ -146,7 +146,7 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--output", metavar="DIR", default=DEFAULT_BUNDLE_DIRECTORY, help="directory for the bundle (default: %(default)s)")
 
 
-def _add_agent_parser(subcommands):
+def _add_agent_parser(subcommands, vm_filter):
 	agent_parser = subcommands.add_parser("agent", help="write the Mac's battery status to the native battery in the guest")
 	modes = agent_parser.add_mutually_exclusive_group()
 	modes.add_argument("--once", action="store_true", help="print the battery status as JSON and exit")
@@ -156,7 +156,7 @@ def _add_agent_parser(subcommands):
 	start = actions.add_parser("start", help="start the launchd agent if it is installed, else run in the foreground until Ctrl+C")
 	start.add_argument("--foreground", action="store_true", help=argparse.SUPPRESS)
 	actions.add_parser("stop", help="stop the launchd agent, or the agent running in the foreground")
-	actions.add_parser("status", help="show whether the agent is installed and running. Exits 1 when it is not running")
+	actions.add_parser("status", parents=[vm_filter], help="show whether the agent is installed and running, and what it serves for each VM. Exits 1 when it is not running")
 	agent_parser.set_defaults(agent_parser=agent_parser)
 
 
@@ -523,8 +523,10 @@ def run_update_vm_args(context):
 		except WnError as error:
 			raise WnError("{}. Create the folder or set battery_file in the config".format(error)) from None
 		context.print("Battery file: {}".format(battery_file))
+	if arguments.battery or arguments.no_battery:
+		_update_vm_setting(context, bundle, "battery_sync", arguments.battery)
 	if arguments.camera or arguments.no_camera:
-		_update_camera_setting(context, bundle)
+		_update_vm_setting(context, bundle, "camera", arguments.camera)
 	if before == after:
 		context.print("AdditionalArguments in {} did not change".format(os.path.join(bundle, "config.plist")))
 		return
@@ -534,19 +536,19 @@ def run_update_vm_args(context):
 	context.print("Next: quit UTM and open it again so it reads the new arguments, then run wn start")
 
 
-def _update_camera_setting(context, bundle):
-	camera = context.arguments.camera
+def _update_vm_setting(context, bundle, key, value):
 	vm_name = _bundle_vm_name(bundle)
 	if vm_name not in context.config.vms:
-		context.print("Warning: VM '{0}' is not in vms in {1}, so update-vm-args did not set camera for it. Run wn default {0} to add it".format(vm_name, config_path()))
+		context.print("Warning: VM '{}' is not in vms in {}, so update-vm-args did not set {} for it. Run wn default {} to add it".format(vm_name, config_path(), key, shlex.quote(vm_name)))
 		return
-	update_vm_settings(vm_name, {"camera": camera})
-	if camera:
-		context.print("Set camera to true in {}. Run python3 -m wn agent --install so the agent starts wn-camera".format(config_path()))
-	elif agent_has_work(load_config()):
-		context.print("Set camera to false in {}. Run python3 -m wn agent --install so the agent stops wn-camera".format(config_path()))
+	update_vm_settings(vm_name, {key: value})
+	changed = "Set {} to {} in {}".format(key, "true" if value else "false", config_path())
+	if not agent_has_work(load_config()):
+		context.print("{}. No VM has battery_sync, camera, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(changed))
+	elif os.path.exists(agent.launch_agent_path()):
+		context.print("{}. The wn agent picks up the change within {} s".format(changed, agent.NOTIFIED_POLL_SECONDS))
 	else:
-		context.print("Set camera to false in {}. No VM has battery_sync, camera, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(config_path()))
+		context.print("{}. Run python3 -m wn agent --install so the agent starts".format(changed))
 
 
 def _argument_lines(arguments):
@@ -661,7 +663,7 @@ def run_agent(context):
 	has_flag = arguments.once or arguments.install or arguments.uninstall
 	if has_flag == bool(arguments.agent_command):
 		arguments.agent_parser.error("give one of start, stop, status, --install, --uninstall, or --once")
-	return agent.run_agent_command(arguments, context.config, context.stdout, context.stderr)
+	return agent.run_agent_command(arguments, context.config, context.stdout, context.stderr, vm_name=context.vm_name)
 
 
 def run_battery(context):
@@ -778,7 +780,7 @@ def _load_command_config(arguments):
 
 
 RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "battery", SHARE_COMMAND)
-OPTIONAL_VM_COMMANDS = ("status", LIST_COMMAND, REMOVE_COMMAND)
+OPTIONAL_VM_COMMANDS = ("status", LIST_COMMAND, REMOVE_COMMAND, "agent")
 
 
 def _command_vm_name(arguments, config):

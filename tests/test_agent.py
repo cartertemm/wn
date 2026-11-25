@@ -8,6 +8,7 @@ import signal
 import subprocess
 import tempfile
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -20,7 +21,9 @@ from wn.agent import (
 	BOOTOUT_POLL_SECONDS,
 	BOOTOUT_WAIT_SECONDS,
 	LAUNCHD_LABEL,
+	OLD_CAMERA_PID_FILE,
 	AgentError,
+	AgentServices,
 	CameraSupervisor,
 	battery_status,
 	camera_pid_file_path,
@@ -33,10 +36,11 @@ from wn.agent import (
 	uninstall_launch_agent,
 )
 from wn.appbundle import AppBundleError, app_path, camera_executable_path, executable_path
-from wn.battery_file import BatteryFile
+from wn.battery_file import BatteryFile, prepare_battery_file
 from wn.battery_sync import BLOCK_SIZE, decode_block
 from wn.cli import main
-from wn.config import Config, VMSettings, config_path
+from wn.config import Config, VMSettings, config_path, load_config
+from wn.utm_config import default_battery_file
 
 UPDATED = "2026-11-11T12:00:00Z"
 CHARGING_NO_ESTIMATE = (
@@ -304,6 +308,7 @@ class AgentCommandTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
+		write_config(self.home.name, {})
 
 	def run_cli(self, *argv):
 		stdout = io.StringIO()
@@ -316,7 +321,7 @@ class AgentCommandTests(unittest.TestCase):
 			exit_code, stdout, stderr = self.run_cli("--once")
 		self.assertEqual(exit_code, 0)
 		self.assertEqual(json.loads(stdout)["percent"], 83)
-		self.assertEqual(stderr, "sync result\n")
+		self.assertEqual(stderr, "Windows: sync result\n")
 
 	def test_once_reports_a_write_error(self):
 		write_config(self.home.name, {"battery_file": os.path.join(self.home.name, "missing", "wn-battery.bin")})
@@ -332,7 +337,7 @@ class AgentCommandTests(unittest.TestCase):
 		with mock.patch("wn.agent.subprocess.run", return_value=completed(DISCHARGING)):
 			exit_code, _, stderr = self.run_cli("--once")
 		self.assertEqual(exit_code, 0)
-		self.assertEqual(stderr, "battery file {} written\n".format(path))
+		self.assertEqual(stderr, "Windows: battery file {} written\n".format(path))
 		with open(path, "rb") as data_file:
 			self.assertEqual(decode_block(data_file.read(BLOCK_SIZE))["percent"], 83)
 
@@ -384,17 +389,18 @@ class AgentCommandTests(unittest.TestCase):
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, _, _ = self.run_cli("start")
 		self.assertEqual(exit_code, 0)
-		writer, read_status = loop.call_args.args[:2]
-		self.assertIsInstance(writer, BatteryFile)
-		self.assertEqual(writer.path, os.path.join(self.home.name, "Library", "Group Containers", "WDNLXAD4W8.com.utmapp.UTM", "wn-battery-Windows.bin"))
-		self.assertIs(read_status, battery_status)
+		files = loop.call_args.args[0]()
+		self.assertEqual(list(files), ["Windows"])
+		self.assertIsInstance(files["Windows"], BatteryFile)
+		self.assertEqual(files["Windows"].path, os.path.join(self.home.name, "Library", "Group Containers", "WDNLXAD4W8.com.utmapp.UTM", "wn-battery-Windows.bin"))
+		self.assertIs(loop.call_args.args[1], battery_status)
 		self.assertEqual(loop.call_args.args[3:], FAKE_WAITER)
 
 	def test_uses_the_configured_battery_file(self):
 		write_config(self.home.name, {"battery_file": "/tmp/wn-battery.bin"})
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			self.run_cli("start")
-		self.assertEqual(loop.call_args.args[0].path, "/tmp/wn-battery.bin")
+		self.assertEqual(loop.call_args.args[0]()["Windows"].path, "/tmp/wn-battery.bin")
 
 	def test_fails_without_battery_sync(self):
 		write_config(self.home.name, {"battery_sync": False})
@@ -419,6 +425,7 @@ class AgentControlTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
+		write_config(self.home.name, {})
 		self.plist = os.path.join(self.home.name, "Library", "LaunchAgents", LAUNCHD_LABEL + ".plist")
 
 	def run_cli(self, launchctl, *argv):
@@ -661,6 +668,7 @@ class AgentLoopTests(unittest.TestCase):
 
 	def test_loop_writes_the_block(self):
 		path = os.path.join(self.home.name, "wn-battery.bin")
+		prepare_battery_file(path)
 		self.run_agent(Config(vms={"Windows": VMSettings(battery_file=path)}), lambda seconds: True)
 		with open(path, "rb") as data_file:
 			self.assertEqual(decode_block(data_file.read(BLOCK_SIZE))["percent"], 83)
@@ -676,6 +684,8 @@ class AgentLoopTests(unittest.TestCase):
 
 
 class FakeCameraProcess:
+	stdout = None
+
 	def __init__(self, pid=4343, returncode=1):
 		self.pid = pid
 		self.returncode = returncode
@@ -693,6 +703,24 @@ class FakeCameraProcess:
 		pass
 
 
+class BlockingCameraProcess:
+	pid = 4343
+	stdout = None
+
+	def __init__(self):
+		self.terminated = threading.Event()
+
+	def wait(self, timeout=None):
+		self.terminated.wait()
+		return -signal.SIGTERM
+
+	def terminate(self):
+		self.terminated.set()
+
+	def kill(self):
+		self.terminated.set()
+
+
 class CameraSupervisorTests(unittest.TestCase):
 	def setUp(self):
 		self.home = tempfile.TemporaryDirectory()
@@ -706,11 +734,11 @@ class CameraSupervisorTests(unittest.TestCase):
 		spawned = []
 		waits = []
 
-		def popen(command):
+		def popen(command, **_):
 			spawned.append(command)
 			return FakeCameraProcess()
 
-		supervisor = CameraSupervisor(["/app/wn-camera", "--socket", "/s.sock"], self.log, popen)
+		supervisor = CameraSupervisor("Windows", ["/app/wn-camera", "--socket", "/s.sock"], self.log, popen)
 
 		def wait(seconds):
 			waits.append(seconds)
@@ -722,16 +750,16 @@ class CameraSupervisorTests(unittest.TestCase):
 		self.assertEqual(spawned, [["/app/wn-camera", "--socket", "/s.sock"]] * 2)
 		self.assertEqual(waits, [5, 5])
 		self.assertIn("camera: wn-camera exited with code 1. Starting it again in 5 s", self.log.getvalue())
-		self.assertFalse(os.path.exists(camera_pid_file_path()))
+		self.assertFalse(os.path.exists(camera_pid_file_path("Windows")))
 
 	def test_reports_a_missing_binary_and_tries_again(self):
-		supervisor = CameraSupervisor(["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
+		supervisor = CameraSupervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
 		supervisor.wait = lambda seconds: supervisor.stopping.set()
 		supervisor.run()
 		self.assertIn("camera: cannot start /missing/wn-camera", self.log.getvalue())
 
 	def test_reports_a_missing_binary_once(self):
-		supervisor = CameraSupervisor(["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
+		supervisor = CameraSupervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
 		waits = []
 
 		def wait(seconds):
@@ -745,7 +773,7 @@ class CameraSupervisorTests(unittest.TestCase):
 
 	def test_reports_a_missing_binary_again_after_it_ran(self):
 		results = [FileNotFoundError(2, "No such file or directory"), FakeCameraProcess(), FileNotFoundError(2, "No such file or directory")]
-		supervisor = CameraSupervisor(["/missing/wn-camera"], self.log, mock.Mock(side_effect=results))
+		supervisor = CameraSupervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=results))
 		waits = []
 
 		def wait(seconds):
@@ -758,23 +786,36 @@ class CameraSupervisorTests(unittest.TestCase):
 		self.assertEqual(self.log.getvalue().count("cannot start"), 2)
 
 	def test_stop_sends_sigterm_and_waits(self):
-		supervisor = CameraSupervisor(["/bin/sleep", "30"], self.log)
+		supervisor = CameraSupervisor("Windows", ["/bin/sleep", "30"], self.log)
 		supervisor.start()
 		deadline = time.monotonic() + 5
-		while agent.camera_pid() is None and time.monotonic() < deadline:
+		while agent.camera_pid("Windows") is None and time.monotonic() < deadline:
 			time.sleep(0.01)
-		pid = agent.camera_pid()
+		pid = agent.camera_pid("Windows")
 		self.assertIsNotNone(pid)
 		supervisor.stop()
 		self.assertEqual(supervisor.process.returncode, -signal.SIGTERM)
 		self.assertFalse(supervisor.thread.is_alive())
-		self.assertFalse(os.path.exists(camera_pid_file_path()))
+		self.assertFalse(os.path.exists(camera_pid_file_path("Windows")))
 		self.assertNotIn("exited", self.log.getvalue())
+
+	def test_pid_file_is_named_after_the_vm(self):
+		self.assertEqual(os.path.basename(camera_pid_file_path("Windows")), "camera-Windows.pid")
+
+	def test_wn_camera_output_lands_in_the_log_with_the_vm_name(self):
+		supervisor = CameraSupervisor("Work", [sys.executable, "-c", "import sys; sys.stderr.write('wn-camera: access: allowed\\n')"], self.log)
+		supervisor.wait = lambda seconds: supervisor.stopping.set()
+		supervisor.run()
+		deadline = time.monotonic() + 5
+		while "Work: wn-camera: access: allowed\n" not in self.log.getvalue() and time.monotonic() < deadline:
+			time.sleep(0.01)
+		self.assertIn("Work: wn-camera: access: allowed\n", self.log.getvalue())
+		self.assertIn("Work: camera: wn-camera exited with code 0", self.log.getvalue())
 
 	def test_stop_kills_wn_camera_when_sigterm_is_ignored(self):
 		ready = os.path.join(self.home.name, "ready")
 		script = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nopen({!r}, 'w').close()\ntime.sleep(30)\n".format(ready)
-		supervisor = CameraSupervisor([sys.executable, "-c", script], self.log)
+		supervisor = CameraSupervisor("Windows", [sys.executable, "-c", script], self.log)
 		supervisor.start()
 		deadline = time.monotonic() + 10
 		while not os.path.exists(ready) and time.monotonic() < deadline:
@@ -784,7 +825,7 @@ class CameraSupervisorTests(unittest.TestCase):
 		self.assertEqual(supervisor.process.returncode, -signal.SIGKILL)
 
 	def test_stop_does_not_fail_when_wn_camera_exits_before_the_signal(self):
-		supervisor = CameraSupervisor(["/app/wn-camera"], self.log)
+		supervisor = CameraSupervisor("Windows", ["/app/wn-camera"], self.log)
 		supervisor.process = FakeCameraProcess(returncode=None)
 		with mock.patch("wn.agent.os.kill", side_effect=ProcessLookupError(3, "No such process")):
 			supervisor.stop()
@@ -800,6 +841,7 @@ class AgentCameraTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
+		write_config(self.home.name, {})
 
 	def run_cli(self, *argv):
 		stdout = io.StringIO()
@@ -813,7 +855,7 @@ class AgentCameraTests(unittest.TestCase):
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
 		socket_path = os.path.join(self.home.name, "Library", "Group Containers", "WDNLXAD4W8.com.utmapp.UTM", "wn-Win11-camera.sock")
-		self.assertEqual(supervisor_class.call_args.args[0], [camera_executable_path(), "--socket", socket_path])
+		self.assertEqual(supervisor_class.call_args.args[:2], ("Win11", [camera_executable_path(), "--socket", socket_path]))
 		supervisor_class.return_value.start.assert_called_once_with()
 		supervisor_class.return_value.stop.assert_called_once_with()
 
@@ -822,20 +864,19 @@ class AgentCameraTests(unittest.TestCase):
 			self.run_cli("start", "--foreground")
 		supervisor_class.assert_not_called()
 
-	def test_camera_only_agent_waits_for_sigterm(self):
+	def test_camera_only_agent_runs_the_loop_with_no_battery_files(self):
 		write_config(self.home.name, {"camera": True, "battery_sync": False})
-		with mock.patch("wn.agent.CameraSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.time.sleep", side_effect=KeyboardInterrupt) as sleep:
+		with mock.patch("wn.agent.CameraSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
-		loop.assert_not_called()
-		sleep.assert_called_once_with(3600)
+		self.assertEqual(loop.call_args.args[0](), {})
 		supervisor_class.return_value.stop.assert_called_once_with()
 
 	def test_fails_when_battery_and_camera_are_off(self):
 		write_config(self.home.name, {"camera": False, "battery_sync": False})
 		exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 1)
-		self.assertIn("battery_sync and camera are off", stderr)
+		self.assertIn("so the agent has nothing to do", stderr)
 
 	def write_log(self, text):
 		path = os.path.join(self.home.name, "Library", "Logs", "wn-agent.log")
@@ -849,16 +890,16 @@ class AgentCameraTests(unittest.TestCase):
 			return self.run_cli("status")[1]
 
 	def test_status_shows_the_running_camera_helper(self):
-		os.makedirs(os.path.dirname(camera_pid_file_path()), exist_ok=True)
-		with open(camera_pid_file_path(), "w") as pid_file:
+		os.makedirs(os.path.dirname(camera_pid_file_path("Windows")), exist_ok=True)
+		with open(camera_pid_file_path("Windows"), "w") as pid_file:
 			pid_file.write("{}\n".format(os.getpid()))
-		self.write_log("wn-camera: access: allowed\n")
+		self.write_log("Windows: wn-camera: access: allowed\n")
 		stdout = self.status()
 		self.assertIn("Camera: running, PID {}".format(os.getpid()), stdout)
 		self.assertNotIn("Camera access", stdout)
 
 	def test_status_shows_the_last_access_problem(self):
-		self.write_log("wn-camera: access: not decided yet. Click Allow\nwn-camera: access: denied. Allow wn-agent in System Settings > Privacy & Security > Camera\n")
+		self.write_log("Windows: wn-camera: access: not decided yet. Click Allow\nWindows: wn-camera: access: denied. Allow wn-agent in System Settings > Privacy & Security > Camera\nWork: wn-camera: access: allowed\n")
 		stdout = self.status()
 		self.assertIn("Camera: stopped", stdout)
 		self.assertIn("Camera access: denied. Allow wn-agent in System Settings > Privacy & Security > Camera", stdout)
@@ -879,6 +920,7 @@ class AgentShareTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
+		write_config(self.home.name, {})
 
 	def run_cli(self, *argv):
 		stdout = io.StringIO()
@@ -888,10 +930,10 @@ class AgentShareTests(unittest.TestCase):
 
 	def test_shares_only_agent_runs(self):
 		write_config(self.home.name, {"battery_sync": False, "camera": False, "shares": [share_item()]})
-		with mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.time.sleep", side_effect=KeyboardInterrupt):
+		with mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
-		loop.assert_not_called()
+		self.assertEqual(loop.call_args.args[0](), {})
 		self.share_supervisor_class.return_value.start.assert_called_once_with()
 		self.share_supervisor_class.return_value.stop.assert_called_once_with()
 
@@ -899,7 +941,7 @@ class AgentShareTests(unittest.TestCase):
 		write_config(self.home.name, {"battery_sync": False, "camera": False, "shares": [share_item(vm="Other")]})
 		exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 1)
-		self.assertIn("battery_sync and camera are off", stderr)
+		self.assertIn("so the agent has nothing to do", stderr)
 		self.share_supervisor_class.assert_not_called()
 
 	def test_share_supervisor_runs_with_no_shares(self):
@@ -985,8 +1027,11 @@ class AgentShareTests(unittest.TestCase):
 	def test_status_leaves_out_shares_of_another_vm(self):
 		self.assertIn("Shares: none in the config\n", self.status([share_item(vm="Other")]))
 
-	def uninstall(self, shares, installed=True):
-		write_config(self.home.name, {"shares": shares})
+	def uninstall(self, shares, installed=True, vms=None):
+		values = {"shares": shares}
+		if vms is not None:
+			values.update(default_vm=next(iter(vms)), vms=vms)
+		write_config(self.home.name, values)
 		os.makedirs(os.path.dirname(launch_agent_path()))
 		if installed:
 			open(launch_agent_path(), "w").close()
@@ -1007,15 +1052,221 @@ class AgentShareTests(unittest.TestCase):
 	def test_uninstall_without_shares_does_not_warn(self):
 		self.assertNotIn("still in the config", self.uninstall([]))
 
-	def test_uninstall_counts_only_the_shares_of_this_vm(self):
+	def test_uninstall_does_not_count_shares_of_a_vm_not_in_the_config(self):
 		stdout = self.uninstall([share_item(), share_item(name="Music", vm="Other", port=47322)])
 		self.assertTrue(stdout.startswith("1 share is still in the config."))
+
+	def test_uninstall_counts_the_shares_of_every_vm(self):
+		stdout = self.uninstall([share_item(), share_item(name="Music", vm="Work", port=47322)], vms={"Windows": {}, "Work": {}})
+		self.assertTrue(stdout.startswith("2 shares are still in the config."))
 
 	def test_uninstall_with_only_shares_of_another_vm_does_not_warn(self):
 		self.assertNotIn("still in the config", self.uninstall([share_item(vm="Other")]))
 
 	def test_uninstall_when_not_installed_does_not_warn(self):
 		self.assertEqual(self.uninstall([share_item()], installed=False), "The launch agent is not installed\n")
+
+
+class AgentTwoVMTests(unittest.TestCase):
+	def setUp(self):
+		self.home = tempfile.TemporaryDirectory()
+		self.addCleanup(self.home.cleanup)
+		patcher = mock.patch.dict(os.environ, {"HOME": self.home.name})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		stub_power_change_waiter(self)
+		self.share_supervisor_class = stub_share_supervisor(self)
+
+	def run_cli(self, *argv):
+		stdout = io.StringIO()
+		stderr = io.StringIO()
+		exit_code = main(["agent"] + list(argv), stdout=stdout, stderr=stderr)
+		return exit_code, stdout.getvalue(), stderr.getvalue()
+
+	def write_vms(self, vms):
+		write_config(self.home.name, {"default_vm": next(iter(vms)), "vms": vms})
+		path = config_path()
+		stat = os.stat(path)
+		self.mtime = getattr(self, "mtime", stat.st_mtime_ns) + 10 ** 9
+		os.utime(path, ns=(self.mtime, self.mtime))
+
+	def test_serves_the_battery_file_of_each_vm_with_battery_sync(self):
+		self.write_vms({"Windows": {}, "Work": {}, "Lab": {"battery_sync": False}})
+		with mock.patch("wn.agent.run_sync_loop") as loop:
+			self.run_cli("start", "--foreground")
+		files = loop.call_args.args[0]()
+		self.assertEqual(list(files), ["Windows", "Work"])
+		self.assertEqual(files["Work"].path, default_battery_file("Work"))
+
+	def test_runs_one_camera_helper_per_vm(self):
+		self.write_vms({"Windows": {"camera": True}, "Work": {"camera": True}, "Lab": {}})
+		with mock.patch("wn.agent.CameraSupervisor") as camera_class, mock.patch("wn.agent.run_sync_loop"):
+			self.run_cli("start", "--foreground")
+		self.assertEqual([call.args[0] for call in camera_class.call_args_list], ["Windows", "Work"])
+		self.assertEqual(camera_class.return_value.stop.call_count, 2)
+
+	def test_picks_up_a_vm_added_while_it_runs(self):
+		self.write_vms({"Windows": {}})
+		seen = []
+
+		def loop(battery_files, *_):
+			seen.append(list(battery_files()))
+			self.write_vms({"Windows": {}, "Work": {"camera": True}})
+			seen.append(list(battery_files()))
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.CameraSupervisor") as camera_class:
+			self.run_cli("start", "--foreground")
+		self.assertEqual(seen, [["Windows"], ["Windows", "Work"]])
+		self.assertEqual(camera_class.call_args.args[0], "Work")
+		camera_class.return_value.start.assert_called_once_with()
+
+	def test_stops_the_camera_of_a_removed_vm(self):
+		self.write_vms({"Windows": {}, "Work": {"camera": True}})
+		stops = []
+
+		def loop(battery_files, *_):
+			self.write_vms({"Windows": {}})
+			battery_files()
+			stops.append(camera_class.return_value.stop.call_count)
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.CameraSupervisor") as camera_class:
+			self.run_cli("start", "--foreground")
+		self.assertEqual(stops, [1])
+
+	def write_bytes(self, data):
+		with open(config_path(), "wb") as config_file:
+			config_file.write(data)
+		self.mtime += 10 ** 9
+		os.utime(config_path(), ns=(self.mtime, self.mtime))
+
+	def keeps_the_last_good_config(self, data):
+		self.write_vms({"Windows": {}})
+		seen = []
+
+		def loop(battery_files, *_):
+			self.write_bytes(data)
+			seen.append(list(battery_files()))
+			seen.append(list(battery_files()))
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop):
+			_, stdout, _ = self.run_cli("start", "--foreground")
+		self.assertEqual(seen, [["Windows"], ["Windows"]])
+		self.assertEqual(stdout.count("config: cannot read the config, keeping the last good one:"), 1)
+		self.assertNotIn("battery sync:", stdout)
+
+	def test_a_bad_config_keeps_the_last_good_one(self):
+		self.keeps_the_last_good_config(b"{")
+
+	def test_a_config_that_is_not_utf_8_keeps_the_last_good_one(self):
+		self.keeps_the_last_good_config(b'{"vms": {"\xff": {}}}')
+
+	def test_a_failed_apply_is_tried_again(self):
+		self.write_vms({"Windows": {}})
+		output = io.StringIO()
+		services = AgentServices(output)
+		services.start(load_config())
+		self.write_vms({"Windows": {}, "Work": {"camera": True}})
+		camera = mock.Mock()
+		with mock.patch("wn.agent.CameraSupervisor", side_effect=[OSError("boom"), camera]) as camera_class:
+			for _ in range(3):
+				services.refresh()
+		self.assertEqual(output.getvalue(), "config: cannot apply the config, trying again: boom\n")
+		self.assertEqual(camera_class.call_count, 2)
+		self.assertEqual(services.cameras, {"Work": camera})
+		camera.start.assert_called_once_with()
+
+	def test_camera_turned_off_for_a_vm_that_stays(self):
+		self.write_vms({"Windows": {}, "Work": {"camera": True}})
+		processes = []
+
+		def popen(command, **_):
+			processes.append(BlockingCameraProcess())
+			return processes[-1]
+		services = AgentServices(io.StringIO(), popen)
+		services.start(load_config())
+		self.addCleanup(services.stop)
+		deadline = time.monotonic() + 5
+		while not os.path.exists(camera_pid_file_path("Work")) and time.monotonic() < deadline:
+			time.sleep(0.01)
+		self.assertTrue(os.path.exists(camera_pid_file_path("Work")))
+		self.write_vms({"Windows": {}, "Work": {"camera": False}})
+		services.refresh()
+		self.assertEqual(services.cameras, {})
+		self.assertTrue(processes[0].terminated.is_set())
+		self.assertFalse(os.path.exists(camera_pid_file_path("Work")))
+
+	def test_the_config_file_removed_while_it_runs(self):
+		self.write_vms({"Windows": {"camera": True}})
+		seen = []
+
+		def loop(battery_files, *_):
+			os.remove(config_path())
+			seen.append(battery_files())
+			seen.append(camera_class.return_value.stop.call_count)
+			seen.append(battery_files())
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.CameraSupervisor") as camera_class:
+			exit_code, _, stderr = self.run_cli("start", "--foreground")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual(seen, [{}, 1, {}])
+
+	def test_keeps_running_when_a_reload_leaves_nothing_to_do(self):
+		self.write_vms({"Windows": {}})
+		seen = []
+
+		def loop(battery_files, *_):
+			self.write_vms({"Windows": {"battery_sync": False}})
+			seen.append(battery_files())
+			seen.append(battery_files())
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop):
+			exit_code, stdout, stderr = self.run_cli("start", "--foreground")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual(seen, [{}, {}])
+		self.assertNotIn("nothing to do", stdout)
+
+	def test_does_not_create_a_missing_battery_file(self):
+		path = os.path.join(self.home.name, "wn-battery.bin")
+		output = io.StringIO()
+		arguments = argparse.Namespace(once=False, install=False, uninstall=False, agent_command="start", foreground=True)
+		with mock.patch("wn.agent.subprocess.run", return_value=completed(DISCHARGING)):
+			run_agent_command(arguments, Config(vms={"Windows": VMSettings(battery_file=path)}), output, wait=lambda seconds: True)
+		self.assertFalse(os.path.exists(path))
+		self.assertIn("Windows: battery sync: cannot write the battery file {}".format(path), output.getvalue())
+
+	def test_deletes_a_leftover_camera_pid_file(self):
+		self.write_vms({"Windows": {}})
+		old = os.path.expanduser(OLD_CAMERA_PID_FILE)
+		os.makedirs(os.path.dirname(old), exist_ok=True)
+		open(old, "w").close()
+		with mock.patch("wn.agent.run_sync_loop"):
+			self.run_cli("start", "--foreground")
+		self.assertFalse(os.path.exists(old))
+
+	def test_once_writes_every_vm_with_battery_sync(self):
+		windows = os.path.join(self.home.name, "windows.bin")
+		work = os.path.join(self.home.name, "work.bin")
+		self.write_vms({"Windows": {"battery_file": windows}, "Work": {"battery_file": work}, "Lab": {"battery_sync": False}})
+		with mock.patch("wn.agent.subprocess.run", return_value=completed(DISCHARGING)):
+			exit_code, _, stderr = self.run_cli("--once")
+		self.assertEqual(exit_code, 0)
+		self.assertEqual(stderr, "Windows: battery file {} written\nWork: battery file {} written\n".format(windows, work))
+
+	def status(self, *argv):
+		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
+			return self.run_cli("status", *argv)[1]
+
+	def test_status_reports_each_vm(self):
+		self.write_vms({"Windows": {"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())}, "Work": {"battery_sync": False, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())}})
+		stdout = self.status()
+		self.assertLess(stdout.index("\nWindows:\n"), stdout.index("\nWork:\n"))
+		self.assertIn("\nWork:\n  QMP: ", stdout)
+		self.assertIn("  Battery file: off in the config\n", stdout)
+
+	def test_status_with_vm_reports_one_vm(self):
+		self.write_vms({"Windows": {}, "Work": {"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())}})
+		stdout = self.status("--vm", "Work")
+		self.assertIn("\nWork:\n", stdout)
+		self.assertNotIn("\nWindows:\n", stdout)
+
+	def test_status_with_no_vms(self):
+		write_config(self.home.name, {"vms": {}})
+		self.assertIn("VMs: none in the config\n", self.status())
 
 
 if __name__ == "__main__":

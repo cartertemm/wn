@@ -91,6 +91,8 @@ def _read_json(path):
 			return json.load(config_file)
 	except json.JSONDecodeError as error:
 		raise ConfigError("{} is not valid JSON: {}".format(path, error)) from None
+	except UnicodeDecodeError as error:
+		raise ConfigError("{} is not valid UTF-8: {}".format(path, error)) from None
 	except OSError as error:
 		raise ConfigError("cannot read {}: {}".format(path, error)) from None
 

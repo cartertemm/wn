@@ -37,17 +37,19 @@ class BatteryFile:
 
 	QEMU has the file mapped while the VM runs, so replacing or truncating it would break the mapping.
 	The fields go first and ``updated_unix`` last, so a reader that sees a new timestamp sees the new fields.
+	With ``create`` false, a missing file is an error, so the agent never creates a file that wn delete removed.
 	"""
 
-	def __init__(self, path, clock=time.time):
+	def __init__(self, path, clock=time.time, create=True):
 		self.path = path
 		self._clock = clock
+		self._flags = os.O_RDWR | os.O_CREAT if create else os.O_RDWR
 
 	def write(self, reading):
 		"""Write the reading and return the file path."""
 		data = encode_block(reading, int(self._clock()))
 		try:
-			descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+			descriptor = os.open(self.path, self._flags, FILE_MODE)
 		except OSError as error:
 			raise BatteryBlockError("cannot write the battery file {}: {}".format(self.path, error)) from None
 		try:

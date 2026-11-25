@@ -99,30 +99,43 @@ def sync_message(path):
 	return "battery file {} written".format(path)
 
 
-def run_sync_loop(sync, read_status, log, wait, poll_seconds=POLL_SECONDS, monotonic=time.monotonic):
-	"""Poll pmset every ``poll_seconds``. Write at once when the reading changes, and every 30 s otherwise.
+def _write_message(battery_file, reading):
+	try:
+		return sync_message(battery_file.write(reading))
+	except Exception as error:
+		return str(error)
 
-	Any error is logged and the loop goes on, so a failed write can never stop the agent. ``wait`` sleeps
+
+def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECONDS, monotonic=time.monotonic):
+	"""Poll pmset every ``poll_seconds`` and write each VM's battery file. Write at once when the reading changes, and every 30 s otherwise.
+
+	``battery_files`` returns the current ``{vm_name: BatteryFile}`` map and is called every poll. With no files, pmset is not read.
+	Any error is logged once per VM and the loop goes on, so a failed write can never stop the agent. ``wait`` sleeps
 	for up to the given seconds, can return early to poll at once, and returns True when the loop must end.
 	"""
 	last_reading = None
 	next_write_time = 0
-	last_message = None
+	last_messages = {}
 	while True:
-		message = None
+		messages = {}
 		try:
-			reading = battery_reading(read_status())
-			now = monotonic()
-			if reading != last_reading or now >= next_write_time:
-				last_reading = reading
-				next_write_time = now + WRITE_INTERVAL_SECONDS
-				message = sync_message(sync.write(reading))
+			files = battery_files()
+			if files:
+				reading = battery_reading(read_status())
+				now = monotonic()
+				if reading != last_reading or now >= next_write_time:
+					last_reading = reading
+					next_write_time = now + WRITE_INTERVAL_SECONDS
+					for vm_name, battery_file in files.items():
+						messages[vm_name] = _write_message(battery_file, reading)
 		except Exception as error:
-			message = str(error)
-		if message is not None and message != last_message:
-			log.write(LOG_PREFIX + message + "\n")
-			log.flush()
-			last_message = message
+			messages[None] = str(error)
+		for vm_name, message in messages.items():
+			if message != last_messages.get(vm_name):
+				prefix = "" if vm_name is None else "{}: ".format(vm_name)
+				log.write(prefix + LOG_PREFIX + message + "\n")
+				log.flush()
+				last_messages[vm_name] = message
 		if wait(poll_seconds):
 			return
 

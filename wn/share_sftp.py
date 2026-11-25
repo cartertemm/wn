@@ -14,7 +14,7 @@ from typing import Optional
 from wn.config import config_path, load_config
 from wn.downloads import RCLONE_MAC_BINARY, RCLONE_WINDOWS_BINARY, extract_verified_member
 from wn.errors import WnError
-from wn.shares import GUEST_ROOT, HOST_ADDRESS, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY, Share, ShareError, shares_for_vm
+from wn.shares import GUEST_ROOT, HOST_ADDRESS, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY, Share, ShareError
 
 SHARES_DIRECTORY_NAME = "shares"
 LOGS_DIRECTORY = os.path.join("~", "Library", "Logs")
@@ -425,7 +425,7 @@ class SftpServerSupervisor:
 				self._write(SUPERVISOR_LOG_PREFIX + "cannot read the config, keeping the last good shares: {}".format(error))
 			return
 		self.config_error = None
-		self.desired = {share.name: share for share in shares_for_vm(config.shares, config.vm_name)}
+		self.desired = {share.name: share for share in config.shares if share.vm in config.vms}
 
 	def _woke(self, now, wall):
 		last = self.last_clocks

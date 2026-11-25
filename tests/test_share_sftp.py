@@ -545,6 +545,12 @@ class SftpServerSupervisorTests(SharePathsTestCase):
 		self.assertEqual(self.state(), {"Projects": {"state": "serving", "detail": "192.168.64.1:47321", "pid": FIRST_PID}})
 		self.assertIn("share Projects: serving, 192.168.64.1:47321\n", self.log.getvalue())
 
+	def test_serves_the_shares_of_every_vm_in_the_config(self):
+		write_config(self.home.name, {"default_vm": VM_NAME, "vms": {VM_NAME: {}, "Work": {}}, "shares": [self.share_item(), self.share_item("Photos", SECOND_PORT, vm="Work"), self.share_item("Gone", SECOND_PORT + 1, mac_path=self.photos, vm="Old")]})
+		self.bump_mtime()
+		self.supervisor().tick()
+		self.assertEqual(sorted(self.state()), ["Photos", "Projects"])
+
 	def test_serving_only_after_the_port_accepts_a_connection(self):
 		self.write_shares(self.share_item())
 		self.accepting = False
