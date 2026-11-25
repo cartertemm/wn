@@ -34,7 +34,7 @@ from wn.share_sftp import (
 	UNPREPARE_SCRIPT,
 	WINDOWS_RCLONE_NAME,
 	can_bind,
-	ensure_keys,
+	ensure_vm_key,
 	guest_script_bytes,
 	guest_share_folder,
 	host_address_present,
@@ -197,7 +197,7 @@ class ShareCommands:
 	"""Runs the share commands. The collaborators are parameters so tests can replace them."""
 
 	def __init__(self, config, vm_name, backend_for, output, runner_factory=GuestRunner, paths=None, fetch_tools=fetch_share_tools,
-			install_binaries=install_binaries, ensure_keys=ensure_keys, new_host_key=new_host_key, agent_installed=agent_is_installed,
+			install_binaries=install_binaries, ensure_key=ensure_vm_key, new_host_key=new_host_key, agent_installed=agent_is_installed,
 			agent_running=agent_is_running, install_agent=install_agent, offer_factory=FileOffer,
 			can_bind=can_bind, address_present=host_address_present, clock=time.monotonic, sleep=time.sleep):
 		self.config = config
@@ -211,7 +211,7 @@ class ShareCommands:
 		self.paths = paths or share_paths()
 		self.fetch_tools = fetch_tools
 		self.install_binaries = install_binaries
-		self.ensure_keys = ensure_keys
+		self.ensure_key = ensure_key
 		self.new_host_key = new_host_key
 		self.agent_installed = agent_installed
 		self.agent_running = agent_running
@@ -384,8 +384,8 @@ class ShareCommands:
 			raise ShareError("WinFsp is installed but Windows needs a restart. Restart Windows, then run wn {} again".format(SHARE_COMMAND))
 
 	def _push_common_files(self, state):
-		"""Push the client key and the supervisor script when Windows has other copies. Return True when the script changed."""
-		with open(self.paths.client_key, "rb") as handle:
+		"""Push the VM's client key and the supervisor script when Windows has other copies. Return True when the script changed."""
+		with open(self.paths.client_key(self.current_vm), "rb") as handle:
 			client_key = handle.read()
 		if state["client_key_sha256"] != _sha256(client_key):
 			self.runner.push(GUEST_CLIENT_KEY, client_key)
@@ -476,7 +476,7 @@ class ShareCommands:
 		self._ensure_agent()
 		tools = self.fetch_tools(report=self._print)
 		self.install_binaries(tools, self.paths)
-		self.ensure_keys(self.paths)
+		self.ensure_key(self.paths, self.current_vm)
 		share = dataclasses.replace(share, port=pick_port(current, self.can_bind))
 		folder = guest_share_folder(name)
 		state = None

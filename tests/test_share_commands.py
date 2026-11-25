@@ -145,7 +145,7 @@ class ShareCommandTestCase(unittest.TestCase):
 		self.mac_folder = self.make_mac_folder(SHARE_NAME)
 		self.paths = SharePaths(os.path.join(self.home.name, "support", "shares"), os.path.join(self.home.name, "logs"))
 		os.makedirs(self.paths.root)
-		with open(self.paths.client_key, "w") as handle:
+		with open(self.paths.client_key("Windows"), "w") as handle:
 			handle.write(CLIENT_KEY_TEXT)
 		write_config(self.home.name, {})
 		self.runner = FakeRunner()
@@ -197,7 +197,7 @@ class ShareCommandTestCase(unittest.TestCase):
 			paths=self.paths,
 			fetch_tools=lambda report: TOOLS,
 			install_binaries=lambda tools, paths: None,
-			ensure_keys=lambda paths: None,
+			ensure_key=lambda paths, vm_name: None,
 			new_host_key=self.new_host_key,
 			agent_installed=lambda: True,
 			agent_running=lambda: True,
@@ -379,6 +379,12 @@ class AgentTests(ShareCommandTestCase):
 				self.assertEqual(self.output.getvalue().splitlines()[0], "The running wn agent is older than this wn and cannot serve shares. Installed the new agent and restarted it: /agents/com.wn.agent.plist")
 				self.runner.files.pop(FOLDER + "\\remove", None)
 				update_config_file({"shares": REMOVE_SETTING})
+
+	def test_an_agent_that_speaks_protocol_1_is_installed_again(self):
+		self.write_agent_state({SHARE_NAME: entry("serving", pid=1234)}, protocol=1)
+		self.add()
+		self.assertEqual(self.installs, [True])
+		self.assertIn("The running wn agent is older than this wn", self.output.getvalue())
 
 	def test_the_agent_check_waits_for_a_first_state_file(self):
 		os.remove(self.paths.state_file)
@@ -673,7 +679,7 @@ class AddShareTests(ShareCommandTestCase):
 			if call[0] == "run":
 				self.assertNotIn(secret, json.dumps(call[2]))
 		for offer in self.offers:
-			self.assertNotIn(self.paths.client_key, offer.files.values())
+			self.assertNotIn(self.paths.client_key("Windows"), offer.files.values())
 		self.assertNotIn(secret, self.output.getvalue())
 		self.assertNotIn(secret, str(caught.exception))
 
@@ -1544,6 +1550,8 @@ class TwoVMShareTests(SavedShareTestCase):
 	def setUp(self):
 		super().setUp()
 		update_vm_settings("Work", {})
+		with open(self.paths.client_key("Work"), "w") as handle:
+			handle.write(CLIENT_KEY_TEXT)
 		self.work = FakeBackend(name="Work")
 		self.work_runner = FakeRunner()
 		self.work_runner.files[GUEST_STATUS_FILE] = status_text({SHARE_NAME: entry("mounted", pid=5678)})
@@ -1551,6 +1559,14 @@ class TwoVMShareTests(SavedShareTestCase):
 
 	def commands(self, vm_name="Windows", **changes):
 		return super().commands(vm_name, self.backends.__getitem__, runner_factory=lambda backend: self.work_runner if backend is self.work else self.runner, **changes)
+
+	def test_share_pushes_the_key_of_its_own_vm(self):
+		with open(self.paths.client_key("Work"), "w") as handle:
+			handle.write("work key\n")
+		keyed = []
+		self.commands(vm_name="Work", ensure_key=lambda paths, vm_name: keyed.append(vm_name)).add_share(self.mac_folder, VM_PATH)
+		self.assertEqual(keyed, ["Work"])
+		self.assertEqual(self.work_runner.files[GUEST_CLIENT_KEY], "work key\n")
 
 	def test_share_goes_to_the_named_vm(self):
 		self.commands(vm_name="Work").add_share(self.mac_folder, VM_PATH)

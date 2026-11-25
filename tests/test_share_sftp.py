@@ -8,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -17,10 +18,11 @@ from wn.downloads import RCLONE_MAC_BINARY, RCLONE_WINDOWS_BINARY, ShareTools
 from wn.share_sftp import (
 	COMMON_SCRIPT,
 	PREPARE_SCRIPT,
+	SHARE_PROTOCOL_VERSION,
 	SftpServerSupervisor,
 	SharePaths,
 	can_bind,
-	ensure_keys,
+	ensure_vm_key,
 	guest_script_bytes,
 	host_address_present,
 	can_connect,
@@ -32,6 +34,7 @@ from wn.share_sftp import (
 	public_host_key,
 	read_mac_state,
 	remove_host_key,
+	remove_old_client_key,
 	render_known_hosts,
 	render_rclone_conf,
 	render_share_json,
@@ -46,6 +49,7 @@ LOOPBACK = "127.0.0.1"
 DOCUMENTATION_ADDRESS = "192.0.2.1"
 HOST_KEY_TEXT = "ssh-ed25519 AAAAkey"
 OPEN_UMASK = 0o000
+KEYGEN_DELAY_SECONDS = 0.05
 
 
 def assert_safe_rclone_arguments(test, arguments):
@@ -66,21 +70,29 @@ def file_mode(path):
 
 
 class FakeKeygen:
-	def __init__(self, returncode=0, stderr=""):
+	"""Acts like ssh-keygen. Like the real one with no input, it refuses to overwrite a key that exists."""
+
+	def __init__(self, returncode=0, stderr="", delay=0):
 		self.calls = []
+		self.stdins = []
 		self.returncode = returncode
 		self.stderr = stderr
+		self.delay = delay
 
-	def __call__(self, argv, capture_output, text):
+	def __call__(self, argv, capture_output, text, stdin):
 		self.calls.append(argv)
+		self.stdins.append(stdin)
 		if self.returncode == 0 and "-y" in argv:
 			return subprocess.CompletedProcess(argv, 0, "ssh-ed25519 AAAA wn-share\n", "")
 		if self.returncode == 0:
 			key_path = argv[argv.index("-f") + 1]
+			if os.path.exists(key_path):
+				return subprocess.CompletedProcess(argv, 1, "", key_path + " already exists.")
+			time.sleep(self.delay)
 			with open(key_path, "w") as handle:
-				handle.write("private\n")
+				handle.write("private {}\n".format(len(self.calls)))
 			with open(key_path + ".pub", "w") as handle:
-				handle.write("ssh-ed25519 AAAA wn-share\n")
+				handle.write("ssh-ed25519 AAAA{} wn-share\n".format(len(self.calls)))
 		return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
 
 
@@ -103,7 +115,7 @@ class ServerCommandTest(SharePathsTestCase):
 			"--config", "",
 			"--addr", "192.168.64.1:47321",
 			"--key", os.path.join(self.root, "host_ed25519-Projects"),
-			"--authorized-keys", os.path.join(self.root, "client_ed25519.pub"),
+			"--authorized-keys", os.path.join(self.root, "client_ed25519-Windows.key.pub"),
 			"--dir-cache-time", "1s",
 			"-v",
 			"--log-file", os.path.join(self.logs, "wn-share-Projects.log"),
@@ -188,45 +200,76 @@ class KeysTest(SharePathsTestCase):
 	def keygen_argv(self, key_path):
 		return ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "wn-share", "-f", key_path]
 
-	def test_ensure_keys_makes_only_the_client_key_once(self):
+	def test_ensure_vm_key_makes_only_the_client_key_once(self):
 		run = FakeKeygen()
-		ensure_keys(self.paths, run=run)
-		self.assertEqual(run.calls, [self.keygen_argv(self.paths.client_key)])
+		ensure_vm_key(self.paths, "Windows", run=run)
+		self.assertEqual(run.calls, [self.keygen_argv(self.paths.client_key("Windows"))])
 		self.assertEqual(file_mode(self.root), 0o700)
-		self.assertEqual(file_mode(self.paths.client_key), 0o600)
-		self.assertEqual(file_mode(self.paths.client_public_key), 0o644)
+		self.assertEqual(file_mode(self.paths.client_key("Windows")), 0o600)
+		self.assertEqual(file_mode(self.paths.client_public_key("Windows")), 0o644)
 		second = FakeKeygen()
-		ensure_keys(self.paths, run=second)
+		ensure_vm_key(self.paths, "Windows", run=second)
 		self.assertEqual(second.calls, [])
 
-	def test_ensure_keys_tightens_an_existing_folder(self):
+	def test_ensure_vm_key_tightens_an_existing_folder(self):
 		os.makedirs(self.root, 0o755)
-		ensure_keys(self.paths, run=FakeKeygen())
+		ensure_vm_key(self.paths, "Windows", run=FakeKeygen())
 		self.assertEqual(file_mode(self.root), 0o700)
 
-	def test_ensure_keys_keeps_an_existing_key(self):
-		ensure_keys(self.paths, run=FakeKeygen())
-		with open(self.paths.client_key, "w") as handle:
+	def test_ensure_vm_key_keeps_an_existing_key(self):
+		ensure_vm_key(self.paths, "Windows", run=FakeKeygen())
+		with open(self.paths.client_key("Windows"), "w") as handle:
 			handle.write("kept\n")
-		ensure_keys(self.paths, run=FakeKeygen())
-		with open(self.paths.client_key) as handle:
+		ensure_vm_key(self.paths, "Windows", run=FakeKeygen())
+		with open(self.paths.client_key("Windows")) as handle:
 			self.assertEqual(handle.read(), "kept\n")
 
-	def test_ensure_keys_recreates_a_missing_public_key(self):
-		ensure_keys(self.paths, run=FakeKeygen())
-		os.remove(self.paths.client_public_key)
+	def test_ensure_vm_key_recreates_a_missing_public_key(self):
+		ensure_vm_key(self.paths, "Windows", run=FakeKeygen())
+		os.remove(self.paths.client_public_key("Windows"))
 		run = FakeKeygen()
-		ensure_keys(self.paths, run=run)
-		self.assertEqual(run.calls, [["/usr/bin/ssh-keygen", "-y", "-f", self.paths.client_key]])
-		with open(self.paths.client_public_key) as handle:
+		ensure_vm_key(self.paths, "Windows", run=run)
+		self.assertEqual(run.calls, [["/usr/bin/ssh-keygen", "-y", "-f", self.paths.client_key("Windows")]])
+		with open(self.paths.client_public_key("Windows")) as handle:
 			self.assertEqual(handle.read(), "ssh-ed25519 AAAA wn-share\n")
-		self.assertEqual(file_mode(self.paths.client_public_key), 0o644)
-		with open(self.paths.client_key) as handle:
-			self.assertEqual(handle.read(), "private\n")
+		self.assertEqual(file_mode(self.paths.client_public_key("Windows")), 0o644)
+		with open(self.paths.client_key("Windows")) as handle:
+			self.assertEqual(handle.read(), "private 1\n")
 
-	def test_ensure_keys_reports_a_failure(self):
+	def test_ensure_vm_key_makes_one_key_for_two_callers_at_once(self):
+		run = FakeKeygen(delay=KEYGEN_DELAY_SECONDS)
+		errors = []
+
+		def ensure():
+			try:
+				ensure_vm_key(self.paths, "Windows", run=run)
+			except Exception as error:
+				errors.append(error)
+
+		threads = [threading.Thread(target=ensure) for _ in range(2)]
+		for thread in threads:
+			thread.start()
+		for thread in threads:
+			thread.join()
+		self.assertEqual(errors, [])
+		self.assertEqual(run.calls, [self.keygen_argv(self.paths.client_key("Windows"))])
+		with open(self.paths.client_key("Windows")) as private, open(self.paths.client_public_key("Windows")) as public:
+			self.assertEqual((private.read(), public.read()), ("private 1\n", "ssh-ed25519 AAAA1 wn-share\n"))
+
+	def test_ssh_keygen_gets_no_input(self):
+		run = FakeKeygen()
+		ensure_vm_key(self.paths, "Windows", run=run)
+		os.remove(self.paths.client_public_key("Windows"))
+		ensure_vm_key(self.paths, "Windows", run=run)
+		self.assertEqual(run.stdins, [subprocess.DEVNULL, subprocess.DEVNULL])
+
+	def test_vm_names_that_end_in_pub_get_their_own_key_files(self):
+		paths = {self.paths.client_key("Windows"), self.paths.client_public_key("Windows"), self.paths.client_key("Windows.pub"), self.paths.client_public_key("Windows.pub")}
+		self.assertEqual(len(paths), 4)
+
+	def test_ensure_vm_key_reports_a_failure(self):
 		with self.assertRaises(ShareError) as caught:
-			ensure_keys(self.paths, run=FakeKeygen(returncode=1, stderr="no entropy"))
+			ensure_vm_key(self.paths, "Windows", run=FakeKeygen(returncode=1, stderr="no entropy"))
 		self.assertEqual(str(caught.exception), "ssh-keygen failed with exit code 1: no entropy")
 
 	def test_new_host_key_makes_a_key_named_after_the_share(self):
@@ -247,7 +290,7 @@ class KeysTest(SharePathsTestCase):
 				handle.write("old\n")
 		new_host_key(self.paths, "Projects", run=FakeKeygen())
 		with open(self.paths.host_key("Projects")) as handle:
-			self.assertEqual(handle.read(), "private\n")
+			self.assertEqual(handle.read(), "private 1\n")
 
 	def test_remove_host_key_removes_both_files_and_tolerates_missing_ones(self):
 		new_host_key(self.paths, "Projects", run=FakeKeygen())
@@ -260,25 +303,51 @@ class KeysTest(SharePathsTestCase):
 
 	@unittest.skipUnless(os.path.exists("/usr/bin/ssh-keygen"), "needs /usr/bin/ssh-keygen")
 	def test_keys_with_the_real_ssh_keygen(self):
-		ensure_keys(self.paths)
+		ensure_vm_key(self.paths, "Windows")
 		new_host_key(self.paths, "Projects")
 		new_host_key(self.paths, "Photos")
-		self.assertEqual(file_mode(self.paths.client_key), 0o600)
+		self.assertEqual(file_mode(self.paths.client_key("Windows")), 0o600)
 		self.assertEqual(file_mode(self.paths.host_key("Projects")), 0o600)
 		self.assertTrue(public_host_key(self.paths, "Projects").startswith("ssh-ed25519 AAAA"))
 		self.assertNotEqual(public_host_key(self.paths, "Projects"), public_host_key(self.paths, "Photos"))
 
 	@unittest.skipUnless(os.path.exists("/usr/bin/ssh-keygen"), "needs /usr/bin/ssh-keygen")
-	def test_ensure_keys_recreates_the_public_key_with_the_real_ssh_keygen(self):
-		ensure_keys(self.paths)
-		with open(self.paths.client_key) as private, open(self.paths.client_public_key) as public:
+	def test_ensure_vm_key_recreates_the_public_key_with_the_real_ssh_keygen(self):
+		ensure_vm_key(self.paths, "Windows")
+		with open(self.paths.client_key("Windows")) as private, open(self.paths.client_public_key("Windows")) as public:
 			private_text, public_fields = private.read(), public.read().split()[:2]
-		os.remove(self.paths.client_public_key)
-		ensure_keys(self.paths)
-		with open(self.paths.client_key) as private, open(self.paths.client_public_key) as public:
+		os.remove(self.paths.client_public_key("Windows"))
+		ensure_vm_key(self.paths, "Windows")
+		with open(self.paths.client_key("Windows")) as private, open(self.paths.client_public_key("Windows")) as public:
 			self.assertEqual(private.read(), private_text)
 			self.assertEqual(public.read().split()[:2], public_fields)
-		self.assertEqual(file_mode(self.paths.client_public_key), 0o644)
+		self.assertEqual(file_mode(self.paths.client_public_key("Windows")), 0o644)
+
+	def test_each_vm_gets_its_own_client_key(self):
+		run = FakeKeygen()
+		ensure_vm_key(self.paths, "Windows", run=run)
+		ensure_vm_key(self.paths, "Work", run=run)
+		self.assertEqual(run.calls, [self.keygen_argv(os.path.join(self.root, "client_ed25519-Windows.key")), self.keygen_argv(os.path.join(self.root, "client_ed25519-Work.key"))])
+		self.assertEqual(self.paths.client_public_key("Work"), os.path.join(self.root, "client_ed25519-Work.key.pub"))
+
+	def test_a_vm_name_with_spaces_and_dots_names_its_key_file(self):
+		ensure_vm_key(self.paths, "Work VM 2.1", run=FakeKeygen())
+		key_path = os.path.join(self.root, "client_ed25519-Work VM 2.1.key")
+		self.assertEqual(self.paths.client_key("Work VM 2.1"), key_path)
+		self.assertEqual(file_mode(key_path), 0o600)
+		self.assertEqual(file_mode(key_path + ".pub"), 0o644)
+
+	def test_remove_old_client_key(self):
+		os.makedirs(self.root)
+		for path in (self.paths.old_client_key, self.paths.old_client_key + ".pub"):
+			open(path, "w").close()
+		self.assertEqual(self.paths.old_client_key, os.path.join(self.root, "client_ed25519"))
+		remove_old_client_key(self.paths)
+		self.assertEqual(os.listdir(self.root), [])
+		remove_old_client_key(self.paths)
+
+	def test_protocol_version(self):
+		self.assertEqual(SHARE_PROTOCOL_VERSION, 2)
 
 
 class BinariesTest(SharePathsTestCase):
@@ -497,6 +566,9 @@ class SftpServerSupervisorTests(SharePathsTestCase):
 		self.photos = self.make_folder("Photos")
 		for name in ("Projects", "Photos"):
 			open(self.paths.host_key(name), "w").close()
+		for vm_name in (VM_NAME, "Work"):
+			for path in (self.paths.client_key(vm_name), self.paths.client_public_key(vm_name)):
+				open(path, "w").close()
 
 	def make_folder(self, name):
 		path = os.path.join(self.home.name, name)
@@ -550,6 +622,52 @@ class SftpServerSupervisorTests(SharePathsTestCase):
 		self.bump_mtime()
 		self.supervisor().tick()
 		self.assertEqual(sorted(self.state()), ["Photos", "Projects"])
+
+	def test_each_vm_serves_with_its_own_client_key(self):
+		open(self.paths.host_key("Gone"), "w").close()
+		write_config(self.home.name, {"default_vm": VM_NAME, "vms": {VM_NAME: {}, "Work": {}}, "shares": [self.share_item(), self.share_item("Photos", SECOND_PORT, vm="Work"), self.share_item("Gone", SECOND_PORT + 1, mac_path=self.photos, vm="Old")]})
+		self.bump_mtime()
+		keygen = FakeKeygen()
+		self.supervisor(keygen=keygen).tick()
+		keys = {command[command.index("--addr") + 1]: command[command.index("--authorized-keys") + 1] for command in self.popen.commands}
+		self.assertEqual(keys, {"192.168.64.1:{}".format(PORT): self.paths.client_public_key(VM_NAME), "192.168.64.1:{}".format(SECOND_PORT): self.paths.client_public_key("Work")})
+		self.assertNotEqual(self.paths.client_public_key(VM_NAME), self.paths.client_public_key("Work"))
+		self.assertEqual(keygen.calls, [])
+		self.assertFalse(os.path.exists(self.paths.client_key("Old")))
+
+	def test_a_vm_without_a_client_key_gets_one_before_its_server_starts(self):
+		os.remove(self.paths.client_key(VM_NAME))
+		os.remove(self.paths.client_public_key(VM_NAME))
+		self.write_shares(self.share_item())
+		keygen = FakeKeygen()
+		self.supervisor(keygen=keygen).tick()
+		self.assertEqual(keygen.calls[0][-1], self.paths.client_key(VM_NAME))
+		self.assertEqual(len(self.popen.commands), 1)
+		self.assertIn(self.paths.client_public_key(VM_NAME), self.popen.commands[0])
+
+	def test_a_key_failure_is_an_error_and_starts_nothing(self):
+		os.remove(self.paths.client_key(VM_NAME))
+		self.write_shares(self.share_item())
+		self.supervisor(keygen=FakeKeygen(returncode=1, stderr="no entropy")).tick()
+		self.assertEqual(self.state()["Projects"], {"state": "error", "detail": "cannot start rclone: ssh-keygen failed with exit code 1: no entropy", "pid": None})
+		self.assertEqual(self.popen.commands, [])
+
+	def test_start_removes_the_old_shared_client_key(self):
+		for path in (self.paths.old_client_key, self.paths.old_client_key + ".pub"):
+			open(path, "w").close()
+		supervisor = self.supervisor()
+		supervisor.start()
+		supervisor.stop()
+		self.assertFalse(os.path.exists(self.paths.old_client_key))
+		self.assertFalse(os.path.exists(self.paths.old_client_key + ".pub"))
+
+	def test_an_old_client_key_that_cannot_be_removed_is_logged(self):
+		os.makedirs(self.paths.old_client_key)
+		supervisor = self.supervisor()
+		supervisor.start()
+		supervisor.stop()
+		self.assertIn("shares: cannot remove the old client key: ", self.log.getvalue())
+		self.assertTrue(os.path.isdir(self.paths.old_client_key))
 
 	def test_serving_only_after_the_port_accepts_a_connection(self):
 		self.write_shares(self.share_item())

@@ -2,6 +2,7 @@
 
 import dataclasses
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -20,7 +21,9 @@ SHARES_DIRECTORY_NAME = "shares"
 LOGS_DIRECTORY = os.path.join("~", "Library", "Logs")
 LOG_NAME = "wn-share-{}.log"
 HOST_KEY_NAME = "host_ed25519-{}"
-CLIENT_KEY_NAME = "client_ed25519"
+CLIENT_KEY_NAME = "client_ed25519-{}.key"
+CLIENT_KEY_LOCK_NAME = "client_keys.lock"
+OLD_CLIENT_KEY_NAME = "client_ed25519"
 PUBLIC_KEY_SUFFIX = ".pub"
 BIN_DIRECTORY_NAME = "bin"
 MAC_RCLONE_NAME = "rclone"
@@ -60,7 +63,7 @@ RCLONE_CONF_TEMPLATE = (
 	"sha1sum_command = sha1sum\n"
 )
 SUPERVISOR_TICK_SECONDS = 2
-SHARE_PROTOCOL_VERSION = 1
+SHARE_PROTOCOL_VERSION = 2
 STATE_REFRESH_SECONDS = 10
 SERVER_RESTART_SECONDS = 5
 SERVER_STOP_SECONDS = 3
@@ -97,13 +100,19 @@ class SharePaths:
 	root: str
 	logs: str
 
-	@property
-	def client_key(self):
-		return os.path.join(self.root, CLIENT_KEY_NAME)
+	def client_key(self, vm_name):
+		return os.path.join(self.root, CLIENT_KEY_NAME.format(vm_name))
+
+	def client_public_key(self, vm_name):
+		return self.client_key(vm_name) + PUBLIC_KEY_SUFFIX
 
 	@property
-	def client_public_key(self):
-		return self.client_key + PUBLIC_KEY_SUFFIX
+	def client_key_lock(self):
+		return os.path.join(self.root, CLIENT_KEY_LOCK_NAME)
+
+	@property
+	def old_client_key(self):
+		return os.path.join(self.root, OLD_CLIENT_KEY_NAME)
 
 	@property
 	def mac_rclone(self):
@@ -138,7 +147,7 @@ def server_command(share, paths):
 		"--config", "",
 		"--addr", "{}:{}".format(HOST_ADDRESS, share.port),
 		"--key", paths.host_key(share.name),
-		"--authorized-keys", paths.client_public_key,
+		"--authorized-keys", paths.client_public_key(share.vm),
 		"--dir-cache-time", DIR_CACHE_TIME,
 		"-v",
 		"--log-file", paths.log_file(share.name),
@@ -171,7 +180,7 @@ def ensure_share_directory(paths):
 
 
 def _ssh_keygen(run, *arguments):
-	result = run([SSH_KEYGEN_PATH, *arguments], capture_output=True, text=True)
+	result = run([SSH_KEYGEN_PATH, *arguments], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 	if result.returncode != 0:
 		raise ShareError("ssh-keygen failed with exit code {}: {}".format(result.returncode, result.stderr.strip()))
 	return result.stdout
@@ -183,19 +192,27 @@ def _generate_key(run, key_path):
 	os.chmod(key_path + PUBLIC_KEY_SUFFIX, PUBLIC_MODE)
 
 
-def ensure_keys(paths, run=subprocess.run):
-	"""Make the client key that every share uses, when it is missing."""
+def ensure_vm_key(paths, vm_name, run=subprocess.run):
+	"""Make the client key of VM ``vm_name`` when it is missing. Every share of that VM uses it, and only that VM's guest has it."""
 	ensure_share_directory(paths)
-	key_path = paths.client_key
-	public_path = paths.client_public_key
-	if not os.path.exists(key_path):
-		_generate_key(run, key_path)
-	elif not os.path.exists(public_path):
-		public_key = _ssh_keygen(run, "-y", "-f", key_path)
-		descriptor = os.open(public_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PUBLIC_MODE)
-		os.fchmod(descriptor, PUBLIC_MODE)
-		with os.fdopen(descriptor, "w") as handle:
-			handle.write(public_key)
+	key_path = paths.client_key(vm_name)
+	public_path = paths.client_public_key(vm_name)
+	with open(paths.client_key_lock, "a") as lock:
+		fcntl.flock(lock, fcntl.LOCK_EX)
+		if not os.path.exists(key_path):
+			_generate_key(run, key_path)
+		elif not os.path.exists(public_path):
+			public_key = _ssh_keygen(run, "-y", "-f", key_path)
+			descriptor = os.open(public_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PUBLIC_MODE)
+			os.fchmod(descriptor, PUBLIC_MODE)
+			with os.fdopen(descriptor, "w") as handle:
+				handle.write(public_key)
+
+
+def remove_old_client_key(paths):
+	"""Delete the client key that every VM used before each VM got its own."""
+	remove_file(paths.old_client_key)
+	remove_file(paths.old_client_key + PUBLIC_KEY_SUFFIX)
 
 
 def new_host_key(paths, name, run=subprocess.run):
@@ -362,10 +379,10 @@ class ShareServer:
 
 
 class SftpServerSupervisor:
-	"""Runs one rclone SFTP server per Mac to Windows share of the configured VM and keeps that set in line with the config."""
+	"""Runs one rclone SFTP server per Mac to Windows share of every VM in the config, and keeps that set in line with the config."""
 
 	def __init__(self, log, paths=None, config_file=None, popen=subprocess.Popen, address_present=host_address_present, connect=can_connect,
-			check_folder=check_folder, start_thread=start_daemon_thread, monotonic=time.monotonic, wall_clock=time.time, load=load_config):
+			check_folder=check_folder, start_thread=start_daemon_thread, monotonic=time.monotonic, wall_clock=time.time, load=load_config, keygen=subprocess.run):
 		self.log = log
 		self.paths = paths or share_paths()
 		self.config_file = config_file or config_path()
@@ -377,6 +394,7 @@ class SftpServerSupervisor:
 		self.monotonic = monotonic
 		self.wall_clock = wall_clock
 		self.load = load
+		self.keygen = keygen
 		self.stopping = threading.Event()
 		self.wait = self.stopping.wait
 		self.thread = None
@@ -482,12 +500,13 @@ class SftpServerSupervisor:
 		share = server.share
 		log_file = self.paths.log_file(share.name)
 		try:
+			ensure_vm_key(self.paths, share.vm, run=self.keygen)
 			if os.path.exists(log_file) and os.path.getsize(log_file) > MAX_LOG_BYTES:
 				os.truncate(log_file, 0)
 			os.close(os.open(log_file, os.O_WRONLY | os.O_CREAT, PRIVATE_MODE))
 			server.log_offset = os.path.getsize(log_file)
 			server.process = self.popen(server_command(share, self.paths))
-		except OSError as error:
+		except (OSError, ShareError) as error:
 			server.start_error = "cannot start rclone: {}".format(error)
 			self._set(server, ERROR_STATE, server.start_error)
 			server.restart_at = now + SERVER_RESTART_SECONDS
@@ -579,6 +598,10 @@ class SftpServerSupervisor:
 			self.wait(SUPERVISOR_TICK_SECONDS)
 
 	def start(self):
+		try:
+			remove_old_client_key(self.paths)
+		except OSError as error:
+			self._write(SUPERVISOR_LOG_PREFIX + "cannot remove the old client key: {}".format(error))
 		self.thread = threading.Thread(target=self.run, daemon=True)
 		self.thread.start()
 
