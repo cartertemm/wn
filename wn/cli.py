@@ -14,13 +14,13 @@ from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
-from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, config_path, load_config, load_config_skipping_bad_shares, resolve_vm_name, set_default_vm, update_vm_settings, vm_names
+from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, config_path, load_config, load_config_skipping_bad_shares, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, SetupOptions
+from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
@@ -38,6 +38,7 @@ from wn.utm_config import (
 	_bundle_vm_name,
 	argument_units,
 	battery_file_for_bundle,
+	default_battery_file,
 	update_additional_arguments,
 )
 
@@ -298,7 +299,7 @@ def run_stop(context):
 		context.print("{}: stopped".format(status.name))
 		return
 	if not arguments.force_after_timeout:
-		context.stderr.write("wn: error: {} is still {} {} s after the shutdown request. Windows may be busy or showing a dialog. Check the screen, run wn stop --force to power off now, or use wn stop --force-after-timeout next time\n".format(status.name, status.state, timeout))
+		context.stderr.write("wn: error: {0} is still {1} {2} s after the shutdown request. Windows may be busy or showing a dialog. Check the screen, run wn stop{3} --force to power off now, or use wn stop{3} --force-after-timeout next time\n".format(status.name, status.state, timeout, vm_hint(context.config, context.vm_name)))
 		return EXIT_FAILURE
 	context.backend.stop(force=True)
 	context.print("{}: still {} after {} s, powered off".format(status.name, status.state, timeout))
@@ -499,7 +500,8 @@ def run_update_vm_args(context):
 	settings = config.vm(vm_name)
 	status = context.backend_for(vm_name).status()
 	if status.state != STOPPED_STATE:
-		raise WnError("VM '{}' is {}. Run wn stop, wait for wn status to say stopped, then run update-vm-args again".format(status.name, status.state))
+		hint = vm_hint(config, vm_name)
+		raise WnError("VM '{}' is {}. Run wn stop{}, wait for wn status{} to say stopped, then run update-vm-args again".format(status.name, status.state, hint, hint))
 	blocks = [block for block, named in (
 		(BLOCK_QMP, arguments.qmp),
 		(BLOCK_RAMFB, arguments.headless),
@@ -533,7 +535,7 @@ def run_update_vm_args(context):
 	context.print("Updated {}".format(os.path.join(bundle, "config.plist")))
 	for line in difflib.unified_diff(_argument_lines(before), _argument_lines(after), "AdditionalArguments before", "AdditionalArguments after", lineterm=""):
 		context.print(line)
-	context.print("Next: quit UTM and open it again so it reads the new arguments, then run wn start")
+	context.print("Next: quit UTM and open it again so it reads the new arguments, then run wn start{}".format(vm_hint(config, vm_name)))
 
 
 def _update_vm_setting(context, bundle, key, value):
@@ -630,6 +632,10 @@ def _numbers_for(software):
 	return ",".join(str(names.index(name) + 1) for name in software) or "0"
 
 
+def _check_setup_name(arguments, name):
+	check_new_vm_name(name, None if arguments.no_battery else default_battery_file(name))
+
+
 def _setup_answers(arguments, stdin, stdout):
 	answers = {
 		"name": arguments.name,
@@ -643,9 +649,11 @@ def _setup_answers(arguments, stdin, stdout):
 		"edition": _check_edition(arguments.edition),
 	}
 	if arguments.yes:
+		_check_setup_name(arguments, answers["name"])
 		return answers
 	prompter = Prompter(stdin, stdout)
 	answers["name"] = prompter.ask("VM name", answers["name"])
+	_check_setup_name(arguments, answers["name"])
 	answers["username"] = prompter.ask("Windows user name", answers["username"])
 	answers["password"] = prompter.ask("Windows password", answers["password"], secret=True, default_text="none" if not answers["password"] else "as given")
 	answers["cpus"] = prompter.ask("CPU cores", answers["cpus"], _whole_number)
@@ -672,6 +680,7 @@ def run_battery(context):
 
 def run_setup(context):
 	arguments = context.arguments
+	check_no_running_vms(context.backend_for(arguments.name))
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	options = SetupOptions(
 		bundle_dir=arguments.output,
@@ -734,7 +743,7 @@ def run_delete(context):
 	backend = context.backend_for(name)
 	in_utm = backend.exists()
 	if in_utm and backend.status().state != STOPPED_STATE:
-		raise WnError("{} is running. Stop it first with wn stop".format(name))
+		raise WnError("{} is running. Stop it first with wn stop{}".format(name, vm_hint(context.config, name)))
 	if not in_utm:
 		context.print("UTM has no VM named {}".format(name))
 	return _confirm_and_delete(context, vm_delete.plan_delete(name, context.config, backend, in_utm), name)

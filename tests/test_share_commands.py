@@ -1540,6 +1540,13 @@ class WindowsOnlyRemoveTests(SavedShareTestCase):
 		self.assertEqual(self.pushes(), [self.OLD_FOLDER + "\\discard", self.OLD_FOLDER + "\\orphan", self.OLD_FOLDER + "\\remove"])
 		self.assertEqual(self.runs(), [TASK_SCRIPT, CLEANUP_SCRIPT])
 
+	def test_hints_for_a_share_only_in_windows_name_a_vm_that_is_not_the_default(self):
+		update_config_file({"default_vm": "Home", "vms": {"Home": {}, "Windows": {}}})
+		self.guest_reports({"Old": self.old_entry(state="removing", unsaved=2)})
+		with self.assertRaises(ShareError) as caught:
+			self.remove("Old")
+		self.assertTrue(str(caught.exception).endswith("Then run wn unshare Old --vm Windows --discard, which removes the share and deletes these files from Windows."))
+
 	def test_a_share_only_in_windows_without_a_path(self):
 		self.answer_in_turn(status_text({"Old": entry("waiting")}), status_text({}))
 		self.remove("Old")
@@ -1559,6 +1566,19 @@ class TwoVMShareTests(SavedShareTestCase):
 
 	def commands(self, vm_name="Windows", **changes):
 		return super().commands(vm_name, self.backends.__getitem__, runner_factory=lambda backend: self.work_runner if backend is self.work else self.runner, **changes)
+
+	def test_stopped_vm_that_is_not_the_default_is_named_in_the_share_hint(self):
+		self.work.state = "stopped"
+		with self.assertRaises(ShareError) as caught:
+			self.commands(vm_name="Work").add_share(self.mac_folder, VM_PATH)
+		self.assertEqual(str(caught.exception), "VM 'Work' is stopped. Run wn start Work, wait until Windows has started, then run wn share again")
+
+	def test_stopped_vm_that_is_not_the_default_is_named_in_the_unshare_hint(self):
+		self.save(self.share(vm="Work"))
+		self.work.state = "stopped"
+		with self.assertRaises(ShareError) as caught:
+			self.commands(vm_name=None).remove_share(SHARE_NAME)
+		self.assertEqual(str(caught.exception), "VM 'Work' is stopped. Start it with wn start Work and run wn unshare again, so wn can remove the share from Windows too")
 
 	def test_share_pushes_the_key_of_its_own_vm(self):
 		with open(self.paths.client_key("Work"), "w") as handle:

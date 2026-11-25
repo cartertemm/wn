@@ -10,7 +10,7 @@ from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config
+from fakes import FakeBackend, FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config
 from wn.agent import launch_agent_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
@@ -355,6 +355,13 @@ class StopCommandTests(CLITestCase):
 		self.assertEqual(stdout, "Windows: waiting up to 120 s for Windows to shut down\n")
 		self.assertEqual(self.vm_state()["status"], "started")
 		self.assertGreaterEqual(self.now[0], 120)
+
+	def test_hint_names_a_vm_that_is_not_the_default(self):
+		write_config(self.home.name, {"utmctl_path": os.path.join(self.home.name, "utmctl"), "default_vm": "Home", "vms": {"Home": {}, "Windows": {}}})
+		self.write_vm(status="started", request_stop_lists=-1)
+		exit_code, _, stderr = self.run_real_cli("stop", "Windows")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("run wn stop Windows --force to power off now, or use wn stop Windows --force-after-timeout next time", stderr)
 
 	def test_force_after_timeout_powers_off(self):
 		self.write_vm(status="started", request_stop_lists=-1)
@@ -884,6 +891,17 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertEqual(self.read_config()["vms"], {"Windows": {}, "Other": {"camera": True}})
 		self.assertIn("Set camera to true", stdout)
 
+	def test_next_step_names_a_vm_that_is_not_the_default(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Other": {}}})
+		bundle = os.path.join(self.home.name, "Other.utm")
+		os.makedirs(bundle)
+		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
+			plistlib.dump({"Information": {"Name": "Other"}, "QEMU": {"AdditionalArguments": OLD_ARGUMENTS, "UEFIBoot": True}}, plist_file)
+		self.backends["Other"].state = "stopped"
+		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", bundle, "--qmp")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Next: quit UTM and open it again so it reads the new arguments, then run wn start Other\n", stdout)
+
 	def test_bundle_with_the_matching_vm_option(self):
 		exit_code, _, stderr = self.run_cli("update-vm-args", "--vm", "Windows", "--bundle", self.bundle, "--qmp")
 		self.assertEqual(exit_code, 0, stderr)
@@ -994,6 +1012,12 @@ class DeleteCommandTests(CLITestCase):
 		self.assertIn("Windows is running. Stop it first with wn stop", stderr)
 		self.assertNotIn(("delete",), self.backend.calls)
 		self.assertTrue(os.path.exists(self.battery))
+
+	def test_running_vm_that_is_not_the_default_is_named(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "My VM": {}}})
+		exit_code, _, stderr = self.run_cli("delete", "My VM", "--yes")
+		self.assertEqual(exit_code, 1)
+		self.assertEqual(stderr, "wn: error: My VM is running. Stop it first with wn stop 'My VM'\n")
 
 	def test_no_keeps_everything(self):
 		exit_code, stdout, _ = self.run_cli("delete", stdin=TerminalInput("n\n"))
@@ -1273,7 +1297,7 @@ class VMResolutionTests(CLITestCase):
 		self.two_vms()
 		self.backend.state = "stopped"
 		exit_code, _, stderr = self.run_cli("update-vm-args", "--vm", "Work", "--qmp")
-		self.assertEqual((exit_code, stderr), (1, "wn: error: VM 'Work' is running. Run wn stop, wait for wn status to say stopped, then run update-vm-args again\n"))
+		self.assertEqual((exit_code, stderr), (1, "wn: error: VM 'Work' is running. Run wn stop Work, wait for wn status Work to say stopped, then run update-vm-args again\n"))
 
 	def test_delete_takes_the_vm_option(self):
 		self.two_vms()
@@ -1416,11 +1440,16 @@ if __name__ == "__main__":
 
 
 class SetupCommandTests(CLITestCase):
+	def setUp(self):
+		super().setUp()
+		os.remove(os.path.join(self.home.name, ".config", "wn", "config.json"))
+		self.utm = FakeBackend(state="stopped")
+
 	def run_setup(self, *argv, answers=""):
 		stdout = io.StringIO()
 		stderr = io.StringIO()
 		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"):
-			exit_code = main(["setup"] + list(argv), stdout=stdout, stderr=stderr, stdin=io.StringIO(answers))
+			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=io.StringIO(answers))
 		options = installer_class.call_args[0][0] if installer_class.called else None
 		return exit_code, options, stdout.getvalue(), stderr.getvalue()
 
@@ -1493,9 +1522,57 @@ class SetupCommandTests(CLITestCase):
 		self.assertFalse(options.camera)
 
 	def test_battery_file_is_not_taken_from_the_config(self):
-		write_config(self.home.name, {"battery_file": "/tmp/wn-battery.bin"})
+		write_config(self.home.name, {"vm_name": "Home", "battery_file": "/tmp/wn-battery.bin"})
 		_, options, _, _ = self.run_setup("--yes")
 		self.assertIsNone(options.battery_file)
+
+	def test_running_vm_stops_setup_before_any_question(self):
+		self.utm.state = "started"
+		exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9)
+		self.assertEqual(exit_code, 1)
+		self.assertIsNone(options)
+		self.assertEqual(stdout, "")
+		self.assertEqual(stderr, "wn: error: wn setup restarts UTM, which stops every running VM. Stop all VMs first, then run wn setup again. Running: Windows\n")
+
+	def test_name_in_the_config_stops_setup_with_yes(self):
+		write_config(self.home.name, {"vm_name": "My VM"})
+		exit_code, options, _, stderr = self.run_setup("--yes", "--name", "My VM")
+		self.assertEqual(exit_code, 1)
+		self.assertIsNone(options)
+		self.assertEqual(stderr, "wn: error: the config already has a VM named 'My VM'. Pick another name, or run wn delete 'My VM' first\n")
+
+	def test_name_in_the_config_stops_setup_after_the_name_question(self):
+		write_config(self.home.name, {})
+		exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9)
+		self.assertEqual(exit_code, 1)
+		self.assertIsNone(options)
+		self.assertEqual(stdout, "VM name [Windows]: ")
+		self.assertIn("the config already has a VM named 'Windows'", stderr)
+
+	def test_name_with_a_space_and_the_battery_stops_setup_before_any_question(self):
+		exit_code, options, stdout, stderr = self.run_setup("--name", "My VM", answers="\n" * 9)
+		self.assertEqual(exit_code, 1)
+		self.assertIsNone(options)
+		self.assertEqual(stdout, "VM name [My VM]: ")
+		self.assertEqual(stderr, "wn: error: QEMU cannot open the battery file {} because its name has a space. Pick a VM name without spaces, or add --no-battery\n".format(default_battery_file("My VM")))
+
+	def test_name_with_a_space_and_the_battery_stops_setup_with_yes(self):
+		exit_code, options, _, stderr = self.run_setup("--yes", "--name", "My VM")
+		self.assertEqual(exit_code, 1)
+		self.assertIsNone(options)
+		self.assertIn("Pick a VM name without spaces, or add --no-battery", stderr)
+
+	def test_name_with_a_space_and_no_battery_passes(self):
+		exit_code, options, _, stderr = self.run_setup("--yes", "--name", "My VM", "--no-battery")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(options.name, "My VM")
+
+	def test_bad_name_stops_setup_before_the_other_questions(self):
+		exit_code, options, stdout, stderr = self.run_setup(answers="a/b\n" + "\n" * 8)
+		self.assertEqual(exit_code, 1)
+		self.assertIsNone(options)
+		self.assertNotIn("Windows user name", stdout)
+		self.assertIn("the VM name 'a/b' must not be empty or contain '/'", stderr)
 
 	def test_end_of_input_uses_defaults(self):
 		exit_code, options, _, _ = self.run_setup(answers="")

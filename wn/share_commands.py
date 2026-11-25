@@ -13,7 +13,7 @@ import time
 from wn.agent import LOG_PATH, foreground_pid, launch_agent_path, launchd_state
 from wn.backend import BackendError
 from wn.backends.utm import UnknownVMError, UTMCtlError, UTMCtlMissingError
-from wn.config import REMOVE_SETTING, agent_has_work, load_config, resolve_vm_name, update_config_file
+from wn.config import REMOVE_SETTING, agent_has_work, load_config, resolve_vm_name, update_config_file, vm_hint
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, fetch_share_tools
 from wn.errors import WnError
 from wn.guest_runner import BOM_TEXT, DEFAULT_SCRIPT_TIMEOUT_SECONDS, FileOffer, GuestError, GuestRunner
@@ -106,9 +106,9 @@ READ_ONLY_TEXT = "read only"
 GUEST_AGENT_DOWN_MESSAGE = "Windows is still starting (no answer from the guest agent). Try again in a minute. If this keeps happening, install the UTM guest tools in Windows"
 NO_HOST_ADDRESS_MESSAGE = "{} is not on this Mac. wn shares need the VM's network set to Shared Network in UTM. Change it in the VM's Network settings, restart the VM, then run wn {} again"
 INSTALL_AGENT_COMMAND = "python3 -m wn agent --install"
-SHARE_STOPPED_MESSAGE = "VM '{}' is {}. Run wn start, wait until Windows has started, then run wn {} again"
+SHARE_STOPPED_MESSAGE = "VM '{}' is {}. Run wn start{}, wait until Windows has started, then run wn {} again"
 LOCKED_MESSAGE = "another wn share or wn unshare command is running. Wait for it to finish, then try again"
-REMOVE_STOPPED_MESSAGE = "VM '{}' is {}. Start it with wn start and run wn {} again, so wn can remove the share from Windows too"
+REMOVE_STOPPED_MESSAGE = "VM '{}' is {}. Start it with wn start{} and run wn {} again, so wn can remove the share from Windows too"
 NOT_READ = object()
 MACOS_PROTECTED_FOLDERS = (
 	os.path.join("~", "Desktop"),
@@ -248,7 +248,7 @@ class ShareCommands:
 	def _check_vm(self, command, stopped_message=SHARE_STOPPED_MESSAGE):
 		status = self.backend.status()
 		if status.state != RUNNING_STATE:
-			raise ShareError(stopped_message.format(status.name, status.state, command))
+			raise ShareError(stopped_message.format(status.name, status.state, vm_hint(self.config, self.current_vm), command))
 		if not self._guest_agent_answers():
 			raise ShareError(GUEST_AGENT_DOWN_MESSAGE)
 
@@ -618,19 +618,20 @@ class ShareCommands:
 		deadline = self.clock() + REMOVE_TIMEOUT_SECONDS
 		next_progress = self.clock()
 		last_updated = None
+		command = "wn {} {}{}".format(REMOVE_COMMAND, name, vm_hint(self.config, self.current_vm, option=True) if windows_only else "")
 		while True:
 			guest, updated = self._read_guest_status()
 			if guest is not None and _status_key(guest, name) is None:
 				return guest
 			entry = _status_entry(guest, name) if guest is not None else None
 			if _state_of(entry) == BLOCKED_STATE and entry.get("remove_requested"):
-				raise ShareError("Windows cannot remove the share: {}. Windows must mount the share once more to upload the files in its cache to the Mac. Fix that, then run wn {} {} again".format(entry.get("detail"), REMOVE_COMMAND, name))
+				raise ShareError("Windows cannot remove the share: {}. Windows must mount the share once more to upload the files in its cache to the Mac. Fix that, then run {} again".format(entry.get("detail"), command))
 			unsaved = entry.get("unsaved") if _state_of(entry) == REMOVING_STATE else None
 			if isinstance(unsaved, int) and unsaved >= 1 and not discard:
-				raise ShareError("Windows has {} in the cache of share {} that never reached the Mac. The Mac has no share named {}, so these files cannot be uploaded, and wn did not remove the share. To keep them, copy them in Windows as an administrator from {}. Then run wn {} {} --discard, which removes the share and deletes these files from Windows.".format(
-					_file_count(unsaved), name, name, guest_share_folder(name) + "\\" + GUEST_CACHE_FILES, REMOVE_COMMAND, name))
+				raise ShareError("Windows has {} in the cache of share {} that never reached the Mac. The Mac has no share named {}, so these files cannot be uploaded, and wn did not remove the share. To keep them, copy them in Windows as an administrator from {}. Then run {} --discard, which removes the share and deletes these files from Windows.".format(
+					_file_count(unsaved), name, name, guest_share_folder(name) + "\\" + GUEST_CACHE_FILES, command))
 			if _state_of(entry) == REMOVING_STATE and _only_refused_uploads(entry):
-				raise ShareError("Windows cannot upload some files to the Mac, so wn did not remove the share. Windows reports: {}. Fix the cause on the Mac (a locked file, permissions, or a full disk), then run wn {} {} again. Windows keeps the files and uploads them when it can, which can take a few minutes after the fix".format(entry.get("detail"), REMOVE_COMMAND, name))
+				raise ShareError("Windows cannot upload some files to the Mac, so wn did not remove the share. Windows reports: {}. Fix the cause on the Mac (a locked file, permissions, or a full disk), then run {} again. Windows keeps the files and uploads them when it can, which can take a few minutes after the fix".format(entry.get("detail"), command))
 			if _state_of(entry) == REMOVING_STATE:
 				if updated != last_updated:
 					deadline = self.clock() + REMOVE_TIMEOUT_SECONDS
@@ -642,7 +643,7 @@ class ShareCommands:
 					self._print("{}. Press Ctrl+C to stop waiting. If you stop, Windows still removes the share after its uploads. Run wn {} {} again to remove it from the Mac.".format(waiting, REMOVE_COMMAND, name))
 					next_progress = self.clock() + REMOVE_PROGRESS_SECONDS
 			if self.clock() >= deadline:
-				raise ShareError("Windows did not remove the share within {} s. Windows reports: {}. Run wn {} {} again later".format(REMOVE_TIMEOUT_SECONDS, _reported(entry), REMOVE_COMMAND, name))
+				raise ShareError("Windows did not remove the share within {} s. Windows reports: {}. Run {} again later".format(REMOVE_TIMEOUT_SECONDS, _reported(entry), command))
 			self.sleep(STATUS_POLL_SECONDS)
 
 	def remove_share(self, name, discard=False):

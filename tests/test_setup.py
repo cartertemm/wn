@@ -9,7 +9,7 @@ from fakes import FakeClock, share_item, short_temporary_directory
 from test_efivars import secure_flash
 from wn.backend import VMStatus
 from wn.backends.utm import UTMCtlError
-from wn.config import ConfigError, update_vm_settings
+from wn.config import REMOVE_SETTING, ConfigError, update_config_file, update_vm_settings
 from wn.downloads import Downloads
 from wn.efivars import EFI_IMAGE_SECURITY_DATABASE_GUID, find, parse_signature_lists, qcow2_image, read_flash
 from wn.authenticode import file_authenticode_sha256
@@ -371,6 +371,39 @@ class RunTests(InstallerTestCase):
 		self.assertRegex(lines[-1], r"^\[\d\d:\d\d\] Done$")
 		self.assertIn("IP address: 192.168.64.7", self.output.getvalue())
 
+	def test_summary_for_the_default_vm_has_plain_commands(self):
+		self.installer().run()
+		output = self.output.getvalue()
+		self.assertIn("Default VM: Windows\n", output)
+		self.assertIn("  python3 -m wn status\n", output)
+		self.assertNotIn("--vm", output)
+
+	def test_summary_for_a_second_vm_names_it(self):
+		update_vm_settings("Home", {})
+		self.installer().run()
+		output = self.output.getvalue()
+		self.assertIn("Default VM: Home\n", output)
+		self.assertIn("  python3 -m wn status Windows\n", output)
+		self.assertIn("  python3 -m wn key --vm Windows win+r\n", output)
+
+	def test_summary_quotes_a_name_with_a_space(self):
+		update_vm_settings("Home", {})
+		self.installer(name="My VM", battery=False).run()
+		output = self.output.getvalue()
+		self.assertIn("VM name: My VM\n", output)
+		self.assertIn("  python3 -m wn status 'My VM'\n", output)
+		self.assertIn("  python3 -m wn type --vm 'My VM' notepad\n", output)
+
+	def test_summary_with_no_default_vm_names_the_vm(self):
+		update_vm_settings("Home", {})
+		update_vm_settings("Work", {})
+		update_config_file({"default_vm": REMOVE_SETTING})
+		self.installer().run()
+		output = self.output.getvalue()
+		self.assertIn("Default VM: none. Set one with python3 -m wn default NAME\n", output)
+		self.assertIn("  python3 -m wn start Windows\n", output)
+		self.assertIn("  python3 -m wn key --vm Windows win+r\n", output)
+
 
 class FailureTests(InstallerTestCase):
 	def test_name_with_a_slash(self):
@@ -392,6 +425,22 @@ class FailureTests(InstallerTestCase):
 		self.assertEqual(str(context.exception), "the config already has a VM named 'Windows'. Pick another name, or run wn delete Windows first")
 		self.assertEqual(self.fetch_calls, [])
 
+	def test_name_with_a_space_already_in_the_config(self):
+		update_vm_settings("My VM", {})
+		with self.assertRaises(SetupError) as context:
+			self.installer(name="My VM").run()
+		self.assertEqual(str(context.exception), "the config already has a VM named 'My VM'. Pick another name, or run wn delete 'My VM' first")
+
+	def test_name_with_a_space_and_the_battery(self):
+		with self.assertRaises(SetupError) as context:
+			self.installer(name="My VM").run()
+		self.assertIn("because its name has a space. Pick a VM name without spaces, or add --no-battery", str(context.exception))
+		self.assertEqual(self.fetch_calls, [])
+
+	def test_name_with_a_space_and_no_battery(self):
+		self.installer(name="My VM", battery=False).run()
+		self.assertEqual(len(self.fetch_calls), 1)
+
 	def test_existing_vm(self):
 		self.backend.known = True
 		with self.assertRaises(SetupError):
@@ -404,10 +453,11 @@ class FailureTests(InstallerTestCase):
 		self.assertEqual(self.fetch_calls, [])
 
 	def test_other_vm_running(self):
-		self.backend.machines = lambda: [("UUID", "started", "Linux")]
+		self.backend.machines = lambda: [("UUID", "started", "Linux"), ("UUID2", "started", "Work")]
 		with self.assertRaises(SetupError) as context:
 			self.installer().run()
-		self.assertIn("Linux", str(context.exception))
+		self.assertEqual(str(context.exception), "wn setup restarts UTM, which stops every running VM. Stop all VMs first, then run wn setup again. Running: Linux, Work")
+		self.assertEqual(self.fetch_calls, [])
 
 	def test_vm_started_during_download_blocks_the_restart(self):
 		def fetch_then_start_vm(*arguments, **keywords):
@@ -418,6 +468,7 @@ class FailureTests(InstallerTestCase):
 		with self.assertRaises(SetupError) as context:
 			installer.run()
 		self.assertIn("Linux", str(context.exception))
+		self.assertEqual(str(context.exception), "wn setup restarts UTM, which stops every running VM. Running: Linux. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run wn setup again".format(installer.bundle))
 		self.assertEqual(self.restarts, [])
 
 	def test_vm_started_during_install_blocks_the_second_restart(self):

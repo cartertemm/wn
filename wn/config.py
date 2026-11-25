@@ -260,6 +260,22 @@ def vm_names(config):
 	return ", ".join(config.vms)
 
 
+def _bare_vm(config):
+	"""Return the VM that a command with no VM name acts on: default_vm, then the only VM in vms, else None."""
+	if config.default_vm is not None:
+		return config.default_vm
+	if len(config.vms) == 1:
+		return next(iter(config.vms))
+	return None
+
+
+def vm_hint(config, name, option=False):
+	"""Return the text a printed wn command needs to act on VM ``name``: nothing when a command with no VM name acts on it, else a space and the quoted name, with --vm before it when ``option`` is true."""
+	if name == _bare_vm(config):
+		return ""
+	return " {}{}".format("--vm " if option else "", shlex.quote(name))
+
+
 def resolve_vm_name(config, vm_option, vm_argument, command, registered_only=True):
 	"""Return the VM a command acts on: --vm, then the bare name, then default_vm, then the only VM in vms. With ``registered_only``, a given name must be in vms."""
 	if vm_option is not None and vm_argument is not None and vm_option != vm_argument:
@@ -272,10 +288,9 @@ def resolve_vm_name(config, vm_option, vm_argument, command, registered_only=Tru
 				raise VMResolutionError(NO_VMS_MESSAGE)
 			raise VMResolutionError("unknown VM '{}'. VMs: {}".format(name, vm_names(config)))
 		return name
-	if config.default_vm is not None:
-		return config.default_vm
-	if len(config.vms) == 1:
-		return next(iter(config.vms))
+	bare = _bare_vm(config)
+	if bare is not None:
+		return bare
 	if not config.vms:
 		raise VMResolutionError(NO_VMS_MESSAGE)
 	raise VMResolutionError("more than one VM and no default. Name one, such as wn {} --vm {}, or set a default with wn default NAME. VMs: {}".format(command, shlex.quote(next(iter(config.vms))), vm_names(config)))

@@ -2,6 +2,7 @@
 
 import dataclasses
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -10,9 +11,9 @@ import time
 from typing import Optional, Tuple
 
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
-from wn.backends.utm import DEFAULT_VM_NAME, UTMBackend, UTMCtlError
+from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
-from wn.config import agent_has_work, check_vm_name, config_path, load_config, update_vm_settings
+from wn.config import agent_has_work, check_vm_name, config_path, load_config, update_vm_settings, vm_hint
 from wn.downloads import BYTES_PER_GB, fetch_all
 from wn.errors import WnError
 from wn.payload import BATTERY_DRIVER, build_payload_iso
@@ -24,6 +25,8 @@ from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DATA_DIRECTORY_NAME,
 	DEFAULT_OPTIONS,
+	UTMConfigError,
+	check_battery_file,
 	check_qmp_socket_files,
 	default_battery_file,
 	detach_drives,
@@ -109,6 +112,29 @@ def clone_file(source, destination, run=subprocess.run):
 		shutil.copyfile(source, destination)
 
 
+def running_vm_names(backend):
+	return [name for _, state, name in backend.machines() if state != STOPPED_STATE]
+
+
+def check_no_running_vms(backend):
+	running = running_vm_names(backend)
+	if running:
+		raise SetupError("wn setup restarts UTM, which stops every running VM. Stop all VMs first, then run wn setup again. Running: {}".format(", ".join(running)))
+
+
+def check_new_vm_name(name, battery_file=None):
+	"""Raise when setup cannot create VM ``name``. Pass ``battery_file`` when the VM gets the native battery."""
+	check_vm_name(name)
+	check_qmp_socket_files(name)
+	if name in load_config().vms:
+		raise SetupError("the config already has a VM named '{}'. Pick another name, or run wn delete {} first".format(name, shlex.quote(name)))
+	if battery_file is not None:
+		try:
+			check_battery_file(battery_file)
+		except UTMConfigError:
+			raise SetupError("QEMU cannot open the battery file {} because its name has a space. Pick a VM name without spaces, or add --no-battery".format(battery_file)) from None
+
+
 def install_agent():
 	return install_launch_agent(sys.executable, REPOSITORY_DIRECTORY)
 
@@ -173,21 +199,13 @@ class Installer:
 	def check_ready(self):
 		if not os.path.isdir(UTM_APP_PATH):
 			raise SetupError("UTM is not installed. Get it from https://mac.getutm.app and put it in /Applications")
-		check_vm_name(self.options.name)
-		check_qmp_socket_files(self.options.name)
-		if self.options.name in load_config().vms:
-			raise SetupError("the config already has a VM named '{0}'. Pick another name, or run wn delete {0} first".format(self.options.name))
+		check_new_vm_name(self.options.name, self.battery_file if self.options.battery else None)
 		if self.backend.exists():
 			raise SetupError("UTM already has a VM named '{}'. Pick another name, or delete that VM first".format(self.options.name))
 		if os.path.exists(self.bundle):
 			raise SetupError("{} already exists. Remove it first or pick another name".format(self.bundle))
-		self.check_no_running_vms("Stop them first")
+		check_no_running_vms(self.backend)
 		self.check_free_space()
-
-	def check_no_running_vms(self, advice):
-		running = [name for _, state, name in self.backend.machines() if state != STOPPED_STATE]
-		if running:
-			raise SetupError("wn setup restarts UTM, which would stop these VMs: {}. {}".format(", ".join(running), advice))
 
 	def check_free_space(self):
 		downloads = nearest_existing_directory(self.options.downloads_dir)
@@ -247,7 +265,9 @@ class Installer:
 		)
 
 	def restart_utm_and_wait(self):
-		self.check_no_running_vms("Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run wn setup again".format(self.bundle))
+		running = running_vm_names(self.backend)
+		if running:
+			raise SetupError("wn setup restarts UTM, which stops every running VM. Running: {}. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run wn setup again".format(", ".join(running), self.bundle))
 		self.restart()
 		deadline = self.clock() + UTM_REGISTER_TIMEOUT_SECONDS
 		while True:
@@ -414,19 +434,24 @@ class Installer:
 
 	def print_summary(self, address):
 		self.report("Done")
-		name_option = "" if self.options.name == DEFAULT_VM_NAME else " (vm_name in {} is '{}')".format(config_path(), self.options.name)
+		name = self.options.name
+		config = load_config()
+		default_vm = config.default_vm
+		named = vm_hint(config, name)
+		option = vm_hint(config, name, option=True)
 		for line in (
 			"",
-			"VM name: {}".format(self.options.name),
+			"VM name: {}".format(name),
 			"IP address: {}".format(address),
 			"User: {}".format(self.options.username),
+			"Default VM: {}".format(default_vm or "none. Set one with python3 -m wn default NAME"),
 			"",
-			"Use it with wn{}:".format(name_option),
-			"  python3 -m wn status",
-			"  python3 -m wn stop",
-			"  python3 -m wn start",
-			"  python3 -m wn key win+r",
-			"  python3 -m wn type notepad",
+			"Use it with wn:",
+			"  python3 -m wn status{}".format(named),
+			"  python3 -m wn stop{}".format(named),
+			"  python3 -m wn start{}".format(named),
+			"  python3 -m wn key{} win+r".format(option),
+			"  python3 -m wn type{} notepad".format(option),
 			"The UTM window shows the screen. Command acts as the Windows key there.",
 		):
 			self.output.write(line + "\n")

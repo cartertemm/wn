@@ -74,14 +74,14 @@ a display window. Run `wn setup --help` for all available settings.
 |---|---|
 | `wn start` | Starts Windows. |
 | `wn stop` | Shuts down Windows. |
-| `wn status` | Shows whether the VM is running. |
+| `wn status` | Shows whether each VM is running. |
 | `wn ip` | Prints the Windows IP address. |
 | `wn key ctrl+alt+del` | Sends one or more key combinations. |
 | `wn type 'Get-ComputerInfo'` | Types text into Windows. |
 | `wn mouse move 640 400 --screen 1280x800` | Moves, clicks, or scrolls the mouse. |
 | `wn screenshot screen.png` | Saves the Windows screen as a PNG. |
 | `wn grab` | Sends every Mac key press to Windows. The first run builds the key helper, which needs the Xcode Command Line Tools (`xcode-select --install`). |
-| `wn delete` | Deletes the VM, its disk, and everything wn made for it on the Mac. Stop the VM first. Add `--all` to also delete the download cache, the share files, and wn-agent.app. Add `--cache` to delete only the download cache. |
+| `wn delete` | Deletes the default VM, its disk, and everything wn made for it on the Mac. Stop the VM first. Name another VM with `wn delete NAME`. Deleting the last VM in the config also removes the wn agent. Use `--all` instead of a name to delete every VM in the config, the wn agent, the download cache, the share files, wn-agent.app, and the config file. Use `--cache` instead to delete only the download cache. |
 
 Run `wn <command> --help` for the options available to a command.
 
@@ -91,6 +91,42 @@ Control and Option together capture or release the keyboard.
 If you prefer to grab the Mac keyboard directly, or use the VM headless, run
 `wn grab`. Press Control, Option, and Command together to release or
 grab the keyboard.
+
+## Multiple VMs
+
+`wn` can manage more than one VM. To create another one, give it a new name:
+
+```sh
+wn setup --name Work
+```
+
+Stop every running VM before you run `wn setup`, because setup restarts UTM.
+
+The first VM you create is the default VM. Commands act on the default VM
+unless you name another one with `--vm`:
+
+```sh
+wn key --vm Work win+r
+wn screenshot --vm Work work.png
+```
+
+`start`, `stop`, `status`, `ip`, `grab`, and `delete` also take the name on
+its own, such as `wn start Work`. Names match exactly, including letter case.
+
+| Command | What it does |
+|---|---|
+| `wn list` | Lists the VMs, their state, and the default VM. |
+| `wn default` | Prints the default VM. |
+| `wn default Work` | Makes Work the default VM. If UTM has a VM named Work that wn does not know yet, this also adds it. |
+
+With no name, `wn status`, `wn shares`, and `wn agent status` report every
+VM. Each share name can be used by only one VM, so two VMs cannot both have a
+share named Projects. One Mac folder can be shared with only one VM. Each VM
+needs a name that no other VM in UTM uses.
+
+One wn agent serves every VM. It picks up new VMs and changed settings within
+30 seconds. After you update wn, run `wn agent --install` so the agent runs
+the new code.
 
 ## Shared folders
 

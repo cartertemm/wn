@@ -20,6 +20,7 @@ from wn.config import (
 	set_default_vm,
 	update_config_file,
 	update_vm_settings,
+	vm_hint,
 )
 from wn.shares import MAC_TO_VM, Share
 
@@ -353,6 +354,16 @@ class ResolveVMNameTests(unittest.TestCase):
 		self.assertEqual(resolve_vm_name(config, "Work", "Work", "start"), "Work")
 		self.assertEqual(resolve_vm_name(config, None, None, "start"), "Windows")
 		self.assertEqual(resolve_vm_name(self.config(["Work"]), None, None, "start"), "Work")
+
+	def test_vm_hint_is_empty_for_the_vm_a_bare_command_acts_on(self):
+		self.assertEqual(vm_hint(self.config(["Windows", "Work"], default="Windows"), "Windows"), "")
+		self.assertEqual(vm_hint(self.config(["Work"]), "Work", option=True), "")
+
+	def test_vm_hint_names_any_other_vm(self):
+		config = self.config(["Windows", "My VM"], default="Windows")
+		self.assertEqual(vm_hint(config, "My VM"), " 'My VM'")
+		self.assertEqual(vm_hint(config, "My VM", option=True), " --vm 'My VM'")
+		self.assertEqual(vm_hint(self.config(["Windows", "Work"]), "Work"), " Work")
 
 	def assert_error(self, message, config, *arguments, **options):
 		with self.assertRaises(VMResolutionError) as context:

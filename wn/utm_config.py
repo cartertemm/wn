@@ -126,8 +126,7 @@ def _resolve_argument_options(options):
 	if resolved["battery"]:
 		if not resolved["battery_file"]:
 			raise UTMConfigError("the battery option needs battery_file")
-		if any(character in _qemu_battery_path(resolved["battery_file"]) for character in BATTERY_FILE_FORBIDDEN):
-			raise UTMConfigError("battery_file must not contain spaces or commas: {}".format(resolved["battery_file"]))
+		check_battery_file(resolved["battery_file"])
 	check_qmp_socket_files(resolved["name"])
 	return resolved
 
@@ -161,6 +160,12 @@ def _bundle_vm_name(bundle_path):
 
 def battery_file_for_bundle(bundle_path):
 	return default_battery_file(_bundle_vm_name(bundle_path))
+
+
+def check_battery_file(battery_file):
+	"""Raise UTMConfigError when QEMU cannot take the battery file path."""
+	if any(character in _qemu_battery_path(battery_file) for character in BATTERY_FILE_FORBIDDEN):
+		raise UTMConfigError("battery_file must not contain spaces or commas: {}".format(battery_file))
 
 
 def _qemu_battery_path(battery_file):
