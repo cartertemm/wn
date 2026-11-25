@@ -7,10 +7,11 @@ import shlex
 import tempfile
 from typing import Dict, Optional, Tuple
 
-from wn.backends.utm import DEFAULT_UTMCTL_PATH, DEFAULT_VM_NAME
+from wn.backends.utm import DEFAULT_UTMCTL_PATH
 from wn.errors import WnError
 from wn.shares import CONFIG_DIRECTORY, Share, split_shares
 from wn.text_input import DEFAULT_KEY_DELAY_MS
+from wn.utm_config import QMP_SESSION_SUFFIX
 
 CONFIG_RELATIVE_PATH = os.path.join(CONFIG_DIRECTORY, "config.json")
 NO_VMS_MESSAGE = "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME"
@@ -35,18 +36,12 @@ class VMSettings:
 
 @dataclasses.dataclass(frozen=True)
 class Config:
-	vm_name: str = DEFAULT_VM_NAME
 	backend: str = "utm"
 	utmctl_path: str = DEFAULT_UTMCTL_PATH
-	qmp_socket: Optional[str] = None
 	key_delay_ms: int = DEFAULT_KEY_DELAY_MS
 	keygrab_binary: Optional[str] = None
 	keygrab_keycodes: Optional[str] = None
 	keygrab_send_repeats: bool = True
-	screen_size: Optional[str] = None
-	battery_sync: bool = True
-	battery_file: Optional[str] = None
-	camera: bool = False
 	shares: Tuple[Share, ...] = ()
 	default_vm: Optional[str] = None
 	vms: Dict[str, VMSettings] = dataclasses.field(default_factory=dict)
@@ -105,7 +100,11 @@ def check_vm_name(name, path=None):
 	"""Raise ConfigError when ``name`` cannot be a key in vms. With ``path``, the message names the config file."""
 	if not name or VM_NAME_FORBIDDEN in name:
 		message = "the VM name '{}' must not be empty or contain '/'".format(name)
-		raise ConfigError("{}: vms: {}".format(path, message) if path else message)
+	elif name.endswith(QMP_SESSION_SUFFIX):
+		message = "the VM name '{}' must not end in '{}'".format(name, QMP_SESSION_SUFFIX)
+	else:
+		return
+	raise ConfigError("{}: vms: {}".format(path, message) if path else message)
 
 
 def _vm_problem(path, name, entry):
@@ -156,19 +155,6 @@ def _vm_settings(entry):
 	return VMSettings(**values)
 
 
-def _effective_default(config):
-	if config.default_vm is not None:
-		return config.default_vm
-	if len(config.vms) == 1:
-		return next(iter(config.vms))
-	return DEFAULT_VM_NAME
-
-
-def _with_derived_fields(config):
-	name = _effective_default(config)
-	return dataclasses.replace(config, vm_name=name, **dataclasses.asdict(config.vm(name)))
-
-
 def _build(path, values):
 	_validate(path, values)
 	for field in PATH_FIELDS:
@@ -177,7 +163,7 @@ def _build(path, values):
 	if "shares" in values:
 		values["shares"] = tuple(Share(**item) for item in values["shares"])
 	vms = {name: _vm_settings(entry) for name, entry in values.pop("vms", {}).items()}
-	return _with_derived_fields(Config(vms=vms, **values))
+	return Config(vms=vms, **values)
 
 
 def load_config(path=None):

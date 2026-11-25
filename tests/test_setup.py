@@ -379,6 +379,12 @@ class FailureTests(InstallerTestCase):
 		self.assertEqual(str(context.exception), "the VM name 'a/b' must not be empty or contain '/'")
 		self.assertEqual(self.fetch_calls, [])
 
+	def test_name_that_ends_in_session(self):
+		with self.assertRaises(ConfigError) as context:
+			self.installer(name="Work-session").run()
+		self.assertEqual(str(context.exception), "the VM name 'Work-session' must not end in '-session'")
+		self.assertEqual(self.fetch_calls, [])
+
 	def test_name_already_in_the_config(self):
 		update_vm_settings("Windows", {})
 		with self.assertRaises(SetupError) as context:

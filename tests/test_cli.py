@@ -1030,23 +1030,87 @@ class DeleteCommandTests(CLITestCase):
 		self.assertNotIn(("status",), self.backend.calls)
 		self.assertFalse(os.path.exists(self.battery))
 
-	def test_all_also_removes_the_support_folder(self):
+	def test_all_removes_every_vm_the_support_folder_and_the_config(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+		self.backends["Work"].state = "stopped"
 		support = os.path.join(self.home.name, "Library", "Application Support", "wn")
 		os.makedirs(os.path.join(support, "downloads"))
 		exit_code, stdout, stderr = self.run_cli("delete", "--all", "--yes")
 		self.assertEqual(exit_code, 0, stderr)
+		self.assertTrue(stdout.startswith("VMs: Windows, Work\nwn delete removes:\n"))
 		self.assertIn(("delete",), self.backend.calls)
+		self.assertIn(("delete",), self.backends["Work"].calls)
 		self.assertFalse(os.path.exists(support))
-		self.assertIn("Removed the folder {} with the download cache, the share files, and wn-agent.app\n".format(support), stdout)
+		self.assertFalse(os.path.exists(self.battery))
+		self.assertFalse(os.path.exists(os.path.join(self.home.name, ".config", "wn", "config.json")))
 
-	def test_all_refuses_a_running_vm(self):
-		self.backend.state = "running"
+	def test_all_leaves_vms_that_the_config_does_not_list(self):
+		write_config(self.home.name, {"vm_name": "Windows"})
+		lab = self.backends["Lab"]
+		lab.state = "stopped"
+		exit_code, stdout, stderr = self.run_cli("delete", "--all", "--yes")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn(("delete",), self.backend.calls)
+		self.assertNotIn("Lab", stdout)
+		self.assertEqual(lab.calls, [])
+		self.assertTrue(lab.in_utm)
+
+	def test_all_without_vms_removes_the_agent_the_folder_and_the_config(self):
+		write_config(self.home.name, {"vms": {}})
 		support = os.path.join(self.home.name, "Library", "Application Support", "wn")
 		os.makedirs(support)
+		os.makedirs(os.path.dirname(launch_agent_path()))
+		with open(launch_agent_path(), "w"):
+			pass
+		with mock.patch("wn.vm_delete.uninstall_launch_agent") as uninstall:
+			exit_code, stdout, stderr = self.run_cli("delete", "--all", "--yes")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertTrue(stdout.startswith("wn delete removes:\n"))
+		uninstall.assert_called_once_with()
+		self.assertFalse(os.path.exists(support))
+		self.assertFalse(os.path.exists(os.path.join(self.home.name, ".config", "wn", "config.json")))
+
+	def test_all_refuses_running_vms(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+		self.backend.state = "running"
+		self.backends["Work"].state = "running"
 		exit_code, _, stderr = self.run_cli("delete", "--all", "--yes")
 		self.assertEqual(exit_code, 1)
-		self.assertIn("Windows is running. Stop it first with wn stop", stderr)
-		self.assertTrue(os.path.exists(support))
+		self.assertEqual(stderr, "wn: error: these VMs are running: Windows, Work. Stop each with wn stop NAME, then run wn delete --all again\n")
+		self.assertNotIn(("delete",), self.backend.calls)
+		self.assertTrue(os.path.exists(self.battery))
+
+	def test_all_and_cache_reject_a_name(self):
+		for argv, message in (
+			(("--all", "Windows"), "--all cannot be used with NAME or --vm"),
+			(("--all", "--vm", "Windows"), "--all cannot be used with NAME or --vm"),
+			(("--all", "--vm", ""), "--all cannot be used with NAME or --vm"),
+			(("--cache", "Windows"), "--cache cannot be used with NAME or --vm"),
+			(("--cache", "--vm", "Windows"), "--cache cannot be used with NAME or --vm"),
+			(("--cache", "--all"), "not allowed with argument"),
+		):
+			with self.subTest(argv=argv), mock.patch("sys.stderr", io.StringIO()) as stderr, self.assertRaises(SystemExit) as caught:
+				self.run_cli("delete", "--yes", *argv)
+			self.assertEqual(caught.exception.code, 2)
+			self.assertIn(message, stderr.getvalue())
+			self.assertEqual(self.backend.calls, [])
+
+	def test_delete_of_the_default_moves_the_default(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+		exit_code, _, stderr = self.run_cli("delete", "--yes")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(self.config_values(), {"default_vm": "Work", "vms": {"Work": {}}})
+		self.assertEqual(self.backends["Work"].calls, [])
+
+	def test_a_failed_delete_keeps_the_settings_so_it_can_run_again(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+		self.backend.delete = mock.Mock(side_effect=OSError("busy"))
+		exit_code, stdout, stderr = self.run_cli("delete", "--yes")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("wn: error: cannot remove the VM Windows in UTM, with its disk: busy\n", stderr)
+		self.assertIn("Kept the settings for Windows in {}, so that wn delete can run again\n".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertFalse(os.path.exists(self.battery))
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
 
 	def test_cache_removes_only_the_download_cache(self):
 		write_config(self.home.name, {"vm_name": "Windows"})
@@ -1073,13 +1137,6 @@ class DeleteCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 1)
 		self.assertEqual(stdout, "nothing to delete for the download cache\n")
 		self.assertEqual(self.backend.calls, [])
-
-	def test_cache_rejects_a_name_and_all(self):
-		for extra in (["Windows"], ["--all"]):
-			with self.subTest(extra=extra), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as caught:
-				self.run_cli("delete", "--cache", "--yes", *extra)
-			self.assertEqual(caught.exception.code, 2)
-			self.assertEqual(self.backend.calls, [])
 
 	def test_nothing_to_delete(self):
 		write_config(self.home.name, {"vms": {}})
@@ -1317,6 +1374,15 @@ class VMResolutionTests(CLITestCase):
 		self.two_vms()
 		exit_code, _, stderr = self.run_cli("default", "a/b")
 		self.assertEqual((exit_code, stderr), (1, "wn: error: the VM name 'a/b' must not be empty or contain '/'\n"))
+		self.assertEqual(self.backends.backends.keys() - {"Windows"}, set())
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+
+	def test_a_session_name_is_refused(self):
+		self.two_vms()
+		for argv in (("default", "Work-session"), ("delete", "Work-session", "--yes")):
+			with self.subTest(argv=argv):
+				exit_code, _, stderr = self.run_cli(*argv)
+				self.assertEqual((exit_code, stderr), (1, "wn: error: the VM name 'Work-session' must not end in '-session'\n"))
 		self.assertEqual(self.backends.backends.keys() - {"Windows"}, set())
 		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
 

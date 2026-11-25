@@ -92,11 +92,11 @@ def build_parser():
 	stop.set_defaults(stop_parser=stop)
 	subcommands.add_parser("status", parents=[vm_filter, vm_name], help="show whether the VMs are running")
 	delete = subcommands.add_parser("delete", parents=[vm_option, vm_name], help="delete a VM and everything wn made for it on the Mac",
-		description="Delete the VM in UTM with its disk, its battery file, its camera socket, and its shares. For the VM in vm_name, also remove vm_name and the wn agent launch agent. The download cache stays unless you add --all. With --cache, delete only the download cache.")
+		description="Delete the VM in UTM with its disk, its QMP and camera sockets, its battery file, and its settings in the config. Also delete its share settings, keys, and logs, including its share client key. The shared Mac folders stay. With the last VM in the config, also remove the wn agent launch agent. With --all, delete every VM in the config, the wn agent, the folder {}, and the config file. With --cache, delete only the download cache.".format(SUPPORT_DIRECTORY))
 	delete.add_argument("--yes", action="store_true", help="delete without asking first")
 	scope = delete.add_mutually_exclusive_group()
-	scope.add_argument("--all", action="store_true", help="also delete the launch agent and the folder {} with the download cache, the share files, and wn-agent.app".format(SUPPORT_DIRECTORY))
-	scope.add_argument("--cache", action="store_true", help="delete only the download cache {}. Takes no NAME".format(DEFAULT_DOWNLOADS_DIR))
+	scope.add_argument("--all", action="store_true", help="delete every VM in the config, the wn agent, the folder {} with the download cache, the share files, and wn-agent.app, and the config file. Takes no NAME or --vm".format(SUPPORT_DIRECTORY))
+	scope.add_argument("--cache", action="store_true", help="delete only the download cache {}. Takes no NAME or --vm".format(DEFAULT_DOWNLOADS_DIR))
 	delete.set_defaults(delete_parser=delete)
 	subcommands.add_parser("ip", parents=[vm_option, vm_name], help="print the guest IP address")
 	subcommands.add_parser("list", help="list the VMs and show the default VM")
@@ -721,10 +721,15 @@ def run_remove_share(context):
 
 def run_delete(context):
 	arguments = context.arguments
+	named = arguments.vm is not None or arguments.vm_argument is not None
 	if arguments.cache:
-		if arguments.vm is not None or arguments.vm_argument is not None:
+		if named:
 			arguments.delete_parser.error("--cache cannot be used with NAME or --vm")
 		return _confirm_and_delete(context, vm_delete.plan_cache_delete(), "the download cache")
+	if arguments.all:
+		if named:
+			arguments.delete_parser.error("--all cannot be used with NAME or --vm")
+		return _delete_all(context)
 	name = resolve_vm_name(context.config, arguments.vm, arguments.vm_argument, "delete", registered_only=False)
 	backend = context.backend_for(name)
 	in_utm = backend.exists()
@@ -732,8 +737,24 @@ def run_delete(context):
 		raise WnError("{} is running. Stop it first with wn stop".format(name))
 	if not in_utm:
 		context.print("UTM has no VM named {}".format(name))
-	items = vm_delete.plan_delete(name, context.config, backend, in_utm, arguments.all)
-	return _confirm_and_delete(context, items, name)
+	return _confirm_and_delete(context, vm_delete.plan_delete(name, context.config, backend, in_utm), name)
+
+
+def _delete_all(context):
+	config = context.config
+	machines = {}
+	running = []
+	for name in config.vms:
+		backend = context.backend_for(name)
+		in_utm = backend.exists()
+		if in_utm and backend.status().state != STOPPED_STATE:
+			running.append(name)
+		machines[name] = (backend, in_utm)
+	if running:
+		raise WnError("these VMs are running: {}. Stop each with wn stop NAME, then run wn delete --all again".format(", ".join(running)))
+	if config.vms:
+		context.print("VMs: {}".format(vm_names(config)))
+	return _confirm_and_delete(context, vm_delete.plan_delete_all(config, machines), "every VM")
 
 
 def _confirm_and_delete(context, items, subject):

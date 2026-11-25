@@ -164,6 +164,7 @@ class ConfigTests(unittest.TestCase):
 			({"default_vm": 3}, "{path}: setting 'default_vm' has the wrong type"),
 			({"vms": {"": {}}}, "{path}: vms: the VM name '' must not be empty or contain '/'"),
 			({"vms": {"a/b": {}}}, "{path}: vms: the VM name 'a/b' must not be empty or contain '/'"),
+			({"vms": {"Work-session": {}}}, "{path}: vms: the VM name 'Work-session' must not end in '-session'"),
 			({"vms": {"Work": []}}, "{path}: vms.Work must be an object"),
 			({"vms": {"Work": {"cam": True}}}, "{path}: vms.Work: unknown setting 'cam'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
 			({"vms": {"Work": {"camera": "yes"}}}, "{path}: vms.Work: setting 'camera' has the wrong type"),
@@ -177,16 +178,6 @@ class ConfigTests(unittest.TestCase):
 				with self.assertRaises(ConfigError) as context:
 					load_config()
 				self.assertEqual(str(context.exception), message.format(path=config_path()))
-
-	def test_derived_fields_follow_the_default_vm(self):
-		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Home": {}, "Work": {"camera": True, "screen_size": "1x1"}}}))
-		config = load_config()
-		self.assertEqual((config.vm_name, config.camera, config.screen_size), ("Work", True, "1x1"))
-
-	def test_derived_fields_use_the_only_vm(self):
-		self.write_config(json.dumps({"vms": {"Work": {"battery_sync": False}}}))
-		config = load_config()
-		self.assertEqual((config.vm_name, config.battery_sync), ("Work", False))
 
 	def test_update_creates_the_file(self):
 		update_config_file({"key_delay_ms": 30})
@@ -228,6 +219,12 @@ class ConfigTests(unittest.TestCase):
 					update_vm_settings(name, {})
 				self.assertEqual(str(context.exception), "{}: vms: the VM name '{}' must not be empty or contain '/'".format(config_path(), name))
 				self.assertFalse(os.path.exists(config_path()))
+
+	def test_update_vm_settings_refuses_a_session_name(self):
+		with self.assertRaises(ConfigError) as context:
+			update_vm_settings("Work-session", {})
+		self.assertEqual(str(context.exception), "{}: vms: the VM name 'Work-session' must not end in '-session'".format(config_path()))
+		self.assertFalse(os.path.exists(config_path()))
 
 	def test_second_vm_is_not_the_default(self):
 		update_vm_settings("Work", {})
