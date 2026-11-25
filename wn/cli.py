@@ -1,7 +1,6 @@
 """Command line interface for wn."""
 
 import argparse
-import dataclasses
 import difflib
 import getpass
 import json
@@ -12,10 +11,10 @@ import time
 
 from wn import __version__, agent, keygrab, mouse, vm_delete
 from wn.backend import create_backend
-from wn.backends.utm import DEFAULT_VM_NAME
-from wn.battery_file import battery_writer, prepare_battery_file
+from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
+from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
-from wn.config import agent_has_work, config_path, load_config, load_config_skipping_bad_shares, update_vm_settings
+from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, config_path, load_config, load_config_skipping_bad_shares, resolve_vm_name, set_default_vm, update_vm_settings, vm_names
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
@@ -76,48 +75,56 @@ def build_parser():
 	parser.add_argument("--version", action="version", version="wn " + __version__)
 	subcommands = parser.add_subparsers(dest="command", metavar="command")
 	subcommands.required = True
+	vm_option = argparse.ArgumentParser(add_help=False)
+	vm_option.add_argument("--vm", metavar="NAME", help="the VM to act on (default: default_vm from the config, or the only VM)")
+	vm_filter = argparse.ArgumentParser(add_help=False)
+	vm_filter.add_argument("--vm", metavar="NAME", help="show only this VM (default: every VM in the config)")
+	vm_name = argparse.ArgumentParser(add_help=False)
+	vm_name.add_argument("vm_argument", nargs="?", metavar="NAME", help="the VM to act on, the same as --vm")
 
-	subcommands.add_parser("start", help="start the VM")
-	stop = subcommands.add_parser("stop", help="shut down the VM")
+	subcommands.add_parser("start", parents=[vm_option, vm_name], help="start the VM")
+	stop = subcommands.add_parser("stop", parents=[vm_option, vm_name], help="shut down the VM")
 	stop.add_argument("--force", action="store_true", help="power off at once instead of a clean shutdown")
 	stop.add_argument("--timeout", type=int, metavar="SECONDS", help="how long to wait for Windows to shut down (default: {})".format(DEFAULT_STOP_TIMEOUT_SECONDS))
 	stop.add_argument("--no-wait", action="store_true", help="request the shutdown and return at once")
 	stop.add_argument("--force-after-timeout", action="store_true", help="power off if Windows is still running after the timeout")
 	stop.add_argument("--yes", action="store_true", help="with --force, power off without asking first")
 	stop.set_defaults(stop_parser=stop)
-	subcommands.add_parser("status", help="show whether the VM is running")
-	delete = subcommands.add_parser("delete", help="delete a VM and everything wn made for it on the Mac",
+	subcommands.add_parser("status", parents=[vm_filter, vm_name], help="show whether the VMs are running")
+	delete = subcommands.add_parser("delete", parents=[vm_option, vm_name], help="delete a VM and everything wn made for it on the Mac",
 		description="Delete the VM in UTM with its disk, its battery file, its camera socket, and its shares. For the VM in vm_name, also remove vm_name and the wn agent launch agent. The download cache stays unless you add --all. With --cache, delete only the download cache.")
-	delete.add_argument("name", nargs="?", metavar="NAME", help="the VM to delete (default: vm_name from the config)")
 	delete.add_argument("--yes", action="store_true", help="delete without asking first")
 	scope = delete.add_mutually_exclusive_group()
 	scope.add_argument("--all", action="store_true", help="also delete the launch agent and the folder {} with the download cache, the share files, and wn-agent.app".format(SUPPORT_DIRECTORY))
 	scope.add_argument("--cache", action="store_true", help="delete only the download cache {}. Takes no NAME".format(DEFAULT_DOWNLOADS_DIR))
 	delete.set_defaults(delete_parser=delete)
-	subcommands.add_parser("ip", help="print the guest IP address")
+	subcommands.add_parser("ip", parents=[vm_option, vm_name], help="print the guest IP address")
+	subcommands.add_parser("list", help="list the VMs and show the default VM")
+	default = subcommands.add_parser("default", help="show the default VM, or make NAME the default VM")
+	default.add_argument("vm_argument", nargs="?", metavar="NAME", help="the VM to make the default. A VM that only UTM knows is added to the config")
 
-	key = subcommands.add_parser("key", help="press key combos, such as ctrl+alt+del or win+r")
+	key = subcommands.add_parser("key", parents=[vm_option], help="press key combos, such as ctrl+alt+del or win+r")
 	key.add_argument("combos", nargs="+", metavar="combo")
 	_add_key_options(key)
 
-	type_text = subcommands.add_parser("type", help="type text with a US keyboard layout")
+	type_text = subcommands.add_parser("type", parents=[vm_option], help="type text with a US keyboard layout")
 	type_text.add_argument("text")
 	_add_key_options(type_text)
 
-	_add_mouse_parser(subcommands)
+	_add_mouse_parser(subcommands, vm_option)
 
-	screenshot = subcommands.add_parser("screenshot", help="save the guest screen as a PNG file")
+	screenshot = subcommands.add_parser("screenshot", parents=[vm_option], help="save the guest screen as a PNG file")
 	screenshot.add_argument("output", metavar="OUTPUT", help="path of the image to write. It is always PNG, whatever the extension")
 
-	grab = subcommands.add_parser("grab", help="send every key press on the Mac keyboard to the guest, including the Windows key")
+	grab = subcommands.add_parser("grab", parents=[vm_option, vm_name], help="send every key press on the Mac keyboard to the guest, including the Windows key")
 	grab.add_argument("--start-released", action="store_true", help="start with the keyboard released, not grabbed")
 	grab.add_argument("--release-hotkey", default=keygrab.DEFAULT_RELEASE_HOTKEY, metavar="MODIFIERS", help="comma separated modifiers that release and grab the keyboard (default: %(default)s)")
 	grab.add_argument("--dry-run", action="store_true", help="print the QMP commands as JSON instead of sending them")
-	_add_update_vm_args_parser(subcommands)
+	_add_update_vm_args_parser(subcommands, vm_option)
 	_add_setup_parser(subcommands)
 	_add_agent_parser(subcommands)
-	_add_battery_parser(subcommands)
-	_add_share_parsers(subcommands)
+	_add_battery_parser(subcommands, vm_option)
+	_add_share_parsers(subcommands, vm_option, vm_filter)
 	return parser
 
 
@@ -153,13 +160,13 @@ def _add_agent_parser(subcommands):
 	agent_parser.set_defaults(agent_parser=agent_parser)
 
 
-def _add_battery_parser(subcommands):
+def _add_battery_parser(subcommands, vm_option):
 	battery = subcommands.add_parser("battery", help="read or write the battery block that the guest firmware driver reads")
 	actions = battery.add_subparsers(dest="battery_command", metavar="action")
 	actions.required = True
-	actions.add_parser("status", help="read the battery block from the guest and print it")
-	actions.add_parser("sync", help="write the Mac's battery status to the guest once")
-	set_parser = actions.add_parser("set", help="write a fake battery status once, for testing. A running wn agent overwrites it within 30 s")
+	actions.add_parser("status", parents=[vm_option], help="read the battery block from the guest and print it")
+	actions.add_parser("sync", parents=[vm_option], help="write the Mac's battery status to the guest once")
+	set_parser = actions.add_parser("set", parents=[vm_option], help="write a fake battery status once, for testing. A running wn agent overwrites it within 30 s")
 	set_parser.add_argument("--percent", type=int, required=True, help="charge level, 0 to 100")
 	power = set_parser.add_mutually_exclusive_group()
 	power.add_argument("--charging", action="store_true", help="on AC power and charging")
@@ -167,28 +174,29 @@ def _add_battery_parser(subcommands):
 	power.add_argument("--ac", action="store_true", help="on AC power, not charging")
 
 
-def _add_share_parsers(subcommands):
-	share = subcommands.add_parser(SHARE_COMMAND, help="show a Mac folder in Windows as a live folder",
+def _add_share_parsers(subcommands, vm_option, vm_filter):
+	share = subcommands.add_parser(SHARE_COMMAND, parents=[vm_option], help="show a Mac folder in Windows as a live folder",
 		description=SHARE_DESCRIPTION, epilog=SHARE_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
 	share.add_argument("mac_dir", metavar="dir-on-mac", help="the Mac folder to share. It must exist")
 	share.add_argument("vm_dir", metavar="dir-on-vm", help="the Windows folder where the share appears, such as 'C:\\Users\\you\\Mac'. It must be missing or empty. A drive alone, such as 'C:\\', is not allowed")
 	share.add_argument("--read-only", action="store_true", help="Windows can read the files but not change them")
 	share.add_argument("--name", help="name of the share (default: the Mac folder's name)")
-	subcommands.add_parser(LIST_COMMAND, help="list the shared folders and their state", description="List the shared folders and their state on the Mac and in Windows.")
+	subcommands.add_parser(LIST_COMMAND, parents=[vm_filter], help="list the shared folders and their state", description="List the shared folders and their state on the Mac and in Windows.")
 	remove = subcommands.add_parser(REMOVE_COMMAND, help="stop sharing a folder and remove it from Windows",
 		description="Stop sharing a folder and remove it from Windows. The files stay on the Mac.")
 	remove.add_argument("share", help="name of the share, as wn {} shows it".format(LIST_COMMAND))
+	remove.add_argument("--vm", metavar="NAME", help="the VM of the share. Needed only for a share that exists only in Windows (default: the VM in the share's entry in the config)")
 	remove.add_argument("--discard", action="store_true", help="only for a share that exists only in Windows: remove it even when its Windows cache holds files that never reached the Mac, and delete those files")
 
 
-def _add_mouse_parser(subcommands):
+def _add_mouse_parser(subcommands, vm_option):
 	mouse_parser = subcommands.add_parser("mouse", help="move the pointer, click, or scroll")
 	actions = mouse_parser.add_subparsers(dest="mouse_action", metavar="action")
 	actions.required = True
 	dry_run = argparse.ArgumentParser(add_help=False)
 	dry_run.add_argument("--dry-run", action="store_true", help="print the QMP commands as JSON instead of sending them")
 
-	move = actions.add_parser("move", parents=[dry_run], help="move the pointer to an absolute position")
+	move = actions.add_parser("move", parents=[dry_run, vm_option], help="move the pointer to an absolute position")
 	move.add_argument("x", type=int)
 	move.add_argument("y", type=int)
 	move.add_argument("--screen", metavar="WxH", help="treat X and Y as pixels on a screen of this size (default: screen_size from the config, else X and Y are 0..32767)")
@@ -198,17 +206,17 @@ def _add_mouse_parser(subcommands):
 		("down", "press a button and keep it down"),
 		("up", "release a button"),
 	):
-		button_parser = actions.add_parser(action, parents=[dry_run], help=help_text)
+		button_parser = actions.add_parser(action, parents=[dry_run, vm_option], help=help_text)
 		button_parser.add_argument("button", nargs="?", choices=mouse.BUTTONS, default=mouse.DEFAULT_BUTTON)
-	scroll = actions.add_parser("scroll", parents=[dry_run], help="turn the scroll wheel")
+	scroll = actions.add_parser("scroll", parents=[dry_run, vm_option], help="turn the scroll wheel")
 	scroll.add_argument("direction", choices=tuple(mouse.WHEEL_BUTTONS))
 	scroll.add_argument("count", type=int, nargs="?", default=DEFAULT_SCROLL_COUNT, help="number of wheel notches (default: %(default)s)")
 
 
-def _add_update_vm_args_parser(subcommands):
-	update = subcommands.add_parser("update-vm-args", help="change parts of the QEMU additional arguments of an existing UTM bundle. Stop the VM first",
+def _add_update_vm_args_parser(subcommands, vm_option):
+	update = subcommands.add_parser("update-vm-args", parents=[vm_option], help="change parts of the QEMU additional arguments of an existing UTM bundle. Stop the VM first",
 		description="Each flag replaces one part of the AdditionalArguments. Every argument that no flag names stays as it is.")
-	update.add_argument("--bundle", metavar="PATH", help="the .utm bundle (default: vm_name.utm in UTM's documents folder)")
+	update.add_argument("--bundle", metavar="PATH", help="the .utm bundle (default: NAME.utm in UTM's documents folder, where NAME is the --vm VM or the default VM)")
 	update.add_argument("--qmp", action="store_true", help="write the QMP servers again, as Unix sockets in the UTM group container")
 	update.add_argument("--headless", action="store_true", help="add the ramfb display that a VM with no display window needs")
 	battery = update.add_mutually_exclusive_group()
@@ -228,9 +236,10 @@ def _add_key_options(parser):
 
 
 class CommandContext:
-	def __init__(self, arguments, config, backend_factory, qmp_client_factory, stdout, stdin=None, stderr=None):
+	def __init__(self, arguments, config, backend_factory, qmp_client_factory, stdout, stdin=None, stderr=None, vm_name=None):
 		self.arguments = arguments
 		self.config = config
+		self.vm_name = vm_name
 		self.stdout = stdout
 		self.stdin = stdin
 		self.stderr = stderr
@@ -239,19 +248,23 @@ class CommandContext:
 		self._backend = None
 
 	@property
+	def vm(self):
+		return self.config.vm(self.vm_name)
+
+	@property
 	def backend(self):
 		if self._backend is None:
-			self._backend = self._backend_factory(self.config)
+			self._backend = self._backend_factory(self.config, self.vm_name)
 		return self._backend
 
 	def backend_for(self, vm_name):
-		"""Return a backend for ``vm_name``, which may be a VM other than vm_name in the config."""
-		if vm_name == self.config.vm_name:
+		"""Return a backend for ``vm_name``, which may be a VM other than the one this command acts on."""
+		if vm_name == self.vm_name:
 			return self.backend
-		return self._backend_factory(dataclasses.replace(self.config, vm_name=vm_name))
+		return self._backend_factory(self.config, vm_name)
 
 	def qmp_address(self, session=False):
-		return self.config.qmp_socket or self.backend.qmp_socket_path(session=session)
+		return self.vm.qmp_socket or self.backend.qmp_socket_path(session=session)
 
 	def connect_qmp(self, session=False):
 		return self._qmp_client_factory(self.qmp_address(session=session))
@@ -270,14 +283,14 @@ def run_stop(context):
 		arguments.stop_parser.error("--no-wait cannot be used with --timeout or --force-after-timeout")
 	if arguments.force:
 		if not arguments.yes and not _confirm_power_off(context):
-			context.print("{}: not powered off".format(context.config.vm_name))
+			context.print("{}: not powered off".format(context.vm_name))
 			return EXIT_FAILURE
 		context.backend.stop(force=True)
 		return
 	_wake_display(context)
 	context.backend.stop()
 	if arguments.no_wait:
-		context.print("{}: shutdown requested".format(context.config.vm_name))
+		context.print("{}: shutdown requested".format(context.vm_name))
 		return
 	timeout = DEFAULT_STOP_TIMEOUT_SECONDS if arguments.timeout is None else arguments.timeout
 	status = _wait_until_stopped(context, timeout, announce=True)
@@ -317,7 +330,7 @@ def _confirm(context, question, no_terminal_message):
 
 
 def _confirm_power_off(context):
-	question = "Power off {} without shutting it down? Unsaved work is lost.".format(context.config.vm_name)
+	question = "Power off {} without shutting it down? Unsaved work is lost.".format(context.vm_name)
 	return _confirm(context, question, "cannot ask before powering off because input is not a terminal. Add --yes to power off without asking")
 
 
@@ -332,15 +345,61 @@ def _wake_display(context):
 	time.sleep(WAKE_DISPLAY_SECONDS)
 
 
+def _state_text(backend):
+	try:
+		return backend.status().state
+	except UnknownVMError:
+		return "not in UTM"
+	except DuplicateVMError as error:
+		return "UTM has {} VMs with this name".format(error.count)
+
+
 def run_status(context):
-	status = context.backend.status()
-	context.print("{}: {}".format(status.name, status.state))
+	if context.vm_name is not None:
+		status = context.backend.status()
+		context.print("{}: {}".format(status.name, status.state))
+		return
+	if not context.config.vms:
+		raise WnError(NO_VMS_MESSAGE)
+	for name in context.config.vms:
+		context.print("{}: {}".format(name, _state_text(context.backend_for(name))))
+
+
+def run_list(context):
+	config = context.config
+	if not config.vms:
+		context.print("No VMs. Create one with wn setup")
+		return
+	for name in config.vms:
+		context.print("{}: {}{}".format(name, _state_text(context.backend_for(name)), ", default" if name == config.default_vm else ""))
+
+
+def run_default(context):
+	name = context.arguments.vm_argument
+	config = context.config
+	if name is None:
+		if config.default_vm is None:
+			context.print("No default VM is set. Set one with wn default NAME")
+			return EXIT_FAILURE
+		context.print(config.default_vm)
+		return
+	check_vm_name(name)
+	if name in config.vms:
+		set_default_vm(name)
+		context.print("Default VM: {}".format(name))
+		return
+	utm_names = [machine_name for _, _, machine_name in context.backend_for(name).machines()]
+	if name not in utm_names:
+		raise WnError("unknown VM '{}'. VMs: {}. UTM has: {}".format(name, vm_names(config) or "none", ", ".join(utm_names) or "none"))
+	update_vm_settings(name, {})
+	set_default_vm(name)
+	context.print("Added {0} to the config. Default VM: {0}".format(name))
 
 
 def run_ip(context):
 	address = context.backend.ip()
 	if address is None:
-		raise WnError("no IP address is known for VM '{}' yet".format(context.config.vm_name))
+		raise WnError("no IP address is known for VM '{}' yet".format(context.vm_name))
 	context.print(address)
 
 
@@ -378,7 +437,7 @@ MOUSE_BUTTON_STEPS = {
 def _mouse_steps(context):
 	arguments = context.arguments
 	if arguments.mouse_action == "move":
-		screen_size = arguments.screen or context.config.screen_size
+		screen_size = arguments.screen or context.vm.screen_size
 		return mouse.move_steps(*mouse.position_to_abs(arguments.x, arguments.y, screen_size))
 	if arguments.mouse_action == "scroll":
 		return mouse.scroll_steps(arguments.direction, arguments.count)
@@ -429,8 +488,16 @@ def run_grab(context):
 def run_update_vm_args(context):
 	arguments = context.arguments
 	config = context.config
-	bundle = arguments.bundle or os.path.join(os.path.expanduser(DEFAULT_BUNDLE_DIRECTORY), config.vm_name + BUNDLE_SUFFIX)
-	status = context.backend.status()
+	if arguments.bundle:
+		vm_name = _bundle_vm_name(arguments.bundle)
+		if arguments.vm is not None and arguments.vm != vm_name:
+			raise WnError("--vm {} and the bundle {} are different VMs. Give only one of them".format(arguments.vm, arguments.bundle))
+		bundle = arguments.bundle
+	else:
+		vm_name = resolve_vm_name(config, arguments.vm, None, "update-vm-args")
+		bundle = os.path.join(os.path.expanduser(DEFAULT_BUNDLE_DIRECTORY), vm_name + BUNDLE_SUFFIX)
+	settings = config.vm(vm_name)
+	status = context.backend_for(vm_name).status()
 	if status.state != STOPPED_STATE:
 		raise WnError("VM '{}' is {}. Run wn stop, wait for wn status to say stopped, then run update-vm-args again".format(status.name, status.state))
 	blocks = [block for block, named in (
@@ -446,11 +513,11 @@ def run_update_vm_args(context):
 		"audio_args": arguments.audio_args,
 		"extra_args": arguments.extra_args,
 		"battery": arguments.battery,
-		"battery_file": config.battery_file,
+		"battery_file": settings.battery_file,
 		"camera": arguments.camera,
 	}, blocks)
 	if arguments.battery:
-		battery_file = config.battery_file or battery_file_for_bundle(bundle)
+		battery_file = settings.battery_file or battery_file_for_bundle(bundle)
 		try:
 			prepare_battery_file(battery_file)
 		except WnError as error:
@@ -598,7 +665,7 @@ def run_agent(context):
 
 
 def run_battery(context):
-	run_battery_command(context.arguments, battery_writer(context.config), context.stdout, agent.battery_status)
+	run_battery_command(context.arguments, BatteryFile(battery_file_path(context.vm_name, context.vm)), context.stdout, agent.battery_status)
 
 
 def run_setup(context):
@@ -615,7 +682,7 @@ def run_setup(context):
 
 
 def _share_commands(context):
-	return ShareCommands(context.config, context.backend, context.stdout)
+	return ShareCommands(context.config, context.vm_name, context.backend_for, context.stdout)
 
 
 def _run_share_action(context, action, stopped_message):
@@ -653,10 +720,10 @@ def run_remove_share(context):
 def run_delete(context):
 	arguments = context.arguments
 	if arguments.cache:
-		if arguments.name:
-			arguments.delete_parser.error("--cache cannot be used with NAME")
+		if arguments.vm is not None or arguments.vm_argument is not None:
+			arguments.delete_parser.error("--cache cannot be used with NAME or --vm")
 		return _confirm_and_delete(context, vm_delete.plan_cache_delete(), "the download cache")
-	name = arguments.name or context.config.vm_name
+	name = resolve_vm_name(context.config, arguments.vm, arguments.vm_argument, "delete", registered_only=False)
 	backend = context.backend_for(name)
 	in_utm = backend.exists()
 	if in_utm and backend.status().state != STOPPED_STATE:
@@ -686,6 +753,8 @@ COMMANDS = {
 	"status": run_status,
 	"delete": run_delete,
 	"ip": run_ip,
+	"list": run_list,
+	"default": run_default,
 	"key": run_key,
 	"type": run_type,
 	"mouse": run_mouse,
@@ -708,12 +777,26 @@ def _load_command_config(arguments):
 	return load_config()
 
 
+RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "battery", SHARE_COMMAND)
+OPTIONAL_VM_COMMANDS = ("status", LIST_COMMAND, REMOVE_COMMAND)
+
+
+def _command_vm_name(arguments, config):
+	"""Return the VM the command acts on, or None for a command that covers every VM when none is named."""
+	vm_option = getattr(arguments, "vm", None)
+	vm_argument = getattr(arguments, "vm_argument", None)
+	if arguments.command in RESOLVED_COMMANDS or (arguments.command in OPTIONAL_VM_COMMANDS and (vm_option is not None or vm_argument is not None)):
+		return resolve_vm_name(config, vm_option, vm_argument, arguments.command)
+	return None
+
+
 def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_client_for, stdout=None, stderr=None, stdin=None):
 	stdout = stdout or sys.stdout
 	stderr = stderr or sys.stderr
 	arguments = build_parser().parse_args(argv)
 	try:
-		context = CommandContext(arguments, _load_command_config(arguments), backend_factory, qmp_client_factory, stdout, stdin or sys.stdin, stderr)
+		config = _load_command_config(arguments)
+		context = CommandContext(arguments, config, backend_factory, qmp_client_factory, stdout, stdin or sys.stdin, stderr, vm_name=_command_vm_name(arguments, config))
 		exit_code = COMMANDS[arguments.command](context)
 	except WnError as error:
 		stderr.write("wn: error: {}\n".format(error))

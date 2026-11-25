@@ -13,7 +13,7 @@ from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.share_sftp import remove_file, remove_host_key, share_paths
 from wn.shares import SUPPORT_DIRECTORY
-from wn.utm_config import camera_socket_file, default_battery_file
+from wn.utm_config import camera_socket_file
 
 EXIT_SUCCESS = 0
 EXIT_FAILURE = 1
@@ -36,7 +36,7 @@ def plan_delete(name, config, backend, in_utm, include_all=False):
 		items.append(DeleteItem("the wn agent launch agent, {}, and its log {}".format(launch_agent_path(), os.path.expanduser(LOG_PATH)), _uninstall_agent))
 	if in_utm:
 		items.append(DeleteItem("the VM {} in UTM, with its disk".format(name), backend.delete))
-	battery_file = battery_file_path(config) if active else default_battery_file(name)
+	battery_file = battery_file_path(name, config.vm(name))
 	for label, path in (("the battery file", battery_file), ("the camera socket", camera_socket_file(name))):
 		if os.path.exists(path):
 			items.append(DeleteItem("{} {}".format(label, path), functools.partial(remove_file, path)))

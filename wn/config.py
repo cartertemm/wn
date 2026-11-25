@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import os
+import shlex
 import tempfile
 from typing import Dict, Optional, Tuple
 
@@ -12,10 +13,15 @@ from wn.shares import CONFIG_DIRECTORY, Share, split_shares
 from wn.text_input import DEFAULT_KEY_DELAY_MS
 
 CONFIG_RELATIVE_PATH = os.path.join(CONFIG_DIRECTORY, "config.json")
+NO_VMS_MESSAGE = "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME"
 
 
 class ConfigError(WnError):
 	"""Raised when the config file cannot be read or has bad values."""
+
+
+class VMResolutionError(WnError):
+	"""Raised when no single VM can be picked for a command."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,9 +100,10 @@ def _has_type(value, allowed_types):
 
 
 def check_vm_name(name, path=None):
-	"""Raise ConfigError when ``name`` cannot be a key in vms."""
+	"""Raise ConfigError when ``name`` cannot be a key in vms. With ``path``, the message names the config file."""
 	if not name or VM_NAME_FORBIDDEN in name:
-		raise ConfigError("{}: vms: the VM name '{}' must not be empty or contain '/'".format(path or config_path(), name))
+		message = "the VM name '{}' must not be empty or contain '/'".format(name)
+		raise ConfigError("{}: vms: {}".format(path, message) if path else message)
 
 
 def _vm_problem(path, name, entry):
@@ -259,3 +266,28 @@ def agent_has_work(config):
 	if any(settings.battery_sync or settings.camera for settings in config.vms.values()):
 		return True
 	return any(share.vm in config.vms for share in config.shares)
+
+
+def vm_names(config):
+	return ", ".join(config.vms)
+
+
+def resolve_vm_name(config, vm_option, vm_argument, command, registered_only=True):
+	"""Return the VM a command acts on: --vm, then the bare name, then default_vm, then the only VM in vms. With ``registered_only``, a given name must be in vms."""
+	if vm_option is not None and vm_argument is not None and vm_option != vm_argument:
+		raise VMResolutionError("--vm {} and the VM name {} do not match. Give only one of them".format(vm_option, vm_argument))
+	name = vm_option if vm_option is not None else vm_argument
+	if name is not None:
+		check_vm_name(name)
+		if registered_only and name not in config.vms:
+			if not config.vms:
+				raise VMResolutionError(NO_VMS_MESSAGE)
+			raise VMResolutionError("unknown VM '{}'. VMs: {}".format(name, vm_names(config)))
+		return name
+	if config.default_vm is not None:
+		return config.default_vm
+	if len(config.vms) == 1:
+		return next(iter(config.vms))
+	if not config.vms:
+		raise VMResolutionError(NO_VMS_MESSAGE)
+	raise VMResolutionError("more than one VM and no default. Name one, such as wn {} --vm {}, or set a default with wn default NAME. VMs: {}".format(command, shlex.quote(next(iter(config.vms))), vm_names(config)))

@@ -8,7 +8,7 @@ import tempfile
 
 from wn.appbundle import CLANG_PATH
 from wn.backend import Backend, VMStatus
-from wn.backends.utm import UTMCtlError
+from wn.backends.utm import UnknownVMError, UTMCtlError
 from wn.config import VM_FIELD_TYPES
 from wn.shares import FIRST_PORT, MAC_TO_VM
 
@@ -77,8 +77,9 @@ def unused_port():
 
 
 class FakeBackend(Backend):
-	def __init__(self, socket_path="/fake/qmp.sock", session_socket_path="/fake/qmp-session.sock", ip_address="192.168.64.5", state="running", in_utm=True):
+	def __init__(self, socket_path="/fake/qmp.sock", session_socket_path="/fake/qmp-session.sock", ip_address="192.168.64.5", state="running", in_utm=True, name="Windows"):
 		self.calls = []
+		self.name = name
 		self.socket_path = socket_path
 		self.session_socket_path = session_socket_path
 		self.ip_address = ip_address
@@ -96,7 +97,12 @@ class FakeBackend(Backend):
 
 	def status(self):
 		self.calls.append(("status",))
-		return VMStatus(name="Windows", state=self.state)
+		if not self.in_utm:
+			raise UnknownVMError("UTM has no VM named '{}'".format(self.name))
+		return VMStatus(name=self.name, state=self.state)
+
+	def machines(self):
+		return [("FAKE-UUID-" + self.name, self.state, self.name)] if self.in_utm else []
 
 	def exists(self):
 		self.calls.append(("exists",))
@@ -128,6 +134,21 @@ class FakeBackend(Backend):
 		self.calls.append(("exec_command",) + argv)
 		if self.on_exec is not None:
 			self.on_exec(argv)
+
+
+class FakeBackends:
+	"""A backend factory: one FakeBackend per VM name, made on first use."""
+
+	def __init__(self):
+		self.backends = {}
+
+	def __getitem__(self, name):
+		if name not in self.backends:
+			self.backends[name] = FakeBackend(name=name)
+		return self.backends[name]
+
+	def __call__(self, config, vm_name):
+		return self[vm_name]
 
 
 class RecordingQMPClient:

@@ -10,7 +10,8 @@ from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, RecordingQMPClient, share_item, short_temporary_directory, write_config
+from fakes import FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config
+from wn.backends.utm import DuplicateVMError
 from wn.cli import main
 from wn.errors import WnError
 from wn.keys import combo_to_input_events
@@ -31,7 +32,8 @@ class CLITestCase(unittest.TestCase):
 		patcher.start()
 		self.addCleanup(patcher.stop)
 		self.addCleanup(self.home.cleanup)
-		self.backend = FakeBackend()
+		self.backends = FakeBackends()
+		self.backend = self.backends["Windows"]
 		write_config(self.home.name, {})
 		self.qmp_log = []
 		sleep_patcher = mock.patch("wn.keys.time.sleep")
@@ -49,7 +51,7 @@ class CLITestCase(unittest.TestCase):
 		stderr = io.StringIO()
 		exit_code = main(
 			list(argv),
-			backend_factory=lambda config: self.backend,
+			backend_factory=self.backends,
 			qmp_client_factory=RecordingQMPClient(self.qmp_log),
 			stdout=stdout,
 			stderr=stderr,
@@ -78,7 +80,7 @@ class LifecycleCommandTests(CLITestCase):
 		def unreachable(address):
 			raise QMPConnectionError("cannot connect to QMP socket {}".format(address))
 		stderr = io.StringIO()
-		exit_code = main(["stop"], backend_factory=lambda config: self.backend, qmp_client_factory=unreachable, stdout=io.StringIO(), stderr=stderr)
+		exit_code = main(["stop"], backend_factory=self.backends, qmp_client_factory=unreachable, stdout=io.StringIO(), stderr=stderr)
 		self.assertEqual(exit_code, 0)
 		self.assertIn("wn: warning: cannot wake the display", stderr.getvalue())
 		self.assertEqual(self.backend.calls, [("qmp_socket_path", False), ("stop", False), ("status",)])
@@ -198,7 +200,7 @@ class ShareCommandTests(CLITestCase):
 
 	def test_unshare_help_names_the_share_argument(self):
 		help_text = self.help_text("unshare")
-		self.assertIn("usage: wn unshare [-h] [--discard] share", help_text)
+		self.assertIn("usage: wn unshare [-h] [--vm NAME] [--discard] share", help_text)
 		self.assertIn("as wn shares shows it", help_text)
 		self.assertIn("The files stay on the Mac", help_text)
 
@@ -875,10 +877,30 @@ class UpdateVMArgsTests(CLITestCase):
 		os.makedirs(bundle)
 		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
 			plistlib.dump({"Information": {"Name": "Other"}, "QEMU": {"AdditionalArguments": OLD_ARGUMENTS, "UEFIBoot": True}}, plist_file)
+		self.backends["Other"].state = "stopped"
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", bundle, "--camera")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_config()["vms"], {"Windows": {}, "Other": {"camera": True}})
 		self.assertIn("Set camera to true", stdout)
+
+	def test_bundle_with_the_matching_vm_option(self):
+		exit_code, _, stderr = self.run_cli("update-vm-args", "--vm", "Windows", "--bundle", self.bundle, "--qmp")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertNotEqual(self.read_plist()["QEMU"]["AdditionalArguments"], OLD_ARGUMENTS)
+
+	def test_bundle_of_a_vm_that_is_not_registered(self):
+		bundle = os.path.join(self.home.name, "Lab.utm")
+		os.makedirs(bundle)
+		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
+			plistlib.dump({"Information": {"Name": "Lab"}, "QEMU": {"AdditionalArguments": OLD_ARGUMENTS, "UEFIBoot": True}}, plist_file)
+		self.backends["Lab"].state = "stopped"
+		before = self.read_config()
+		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", bundle, "--qmp")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Updated {}".format(os.path.join(bundle, "config.plist")), stdout)
+		self.assertIn(("status",), self.backends["Lab"].calls)
+		self.assertNotIn(("status",), self.backend.calls)
+		self.assertEqual(self.read_config(), before)
 
 	def test_camera_for_the_configured_vm_has_no_warning(self):
 		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
@@ -947,6 +969,7 @@ class DeleteCommandTests(CLITestCase):
 	def test_another_vm_keeps_the_default_vm_and_other_shares(self):
 		other = share_item(name="Other", vm="Other", mac_path="/Users/c/Other", vm_path="C:\\Users\\c\\Other", port=FIRST_PORT + 1)
 		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item(), other]})
+		self.backends["Other"].state = "stopped"
 		exit_code, _, stderr = self.run_cli("delete", "Other", "--yes")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}}, "shares": [share_item()]})
@@ -1018,6 +1041,261 @@ class DeleteCommandTests(CLITestCase):
 		exit_code, stdout, _ = self.run_cli("delete", "Windows", "--yes")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("nothing to delete for Windows\n", stdout)
+
+
+class VMResolutionTests(CLITestCase):
+	def two_vms(self, default="Windows"):
+		values = {"vms": {"Windows": {}, "Work": {}}}
+		if default is not None:
+			values["default_vm"] = default
+		write_config(self.home.name, values)
+
+	def config_values(self):
+		with open(os.path.join(self.home.name, ".config", "wn", "config.json")) as config_file:
+			return json.load(config_file)
+
+	def test_vm_option_and_bare_name_pick_the_vm(self):
+		self.two_vms()
+		self.assertEqual(self.run_cli("start", "--vm", "Work")[0], 0)
+		self.assertEqual(self.run_cli("start", "Work")[0], 0)
+		self.assertEqual(self.backends["Work"].calls, [("start",), ("start",)])
+		self.assertEqual(self.backend.calls, [])
+
+	def test_without_a_name_the_default_vm_is_used(self):
+		self.two_vms()
+		self.run_cli("start")
+		self.assertEqual(self.backend.calls, [("start",)])
+
+	def test_key_goes_to_the_qmp_socket_of_the_named_vm(self):
+		self.two_vms()
+		self.backends["Work"].socket_path = "/fake/work.sock"
+		self.assertEqual(self.run_cli("key", "--vm", "Work", "ret")[0], 0)
+		self.assertEqual(self.qmp_log[0], ("connect", "/fake/work.sock"))
+		self.qmp_log.clear()
+		self.assertEqual(self.run_cli("key", "ret")[0], 0)
+		self.assertEqual(self.qmp_log[0], ("connect", "/fake/qmp.sock"))
+
+	def test_qmp_commands_reach_the_socket_of_the_named_vm(self):
+		self.two_vms()
+		self.backends["Work"].socket_path = "/fake/work.sock"
+		for argv in (("key", "--vm", "Work", "ret"), ("type", "--vm", "Work", "x"), ("mouse", "click", "--vm", "Work"), ("screenshot", "--vm", "Work", "x.png")):
+			with self.subTest(argv=argv):
+				self.qmp_log.clear()
+				with mock.patch("wn.cli.save_screenshot", return_value="x.png"):
+					exit_code, _, stderr = self.run_cli(*argv)
+				self.assertEqual(exit_code, 0, stderr)
+				self.assertEqual(self.qmp_log[0], ("connect", "/fake/work.sock"))
+
+	def test_grab_reaches_the_session_socket_of_the_named_vm(self):
+		helper_path, _ = write_fake_helper(self.home.name, GRAB_LINES)
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}, "keygrab_binary": helper_path})
+		self.backends["Work"].session_socket_path = "/fake/work-session.sock"
+		exit_code, _, stderr = self.run_cli("grab", "Work")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(self.qmp_log[0], ("connect", "/fake/work-session.sock"))
+
+	def test_an_empty_name_is_refused(self):
+		self.two_vms()
+		for argv in (("start", "--vm", ""), ("start", ""), ("status", "--vm", ""), ("delete", "", "--yes"), ("default", "")):
+			with self.subTest(argv=argv):
+				exit_code, _, stderr = self.run_cli(*argv)
+				self.assertEqual((exit_code, stderr), (1, "wn: error: the VM name '' must not be empty or contain '/'\n"))
+		self.assertEqual(self.backend.calls, [])
+
+	def test_a_duplicate_name_in_utm_does_not_stop_the_list(self):
+		self.two_vms()
+		self.backend.status = mock.Mock(side_effect=DuplicateVMError("Windows", 2))
+		self.backends["Work"].state = "stopped"
+		self.assertEqual(self.run_cli("list"), (0, "Windows: UTM has 2 VMs with this name, default\nWork: stopped\n", ""))
+		self.assertEqual(self.run_cli("status"), (0, "Windows: UTM has 2 VMs with this name\nWork: stopped\n", ""))
+		self.assertEqual(self.run_cli("status", "Windows"), (1, "", "wn: error: UTM has 2 VMs named 'Windows'. Rename them in UTM so that each name is used once\n"))
+
+	def test_default_does_not_register_a_uuid(self):
+		self.two_vms()
+		self.backends["UUID-LAB"].machines = lambda: [("UUID-LAB", "stopped", "Lab")]
+		exit_code, _, stderr = self.run_cli("default", "UUID-LAB")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: unknown VM 'UUID-LAB'. VMs: Windows, Work. UTM has: Lab\n"))
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+
+	def test_default_lists_the_names_that_utm_has(self):
+		self.two_vms()
+		self.backends["Nope"].machines = lambda: [("UUID-1", "stopped", "Windows"), ("UUID-2", "started", "Lab")]
+		exit_code, _, stderr = self.run_cli("default", "Nope")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: unknown VM 'Nope'. VMs: Windows, Work. UTM has: Windows, Lab\n"))
+
+	def test_delete_takes_a_vm_that_only_utm_knows(self):
+		self.two_vms()
+		self.backends["Lab"].state = "stopped"
+		exit_code, _, stderr = self.run_cli("delete", "Lab", "--yes")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn(("delete",), self.backends["Lab"].calls)
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+
+	def test_qmp_socket_and_screen_size_come_from_the_vm_entry(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {"qmp_socket": "/work/qmp.sock", "screen_size": "1920x1080"}}})
+		self.run_cli("mouse", "click", "--vm", "Work")
+		self.assertEqual(self.qmp_log[0], ("connect", "/work/qmp.sock"))
+		self.assertEqual(self.run_cli("mouse", "move", "960", "540", "--vm", "Work", "--dry-run")[1], self.run_cli("mouse", "move", "960", "540", "--screen", "1920x1080", "--dry-run")[1])
+
+	def test_mismatched_names_are_refused(self):
+		self.two_vms()
+		exit_code, _, stderr = self.run_cli("start", "--vm", "Work", "Windows")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: --vm Work and the VM name Windows do not match. Give only one of them\n"))
+
+	def test_every_vm_command_takes_the_name(self):
+		self.two_vms()
+		for argv, call in (
+			(("stop", "--vm", "Work", "--no-wait"), ("stop", False)),
+			(("stop", "Work", "--no-wait"), ("stop", False)),
+			(("ip", "--vm", "Work"), ("ip",)),
+			(("ip", "Work"), ("ip",)),
+			(("status", "--vm", "Work"), ("status",)),
+		):
+			with self.subTest(argv=argv):
+				self.backends["Work"].calls = []
+				exit_code, _, stderr = self.run_cli(*argv)
+				self.assertEqual(exit_code, 0, stderr)
+				self.assertIn(call, self.backends["Work"].calls)
+		self.assertEqual(self.backend.calls, [])
+
+	def test_battery_writes_the_file_of_the_named_vm(self):
+		path = os.path.join(self.home.name, "work-battery.bin")
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {"battery_file": path}}})
+		exit_code, _, stderr = self.run_cli("battery", "set", "--vm", "Work", "--percent", "50")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertTrue(os.path.exists(path))
+
+	def test_update_vm_args_checks_the_named_vm(self):
+		self.two_vms()
+		self.backend.state = "stopped"
+		exit_code, _, stderr = self.run_cli("update-vm-args", "--vm", "Work", "--qmp")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: VM 'Work' is running. Run wn stop, wait for wn status to say stopped, then run update-vm-args again\n"))
+
+	def test_delete_takes_the_vm_option(self):
+		self.two_vms()
+		self.backends["Work"].state = "stopped"
+		exit_code, _, stderr = self.run_cli("delete", "--vm", "Work", "--yes")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn(("delete",), self.backends["Work"].calls)
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}}})
+
+	def test_delete_cache_takes_no_vm(self):
+		self.two_vms()
+		for argv in (("delete", "--cache", "--vm", "Work"), ("delete", "--cache", "Work")):
+			with self.subTest(argv=argv):
+				with mock.patch("sys.stderr", io.StringIO()) as error_output, self.assertRaises(SystemExit) as caught:
+					self.run_cli(*argv)
+				self.assertEqual(caught.exception.code, 2)
+				self.assertIn("--cache cannot be used with NAME or --vm", error_output.getvalue())
+
+	def test_unknown_vm_is_refused(self):
+		self.two_vms()
+		for argv in (
+			("start", "Nope"),
+			("stop", "--vm", "Nope"),
+			("status", "Nope"),
+			("ip", "--vm", "Nope"),
+			("key", "--vm", "Nope", "ret"),
+			("type", "--vm", "Nope", "x"),
+			("mouse", "click", "--vm", "Nope"),
+			("mouse", "scroll", "up", "--vm", "Nope"),
+			("screenshot", "--vm", "Nope", "x.png"),
+			("grab", "Nope", "--dry-run"),
+			("battery", "status", "--vm", "Nope"),
+			("battery", "sync", "--vm", "Nope"),
+			("battery", "set", "--vm", "Nope", "--percent", "5"),
+			("update-vm-args", "--vm", "Nope", "--qmp"),
+			("share", "--vm", "Nope", "/a", "C:\\x"),
+			("shares", "--vm", "Nope"),
+			("unshare", "--vm", "Nope", "Projects"),
+		):
+			with self.subTest(argv=argv):
+				exit_code, _, stderr = self.run_cli(*argv)
+				self.assertEqual((exit_code, stderr), (1, "wn: error: unknown VM 'Nope'. VMs: Windows, Work\n"))
+
+	def test_two_vms_without_a_default_need_a_name(self):
+		self.two_vms(default=None)
+		exit_code, _, stderr = self.run_cli("ip")
+		self.assertEqual(exit_code, 1)
+		self.assertEqual(stderr, "wn: error: more than one VM and no default. Name one, such as wn ip --vm Windows, or set a default with wn default NAME. VMs: Windows, Work\n")
+
+	def test_the_only_vm_is_used_without_a_default(self):
+		write_config(self.home.name, {"vms": {"Work": {}}})
+		self.run_cli("start")
+		self.assertEqual(self.backends["Work"].calls, [("start",)])
+
+	def test_no_vms(self):
+		write_config(self.home.name, {"vms": {}})
+		for argv in (("start",), ("status",)):
+			with self.subTest(argv=argv):
+				exit_code, _, stderr = self.run_cli(*argv)
+				self.assertEqual((exit_code, stderr), (1, "wn: error: wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME\n"))
+
+	def test_status_without_a_name_shows_every_vm(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}, "Gone": {}}})
+		self.backends["Work"].state = "stopped"
+		self.backends["Gone"].in_utm = False
+		exit_code, stdout, _ = self.run_cli("status")
+		self.assertEqual((exit_code, stdout), (0, "Windows: running\nWork: stopped\nGone: not in UTM\n"))
+
+	def test_status_with_a_name_shows_one_vm(self):
+		self.two_vms()
+		self.backends["Work"].state = "stopped"
+		self.assertEqual(self.run_cli("status", "Work")[1], "Work: stopped\n")
+
+	def test_list(self):
+		self.two_vms()
+		self.backends["Work"].state = "stopped"
+		self.assertEqual(self.run_cli("list"), (0, "Windows: running, default\nWork: stopped\n", ""))
+		write_config(self.home.name, {"vms": {}})
+		self.assertEqual(self.run_cli("list"), (0, "No VMs. Create one with wn setup\n", ""))
+
+	def test_default_prints_the_default(self):
+		self.two_vms()
+		self.assertEqual(self.run_cli("default"), (0, "Windows\n", ""))
+		self.two_vms(default=None)
+		self.assertEqual(self.run_cli("default"), (1, "No default VM is set. Set one with wn default NAME\n", ""))
+
+	def test_default_sets_a_vm_in_the_config(self):
+		self.two_vms()
+		self.assertEqual(self.run_cli("default", "Work"), (0, "Default VM: Work\n", ""))
+		self.assertEqual(self.config_values()["default_vm"], "Work")
+
+	def test_default_adds_a_vm_that_only_utm_knows(self):
+		self.two_vms()
+		self.assertEqual(self.run_cli("default", "Lab"), (0, "Added Lab to the config. Default VM: Lab\n", ""))
+		self.assertEqual(self.config_values(), {"default_vm": "Lab", "vms": {"Windows": {}, "Work": {}, "Lab": {}}})
+
+	def test_default_refuses_a_bad_name(self):
+		self.two_vms()
+		exit_code, _, stderr = self.run_cli("default", "a/b")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: the VM name 'a/b' must not be empty or contain '/'\n"))
+		self.assertEqual(self.backends.backends.keys() - {"Windows"}, set())
+		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
+
+	def test_default_refuses_a_vm_that_nothing_knows(self):
+		self.two_vms()
+		self.backends["Nope"].in_utm = False
+		exit_code, _, stderr = self.run_cli("default", "Nope")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: unknown VM 'Nope'. VMs: Windows, Work. UTM has: none\n"))
+
+	def test_share_commands_get_the_vm(self):
+		self.two_vms()
+		with mock.patch("wn.cli.ShareCommands") as share_commands:
+			share_commands.return_value.add_share.return_value = None
+			share_commands.return_value.list_shares.return_value = None
+			share_commands.return_value.remove_share.return_value = None
+			self.run_cli("share", "--vm", "Work", "/a", "C:\\x")
+			self.run_cli("shares")
+			self.run_cli("shares", "--vm", "Work")
+			self.run_cli("unshare", "Projects")
+		self.assertEqual([call.args[1] for call in share_commands.call_args_list], ["Work", None, "Work", None])
+
+	def test_update_vm_args_refuses_a_vm_that_is_not_the_bundle(self):
+		self.two_vms()
+		bundle = os.path.join(self.home.name, "Windows.utm")
+		exit_code, _, stderr = self.run_cli("update-vm-args", "--vm", "Work", "--bundle", bundle, "--qmp")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: --vm Work and the bundle {} are different VMs. Give only one of them\n".format(bundle)))
 
 
 if __name__ == "__main__":

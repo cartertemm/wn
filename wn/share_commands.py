@@ -6,13 +6,14 @@ import fcntl
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import time
 
 from wn.agent import LOG_PATH, foreground_pid, launch_agent_path, launchd_state
 from wn.backend import BackendError
 from wn.backends.utm import UnknownVMError, UTMCtlError, UTMCtlMissingError
-from wn.config import REMOVE_SETTING, load_config, update_config_file
+from wn.config import REMOVE_SETTING, agent_has_work, load_config, resolve_vm_name, update_config_file
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, fetch_share_tools
 from wn.errors import WnError
 from wn.guest_runner import BOM_TEXT, DEFAULT_SCRIPT_TIMEOUT_SECONDS, FileOffer, GuestError, GuestRunner
@@ -195,14 +196,18 @@ def _reported(entry):
 class ShareCommands:
 	"""Runs the share commands. The collaborators are parameters so tests can replace them."""
 
-	def __init__(self, config, backend, output, runner=None, paths=None, fetch_tools=fetch_share_tools,
+	def __init__(self, config, vm_name, backend_for, output, runner_factory=GuestRunner, paths=None, fetch_tools=fetch_share_tools,
 			install_binaries=install_binaries, ensure_keys=ensure_keys, new_host_key=new_host_key, agent_installed=agent_is_installed,
 			agent_running=agent_is_running, install_agent=install_agent, offer_factory=FileOffer,
 			can_bind=can_bind, address_present=host_address_present, clock=time.monotonic, sleep=time.sleep):
 		self.config = config
-		self.backend = backend
+		self.vm_name = vm_name
+		self.backend_for = backend_for
+		self.runner_factory = runner_factory
 		self.output = output
-		self.runner = runner or GuestRunner(backend)
+		self.current_vm = None
+		self.backend = None
+		self.runner = None
 		self.paths = paths or share_paths()
 		self.fetch_tools = fetch_tools
 		self.install_binaries = install_binaries
@@ -216,6 +221,15 @@ class ShareCommands:
 		self.address_present = address_present
 		self.clock = clock
 		self.sleep = sleep
+		if vm_name is not None:
+			self._use_vm(vm_name)
+
+	def _use_vm(self, vm_name):
+		"""Point the backend and the guest runner at VM ``vm_name``."""
+		if vm_name != self.current_vm:
+			self.current_vm = vm_name
+			self.backend = self.backend_for(vm_name)
+			self.runner = self.runner_factory(self.backend)
 
 	def _print(self, line):
 		self.output.write(line + "\n")
@@ -310,7 +324,7 @@ class ShareCommands:
 				self._print(line)
 		elif not self.agent_running():
 			config = load_config()
-			if config.battery_sync or config.camera or shares_for_vm(config.shares, config.vm_name):
+			if agent_has_work(config):
 				raise ShareError("the wn agent is installed but not running. Run wn agent start, then run wn {} again".format(SHARE_COMMAND))
 		elif not self._agent_serves_shares(self._wait(lambda: read_mac_state(self.paths), self._agent_serves_shares, AGENT_STATE_TIMEOUT_SECONDS)):
 			path = self.install_agent()
@@ -430,7 +444,7 @@ class ShareCommands:
 			self._remove_share_files(name)
 		else:
 			remove_host_key(self.paths, name)
-		if task_started and not shares_for_vm(load_config().shares, self.config.vm_name):
+		if task_started and not shares_for_vm(load_config().shares, self.current_vm):
 			problems.extend(self._clean_up_after_a_rollback(name))
 		return problems
 
@@ -454,7 +468,7 @@ class ShareCommands:
 		name = name or default_share_name(mac_path)
 		check_share_name(name)
 		current = load_config().shares
-		share = Share(name, self.config.vm_name, MAC_TO_VM, mac_path, vm_path, read_only)
+		share = Share(name, self.current_vm, MAC_TO_VM, mac_path, vm_path, read_only)
 		check_new_share(share, current)
 		self._check_vm(SHARE_COMMAND)
 		if not self.address_present():
@@ -506,61 +520,73 @@ class ShareCommands:
 				return None, "{}, no answer from the guest agent".format(UNKNOWN_STATE)
 			guest = self._guest_status()
 		except UnknownVMError:
-			return None, "{}, VM '{}' is not in UTM".format(UNKNOWN_STATE, self.config.vm_name)
+			return None, "{}, VM '{}' is not in UTM".format(UNKNOWN_STATE, self.current_vm)
 		except BackendError as error:
 			return None, "{}, {}".format(UNKNOWN_STATE, error)
 		if guest is None:
 			return None, "{}, Windows has no share status yet".format(UNKNOWN_STATE)
 		return guest, None
 
+	def _share_line(self, share, mac_state, agent_installed, agent_running, guest, unknown_text):
+		mac_entry = mac_state.get(share.name)
+		if not agent_running and not agent_installed:
+			mac_text = "the agent is not installed. Run {}".format(INSTALL_AGENT_COMMAND)
+		elif not agent_running:
+			mac_text = "the agent is not running. Run wn agent start"
+		elif mac_entry is None:
+			mac_text = "no state yet"
+		elif _state_of(mac_entry) == SERVING_STATE:
+			mac_text = "serving on port {}".format(share.port)
+		else:
+			mac_text = _reported(mac_entry)
+		if guest is None:
+			windows_text = unknown_text
+		elif _status_key(guest, share.name) is not None:
+			windows_text = _reported(_status_entry(guest, share.name))
+		else:
+			windows_text = "not set up"
+		return "{} ({}): Mac folder {} in Windows at {}, {}. Mac: {}. Windows: {}.".format(
+			share.name, share.vm, share.mac_path, share.vm_path, READ_ONLY_TEXT if share.read_only else READ_WRITE_TEXT, mac_text, windows_text)
+
 	def list_shares(self):
 		shares = load_config().shares
-		own = shares_for_vm(shares, self.config.vm_name)
-		guest, unknown_text = self._guest_view()
-		windows_only = _windows_only_shares(guest or {}, own)
-		if not shares and not windows_only:
+		vm_names = [self.vm_name] if self.vm_name is not None else list(self.config.vms)
+		views = {}
+		windows_only = {}
+		for vm_name in vm_names:
+			self._use_vm(vm_name)
+			views[vm_name] = self._guest_view()
+			windows_only[vm_name] = _windows_only_shares(views[vm_name][0] or {}, shares_for_vm(shares, vm_name))
+		listed = [share for share in shares if share.vm in vm_names]
+		unregistered = [share for share in shares if share.vm not in self.config.vms] if self.vm_name is None else []
+		if not listed and not unregistered and not any(windows_only.values()):
 			self._print("No shares. Add one with wn {} <dir-on-mac> <dir-on-vm>".format(SHARE_COMMAND))
 			return
-		if own:
+		if listed:
 			mac_state = read_mac_state(self.paths)["shares"]
 			agent_installed = self.agent_installed()
 			agent_running = self.agent_running()
-		for share in shares:
-			if share not in own:
-				self._print("{}: belongs to VM '{}'".format(share.name, share.vm))
-				continue
-			mac_entry = mac_state.get(share.name)
-			if not agent_running and not agent_installed:
-				mac_text = "the agent is not installed. Run {}".format(INSTALL_AGENT_COMMAND)
-			elif not agent_running:
-				mac_text = "the agent is not running. Run wn agent start"
-			elif mac_entry is None:
-				mac_text = "no state yet"
-			elif _state_of(mac_entry) == SERVING_STATE:
-				mac_text = "serving on port {}".format(share.port)
-			else:
-				mac_text = _reported(mac_entry)
-			if guest is None:
-				windows_text = unknown_text
-			elif _status_key(guest, share.name) is not None:
-				windows_text = _reported(_status_entry(guest, share.name))
-			else:
-				windows_text = "not set up"
-			self._print("{}: Mac folder {} in Windows at {}, {}. Mac: {}. Windows: {}.".format(
-				share.name, share.mac_path, share.vm_path, READ_ONLY_TEXT if share.read_only else READ_WRITE_TEXT, mac_text, windows_text))
-		for key in windows_only:
-			path = guest[key].get("path")
-			self._print("{}: exists only in Windows{}. The Mac has no share by this name, so this folder does not work in Windows. Run wn {} {} to remove it from Windows.".format(
-				key, ", at {}".format(path) if path else "", REMOVE_COMMAND, key))
+		for vm_name in vm_names:
+			guest, unknown_text = views[vm_name]
+			for share in shares_for_vm(shares, vm_name):
+				self._print(self._share_line(share, mac_state, agent_installed, agent_running, guest, unknown_text))
+			for key in windows_only[vm_name]:
+				path = guest[key].get("path")
+				self._print("{} ({}): exists only in Windows{}. The Mac has no share by this name, so this folder does not work in Windows. Run wn {} {} --vm {} to remove it from Windows.".format(
+					key, vm_name, ", at {}".format(path) if path else "", REMOVE_COMMAND, shlex.quote(key), shlex.quote(vm_name)))
+		for share in unregistered:
+			self._print("{0} ({1}): VM '{1}' is not in the config, so the agent does not serve this share. Run wn {2} {0} to remove it.".format(share.name, share.vm, REMOVE_COMMAND))
 
 	def _find_share(self, name):
 		"""Return the config entry of share ``name``, or None and the guest's status when only Windows has it."""
 		shares = load_config().shares
 		for share in shares:
 			if share.name.casefold() == name.casefold():
-				if share.vm != self.config.vm_name:
-					raise ShareError("share '{}' belongs to VM '{}'. Set vm_name to '{}' in the config to remove it".format(share.name, share.vm, share.vm))
+				if self.vm_name is not None and share.vm != self.vm_name:
+					raise ShareError("share '{}' belongs to VM '{}', not '{}'".format(share.name, share.vm, self.vm_name))
+				self._use_vm(share.vm)
 				return share, None
+		self._use_vm(self.vm_name if self.vm_name is not None else resolve_vm_name(self.config, None, None, REMOVE_COMMAND))
 		guest = self._guest_view()[0]
 		if guest is not None and _status_key(guest, name) in _listed_shares(guest):
 			return None, guest
@@ -634,7 +660,7 @@ class ShareCommands:
 			self._check_vm(REMOVE_COMMAND, REMOVE_STOPPED_MESSAGE)
 		except UnknownVMError:
 			self._remove_mac_side(share.name)
-			self._print("VM '{}' no longer exists in UTM, so only the Mac side was removed".format(self.config.vm_name))
+			self._print("VM '{}' no longer exists in UTM, so only the Mac side was removed".format(self.current_vm))
 			return
 		if not self.agent_running() and not self.agent_installed():
 			raise ShareError("the wn agent is not installed, so Windows cannot upload its last changes to the Mac. Run {}, then run wn {} {} again".format(INSTALL_AGENT_COMMAND, REMOVE_COMMAND, share.name))
@@ -662,7 +688,7 @@ class ShareCommands:
 		self._clean_up_after_the_last_share(guest)
 
 	def _clean_up_after_the_last_share(self, guest):
-		if shares_for_vm(load_config().shares, self.config.vm_name):
+		if shares_for_vm(load_config().shares, self.current_vm):
 			return
 		others = _listed_shares(guest)
 		if others:

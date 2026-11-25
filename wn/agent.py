@@ -15,7 +15,7 @@ from xml.sax.saxutils import escape
 
 from wn.appbundle import build_app, camera_executable_path, executable_path, remove_app
 from wn.backend import create_backend
-from wn.battery_file import BatteryFile, battery_file_path, battery_writer
+from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
 from wn.config import load_config_skipping_bad_shares
 from wn.errors import WnError
@@ -90,7 +90,7 @@ def battery_status(run=None):
 
 
 def qmp_address(config, backend_factory=create_backend):
-	return config.qmp_socket or backend_factory(config).qmp_socket_path()
+	return config.qmp_socket or backend_factory(config, config.vm_name).qmp_socket_path()
 
 
 def sync_once(sync, status):
@@ -356,7 +356,7 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 			poll_seconds = POLL_SECONDS
 			if wait is None:
 				wait, poll_seconds = power_change_waiter(output)
-			run_sync_loop(battery_writer(config), battery_status, output, wait, poll_seconds)
+			run_sync_loop(BatteryFile(battery_file_path(config.vm_name, config.vm(config.vm_name))), battery_status, output, wait, poll_seconds)
 		else:
 			wait = wait or time.sleep
 			while not wait(IDLE_WAIT_SECONDS):
@@ -494,7 +494,7 @@ def agent_status(config, output, run=None, uid=None):
 		"Installed: yes ({})".format(path) if installed else "Installed: no",
 		"Running: yes, PID {}".format(pid) if pid is not None else "Running: no",
 		_qmp_line(qmp_address(config)),
-		_battery_file_line(battery_file_path(config)),
+		_battery_file_line(battery_file_path(config.vm_name, config.vm(config.vm_name))),
 	] + _camera_lines(config) + _share_lines(config, pid is not None)
 	output.write("".join(line + "\n" for line in lines))
 	return EXIT_RUNNING if pid is not None else EXIT_NOT_RUNNING
@@ -507,7 +507,7 @@ def run_agent_command(arguments, config, output, messages=None, wait=None):
 		output.write(json.dumps(status, indent="\t") + "\n")
 		output.flush()
 		if config.battery_sync:
-			messages.write(sync_once(battery_writer(config), status) + "\n")
+			messages.write(sync_once(BatteryFile(battery_file_path(config.vm_name, config.vm(config.vm_name))), status) + "\n")
 	elif arguments.install:
 		path = install_launch_agent(sys.executable, REPOSITORY_DIRECTORY)
 		output.write("Installed {}. The agent now starts when you log in. Log: {}\n".format(path, os.path.expanduser(LOG_PATH)))

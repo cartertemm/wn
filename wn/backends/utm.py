@@ -39,6 +39,14 @@ class UnknownVMError(UTMCtlError):
 	"""Raised when UTM has no VM with the configured name."""
 
 
+class DuplicateVMError(BackendError):
+	"""Raised when UTM has more than one VM with the name wn uses."""
+
+	def __init__(self, name, count):
+		super().__init__("UTM has {} VMs named '{}'. Rename them in UTM so that each name is used once".format(count, name))
+		self.count = count
+
+
 def _setting(config, key, default):
 	if isinstance(config, dict):
 		value = config.get(key)
@@ -65,14 +73,15 @@ def parse_list_output(output):
 
 
 class UTMBackend(Backend):
-	"""Drives one UTM VM through utmctl. Config keys: ``vm_name`` and ``utmctl_path``.
+	"""Drives one UTM VM through utmctl. ``vm_name`` names the VM. Config key: ``utmctl_path``.
 
 	``utmctl_path`` is a path, or a list of arguments that runs utmctl.
 	"""
 
-	def __init__(self, config):
-		self.vm_name = _setting(config, "vm_name", DEFAULT_VM_NAME)
+	def __init__(self, config, vm_name=None):
+		self.vm_name = DEFAULT_VM_NAME if vm_name is None else vm_name
 		self.utmctl_command = _as_command(_setting(config, "utmctl_path", DEFAULT_UTMCTL_PATH))
+		self._unique = False
 
 	def start(self):
 		self._run_for_vm("start", self.vm_name)
@@ -81,10 +90,12 @@ class UTMBackend(Backend):
 		self._run_for_vm("stop", self.vm_name, "--force" if force else "--request")
 
 	def status(self):
-		for uuid, utm_state, name in self._list():
+		machines = self._list()
+		self._check_unique(machines)
+		for uuid, utm_state, name in machines:
 			if self.vm_name in (name, uuid):
 				return VMStatus(name=name, state=self._map_state(utm_state))
-		raise self._unknown_vm_error()
+		raise self._unknown_vm_error(machines)
 
 	def ip(self):
 		output = self._run_for_vm("ip-address", self.vm_name)
@@ -102,7 +113,9 @@ class UTMBackend(Backend):
 		return self._list()
 
 	def exists(self):
-		return any(self.vm_name in (name, uuid) for uuid, _, name in self._list())
+		machines = self._list()
+		self._check_unique(machines)
+		return any(self.vm_name in (name, uuid) for uuid, _, name in machines)
 
 	def delete(self):
 		self._run_for_vm("delete", self.vm_name)
@@ -137,8 +150,25 @@ class UTMBackend(Backend):
 		names = ", ".join(name for _, _, name in machines) or "none"
 		return UnknownVMError("UTM has no VM named '{}'. Known VMs: {}".format(self.vm_name, names))
 
+	def _check_unique(self, machines=None):
+		"""Raise DuplicateVMError when UTM has more than one VM with this name. A list that fails for another reason is left to the command."""
+		if self._unique:
+			return
+		if machines is None:
+			try:
+				machines = self._list()
+			except (UTMCtlMissingError, UTMCtlTimeoutError):
+				raise
+			except UTMCtlError:
+				return
+		count = sum(1 for _, _, name in machines if name == self.vm_name)
+		if count > 1:
+			raise DuplicateVMError(self.vm_name, count)
+		self._unique = True
+
 	def _run_for_vm(self, *arguments, input_bytes=None):
 		"""Run a utmctl command about the VM. On failure, report an unknown VM name before the raw error."""
+		self._check_unique()
 		try:
 			return self._run(*arguments, input_bytes=input_bytes)
 		except (UTMCtlMissingError, UTMCtlTimeoutError):

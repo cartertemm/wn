@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from wn.battery_file import FILE_SIZE, BatteryFile, battery_file_path, battery_writer, prepare_battery_file
+from wn.battery_file import FILE_SIZE, BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import BLOCK_SIZE, BatteryBlockError, battery_reading, decode_block, encode_block, sync_message
-from wn.config import Config
+from wn.config import VMSettings
 
 UPDATED_UNIX = 1789000000
 UPDATED_OFFSET = 32
@@ -107,22 +107,11 @@ class BatteryFileTests(unittest.TestCase):
 class ChannelTests(unittest.TestCase):
 	def test_default_path_is_in_the_utm_group_container(self):
 		with mock.patch.dict(os.environ, {"HOME": "/home/me"}):
-			path = battery_file_path(Config())
-		self.assertEqual(path, "/home/me/Library/Group Containers/WDNLXAD4W8.com.utmapp.UTM/wn-battery-Windows.bin")
-
-	def test_default_path_follows_vm_name(self):
-		with mock.patch.dict(os.environ, {"HOME": "/home/me"}):
-			path = battery_file_path(Config(vm_name="Win11"))
-		self.assertEqual(path, "/home/me/Library/Group Containers/WDNLXAD4W8.com.utmapp.UTM/wn-battery-Win11.bin")
+			self.assertEqual(battery_file_path("Windows", VMSettings()), "/home/me/Library/Group Containers/WDNLXAD4W8.com.utmapp.UTM/wn-battery-Windows.bin")
+			self.assertEqual(battery_file_path("Win11", VMSettings()), "/home/me/Library/Group Containers/WDNLXAD4W8.com.utmapp.UTM/wn-battery-Win11.bin")
 
 	def test_configured_path(self):
-		self.assertEqual(battery_file_path(Config(battery_file="/tmp/b.bin")), "/tmp/b.bin")
-
-	def test_writer_uses_the_battery_file(self):
-		writer = battery_writer(Config(battery_file="/tmp/b.bin"))
-		self.assertIsInstance(writer, BatteryFile)
-		self.assertEqual(writer.path, "/tmp/b.bin")
-
+		self.assertEqual(battery_file_path("Windows", VMSettings(battery_file="/tmp/b.bin")), "/tmp/b.bin")
 
 if __name__ == "__main__":
 	unittest.main()

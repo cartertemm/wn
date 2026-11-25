@@ -133,7 +133,7 @@ class Installer:
 			qmp_client_factory=qmp_client_for, clock=time.monotonic, sleep=time.sleep, install_agent=install_agent):
 		self.options = options
 		self.output = output
-		self.backend = backend or UTMBackend({"vm_name": options.name})
+		self.backend = backend or UTMBackend({}, options.name)
 		self.fetch = fetch
 		self.build_payload = build_payload
 		self.restart = restart

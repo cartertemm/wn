@@ -10,7 +10,7 @@ from unittest import mock
 
 from fakes import FakeBackend, FakeClock, write_config
 from wn.backends.utm import UnknownVMError, UTMCtlError
-from wn.config import REMOVE_SETTING, ConfigError, load_config, update_config_file, update_vm_settings
+from wn.config import REMOVE_SETTING, ConfigError, VMResolutionError, load_config, update_config_file, update_vm_settings
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, ShareTools
 from wn.guest_runner import GuestError
 from wn import share_commands
@@ -191,9 +191,9 @@ class ShareCommandTestCase(unittest.TestCase):
 		self.installs.append(True)
 		return "/agents/com.wn.agent.plist"
 
-	def commands(self, **changes):
+	def commands(self, vm_name="Windows", backend_for=None, **changes):
 		options = dict(
-			runner=self.runner,
+			runner_factory=lambda backend: self.runner,
 			paths=self.paths,
 			fetch_tools=lambda report: TOOLS,
 			install_binaries=lambda tools, paths: None,
@@ -209,7 +209,7 @@ class ShareCommandTestCase(unittest.TestCase):
 			sleep=self.clock.sleep,
 		)
 		options.update(changes)
-		return ShareCommands(load_config(), self.backend, self.output, **options)
+		return ShareCommands(load_config(), vm_name, backend_for or (lambda name: self.backend), self.output, **options)
 
 	def add(self, mac_dir=None, vm_dir=VM_PATH, **options):
 		return self.commands().add_share(mac_dir or self.mac_folder, vm_dir, **options)
@@ -1010,7 +1010,7 @@ class SavedShareTestCase(ShareCommandTestCase):
 
 class ListTests(SavedShareTestCase):
 	def list_lines(self, **changes):
-		self.assertIsNone(self.commands(**changes).list_shares())
+		self.assertIsNone(self.commands(vm_name=None, **changes).list_shares())
 		return self.output.getvalue().splitlines()
 
 	def test_no_shares(self):
@@ -1025,7 +1025,7 @@ class ListTests(SavedShareTestCase):
 	def test_share_of_another_vm(self):
 		self.save(self.share("Archive", vm="Test"))
 		self.guest_reports({})
-		self.assertEqual(self.list_lines(), ["Archive: belongs to VM 'Test'"])
+		self.assertEqual(self.list_lines(), ["Archive (Test): VM 'Test' is not in the config, so the agent does not serve this share. Run wn unshare Archive to remove it."])
 
 	def test_shares_that_exist_only_in_windows_are_listed_after_the_others(self):
 		self.save(self.share())
@@ -1036,20 +1036,27 @@ class ListTests(SavedShareTestCase):
 			"Stale": {"state": "incomplete", "detail": "the share folder has no share.json", "pid": None},
 		})
 		self.assertEqual(self.list_lines()[1:], [
-			"NoPath: exists only in Windows. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare NoPath to remove it from Windows.",
-			"Old: exists only in Windows, at C:\\wn-test\\Old. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare Old to remove it from Windows.",
+			"NoPath (Windows): exists only in Windows. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare NoPath --vm Windows to remove it from Windows.",
+			"Old (Windows): exists only in Windows, at C:\\wn-test\\Old. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare Old --vm Windows to remove it from Windows.",
 		])
 
 	def test_a_share_only_in_windows_is_listed_when_the_config_has_none(self):
 		self.guest_reports({"Old": entry("mounted", pid=2, path="C:\\Old")})
 		self.assertEqual(self.list_lines(), [
-			"Old: exists only in Windows, at C:\\Old. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare Old to remove it from Windows.",
+			"Old (Windows): exists only in Windows, at C:\\Old. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare Old --vm Windows to remove it from Windows.",
+		])
+
+	def test_a_windows_only_folder_hint_quotes_a_vm_name_with_a_space(self):
+		write_config(self.home.name, {"vm_name": "My VM"})
+		self.guest_reports({"Old": entry("mounted", pid=2, path="C:\\Old")})
+		self.assertEqual(self.list_lines(), [
+			"Old (My VM): exists only in Windows, at C:\\Old. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare Old --vm 'My VM' to remove it from Windows.",
 		])
 
 	def test_agent_not_running(self):
 		self.save(self.share())
 		self.assertEqual(self.list_lines(agent_running=lambda: False), [
-			"Projects: Mac folder {} in Windows at {}, read and write. Mac: the agent is not running. Run wn agent start. Windows: mounted.".format(self.mac_folder, VM_PATH),
+			"Projects (Windows): Mac folder {} in Windows at {}, read and write. Mac: the agent is not running. Run wn agent start. Windows: mounted.".format(self.mac_folder, VM_PATH),
 		])
 
 	def test_agent_not_installed(self):
@@ -1059,14 +1066,14 @@ class ListTests(SavedShareTestCase):
 	def test_serving_and_mounted(self):
 		self.save(self.share(mac_path="/Users/carter/Projects", vm_path="C:\\Users\\carter\\Projects"))
 		self.assertEqual(self.list_lines(), [
-			"Projects: Mac folder /Users/carter/Projects in Windows at C:\\Users\\carter\\Projects, read and write. Mac: serving on port 47321. Windows: mounted.",
+			"Projects (Windows): Mac folder /Users/carter/Projects in Windows at C:\\Users\\carter\\Projects, read and write. Mac: serving on port 47321. Windows: mounted.",
 		])
 
 	def test_mounted_share_with_refused_uploads_shows_the_detail(self):
 		self.save(self.share(mac_path="/Users/carter/Projects", vm_path="C:\\Projects"))
 		self.guest_reports({SHARE_NAME: {"state": "mounted", "detail": "1 file cannot be uploaded to the Mac: locked.txt: operation not permitted", "pid": 1, "failed": 1}})
 		self.assertEqual(self.list_lines(), [
-			"Projects: Mac folder /Users/carter/Projects in Windows at C:\\Projects, read and write. Mac: serving on port 47321. Windows: mounted, 1 file cannot be uploaded to the Mac: locked.txt: operation not permitted.",
+			"Projects (Windows): Mac folder /Users/carter/Projects in Windows at C:\\Projects, read and write. Mac: serving on port 47321. Windows: mounted, 1 file cannot be uploaded to the Mac: locked.txt: operation not permitted.",
 		])
 
 	def test_waiting_and_stopped_vm(self):
@@ -1074,7 +1081,7 @@ class ListTests(SavedShareTestCase):
 		self.serve("Old", "waiting", "the VM network is not up")
 		self.backend.state = "stopped"
 		self.assertEqual(self.list_lines(), [
-			"Old: Mac folder /Users/carter/Old in Windows at C:\\Old, read only. Mac: waiting, the VM network is not up. Windows: unknown, the VM is stopped.",
+			"Old (Windows): Mac folder /Users/carter/Old in Windows at C:\\Old, read only. Mac: waiting, the VM network is not up. Windows: unknown, the VM is stopped.",
 		])
 		self.assertEqual(self.runner.calls, [])
 
@@ -1144,9 +1151,9 @@ class ListTests(SavedShareTestCase):
 		self.write_agent_state({SHARE_NAME: entry("serving", pid=1), "Other": {"state": "error", "detail": "cannot start rclone", "pid": None}})
 		self.guest_reports({SHARE_NAME: entry("mounted", pid=2), "Other": entry("starting", pid=3)})
 		self.assertEqual(self.list_lines(), [
-			"Projects: Mac folder {} in Windows at {}, read and write. Mac: serving on port {}. Windows: mounted.".format(self.mac_folder, VM_PATH, FIRST_PORT),
-			"Other: Mac folder {} in Windows at C:\\Other, read and write. Mac: error, cannot start rclone. Windows: starting.".format(other),
-			"Archive: belongs to VM 'Test'",
+			"Projects (Windows): Mac folder {} in Windows at {}, read and write. Mac: serving on port {}. Windows: mounted.".format(self.mac_folder, VM_PATH, FIRST_PORT),
+			"Other (Windows): Mac folder {} in Windows at C:\\Other, read and write. Mac: error, cannot start rclone. Windows: starting.".format(other),
+			"Archive (Test): VM 'Test' is not in the config, so the agent does not serve this share. Run wn unshare Archive to remove it.",
 		])
 		self.assertEqual(self.pulls(), [GUEST_STATUS_FILE])
 
@@ -1194,7 +1201,7 @@ class RemoveTests(SavedShareTestCase):
 
 	def test_share_of_another_vm_is_refused(self):
 		self.save(self.share(vm="Test"))
-		self.assert_refused_with_everything_kept("share 'Projects' belongs to VM 'Test'. Set vm_name to 'Test' in the config to remove it")
+		self.assert_refused_with_everything_kept("share 'Projects' belongs to VM 'Test', not 'Windows'")
 		self.assertEqual(self.runner.calls, [])
 
 	def test_unknown_vm_removes_only_the_mac_side(self):
@@ -1531,6 +1538,88 @@ class WindowsOnlyRemoveTests(SavedShareTestCase):
 		self.answer_in_turn(status_text({"Old": entry("waiting")}), status_text({}))
 		self.remove("Old")
 		self.assertEqual(self.output.getvalue().splitlines()[0], "Removed Old from Windows.")
+
+
+class TwoVMShareTests(SavedShareTestCase):
+	def setUp(self):
+		super().setUp()
+		update_vm_settings("Work", {})
+		self.work = FakeBackend(name="Work")
+		self.work_runner = FakeRunner()
+		self.work_runner.files[GUEST_STATUS_FILE] = status_text({SHARE_NAME: entry("mounted", pid=5678)})
+		self.backends = {"Windows": self.backend, "Work": self.work}
+
+	def commands(self, vm_name="Windows", **changes):
+		return super().commands(vm_name, self.backends.__getitem__, runner_factory=lambda backend: self.work_runner if backend is self.work else self.runner, **changes)
+
+	def test_share_goes_to_the_named_vm(self):
+		self.commands(vm_name="Work").add_share(self.mac_folder, VM_PATH)
+		self.assertEqual([share.vm for share in load_config().shares], ["Work"])
+		self.assertEqual(self.work_runner.calls[0][:2], ("run", PREPARE_SCRIPT))
+		self.assertEqual(self.runner.calls, [])
+
+	def test_list_shows_the_shares_of_every_vm(self):
+		other = self.make_mac_folder("Other")
+		self.save(self.share(), self.share("Other", vm="Work", mac_path=other, vm_path="C:\\Other", port=FIRST_PORT + 1))
+		self.guest_reports({SHARE_NAME: entry("mounted", pid=1)})
+		self.work_runner.files[GUEST_STATUS_FILE] = status_text({"Other": entry("mounted", pid=2)})
+		self.commands(vm_name=None).list_shares()
+		lines = self.output.getvalue().splitlines()
+		self.assertTrue(lines[0].startswith("Projects (Windows): Mac folder"))
+		self.assertTrue(lines[1].startswith("Other (Work): Mac folder"))
+		self.assertEqual(len(lines), 2)
+
+	def test_list_with_a_vm_shows_only_that_vm(self):
+		other = self.make_mac_folder("Other")
+		self.save(self.share(), self.share("Other", vm="Work", mac_path=other, vm_path="C:\\Other", port=FIRST_PORT + 1))
+		self.work_runner.files[GUEST_STATUS_FILE] = status_text({"Other": entry("mounted", pid=2)})
+		self.commands(vm_name="Work").list_shares()
+		self.assertEqual([line.split(":")[0] for line in self.output.getvalue().splitlines()], ["Other (Work)"])
+		self.assertEqual(self.runner.calls, [])
+
+	def test_unshare_uses_the_vm_of_the_share(self):
+		self.save(self.share(vm="Work"))
+		self.work_runner.files[GUEST_STATUS_FILE] = status_text({})
+		self.commands(vm_name=None).remove_share(SHARE_NAME)
+		self.assertIn(("push", FOLDER + "\\remove"), self.work_runner.calls)
+		self.assertEqual(self.runner.calls, [])
+		self.assertEqual(load_config().shares, ())
+
+	def test_unshare_with_another_vm_is_refused(self):
+		self.save(self.share(vm="Work"))
+		with self.assertRaises(ShareError) as caught:
+			self.commands(vm_name="Windows").remove_share(SHARE_NAME)
+		self.assertEqual(str(caught.exception), "share 'Projects' belongs to VM 'Work', not 'Windows'")
+
+	def test_a_windows_only_folder_on_the_second_vm(self):
+		self.guest_reports({})
+		self.work_runner.files[GUEST_STATUS_FILE] = status_text({"Old": entry("mounted", pid=2, path="C:\\Old")})
+		self.commands(vm_name=None).list_shares()
+		self.assertEqual(self.output.getvalue().splitlines(), [
+			"Old (Work): exists only in Windows, at C:\\Old. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare Old --vm Work to remove it from Windows.",
+		])
+
+	def test_list_with_one_vm_stopped(self):
+		other = self.make_mac_folder("Other")
+		self.save(self.share(), self.share("Other", vm="Work", mac_path=other, vm_path="C:\\Other", port=FIRST_PORT + 1))
+		self.guest_reports({SHARE_NAME: entry("mounted", pid=1)})
+		self.work.state = "stopped"
+		self.assertIsNone(self.commands(vm_name=None).list_shares())
+		lines = self.output.getvalue().splitlines()
+		self.assertEqual(len(lines), 2)
+		self.assertTrue(lines[0].endswith("Windows: mounted."))
+		self.assertTrue(lines[1].startswith("Other (Work): Mac folder"))
+		self.assertTrue(lines[1].endswith("Windows: unknown, the VM is stopped."))
+		self.assertEqual(self.work_runner.calls, [])
+
+	def test_windows_only_unshare_needs_a_vm_without_a_default(self):
+		update_config_file({"default_vm": REMOVE_SETTING})
+		self.guest_reports({"Old": entry("mounted", pid=2)})
+		with self.assertRaises(VMResolutionError) as caught:
+			self.commands(vm_name=None).remove_share("Old")
+		self.assertEqual(str(caught.exception), "more than one VM and no default. Name one, such as wn unshare --vm Windows, or set a default with wn default NAME. VMs: Windows, Work")
+		self.assertEqual(self.runner.calls, [])
+		self.assertEqual(self.work_runner.calls, [])
 
 
 if __name__ == "__main__":

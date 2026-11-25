@@ -9,6 +9,7 @@ from unittest import mock
 from wn.backend import Backend, VMStatus
 from wn.backends.utm import (
 	DEFAULT_UTMCTL_PATH,
+	DuplicateVMError,
 	UnknownVMError,
 	UTMBackend,
 	UTMCtlError,
@@ -62,10 +63,10 @@ class FakeUTMCtlTestCase(unittest.TestCase):
 		state.setdefault("fail", {})[command] = message
 		self.write_state(state)
 
-	def backend(self, **settings):
-		values = {"vm_name": "Windows 11", "utmctl_path": [sys.executable, FAKE_UTMCTL]}
+	def backend(self, vm_name="Windows 11", **settings):
+		values = {"utmctl_path": [sys.executable, FAKE_UTMCTL]}
 		values.update(settings)
-		return UTMBackend(values)
+		return UTMBackend(values, vm_name)
 
 
 class UTMBackendLifecycleTests(FakeUTMCtlTestCase):
@@ -218,16 +219,8 @@ class UTMBackendConfigTests(unittest.TestCase):
 		self.assertEqual(backend.utmctl_command, [DEFAULT_UTMCTL_PATH])
 		self.assertEqual(DEFAULT_UTMCTL_PATH, "/Applications/UTM.app/Contents/MacOS/utmctl")
 
-	def test_reads_attributes_from_config_object(self):
-		class ConfigObject:
-			vm_name = "Win11"
-
-		backend = UTMBackend(ConfigObject())
-		self.assertEqual(backend.vm_name, "Win11")
-		self.assertEqual(backend.utmctl_command, [DEFAULT_UTMCTL_PATH])
-
 	def test_reads_wn_config(self):
-		backend = UTMBackend(Config(vm_name="Win11", utmctl_path="/opt/utmctl"))
+		backend = UTMBackend(Config(utmctl_path="/opt/utmctl"), "Win11")
 		self.assertEqual(backend.vm_name, "Win11")
 		self.assertEqual(backend.utmctl_command, ["/opt/utmctl"])
 
@@ -241,8 +234,40 @@ class UTMBackendConfigTests(unittest.TestCase):
 		with mock.patch.dict(os.environ, {"HOME": "/home/me"}):
 			self.assertEqual(UTMBackend({}).qmp_socket_path(), container + "/wn-Windows.qmp")
 			self.assertEqual(UTMBackend({}).qmp_socket_path(session=True), container + "/wn-Windows-session.qmp")
-			self.assertEqual(UTMBackend({"vm_name": "Win11"}).qmp_socket_path(), container + "/wn-Win11.qmp")
+			self.assertEqual(UTMBackend({}, "Win11").qmp_socket_path(), container + "/wn-Win11.qmp")
 
+
+class UTMBackendNameTests(FakeUTMCtlTestCase):
+	def test_vm_name_argument_names_the_vm(self):
+		backend = UTMBackend({"utmctl_path": [sys.executable, FAKE_UTMCTL]}, "Windows 11")
+		self.assertEqual(backend.vm_name, "Windows 11")
+		self.assertEqual(backend.status().name, "Windows 11")
+
+	def add_duplicate(self):
+		state = self.read_state()
+		state["vms"].append({"uuid": "9E1A6F38-2D0B-4C41-8F7E-3B5A1C2D0003", "name": "Windows 11", "status": "stopped", "ip_addresses": []})
+		self.write_state(state)
+
+	def test_duplicate_names_are_refused_before_any_action(self):
+		self.add_duplicate()
+		for action in (lambda backend: backend.status(), lambda backend: backend.exists(), lambda backend: backend.start()):
+			with self.assertRaises(DuplicateVMError) as context:
+				action(self.backend())
+			self.assertEqual(str(context.exception), "UTM has 2 VMs named 'Windows 11'. Rename them in UTM so that each name is used once")
+		self.assertNotIn(["start", "Windows 11"], self.read_state().get("calls", []))
+
+	def test_a_failed_list_skips_the_check(self):
+		self.fail_command("list", "Error: list failed")
+		self.backend().start()
+		self.assertIn(["start", "Windows 11"], self.read_state()["calls"])
+
+	def test_one_instance_lists_once(self):
+		self.update_vm(status="started", ip_addresses=["192.168.64.5"])
+		backend = self.backend()
+		backend.start()
+		backend.ip()
+		calls = self.read_state()["calls"]
+		self.assertEqual([call[0] for call in calls], ["list", "start", "ip-address"])
 
 if __name__ == "__main__":
 	unittest.main()

@@ -36,7 +36,7 @@ from wn.appbundle import AppBundleError, app_path, camera_executable_path, execu
 from wn.battery_file import BatteryFile
 from wn.battery_sync import BLOCK_SIZE, decode_block
 from wn.cli import main
-from wn.config import Config, config_path
+from wn.config import Config, VMSettings, config_path
 
 UPDATED = "2026-11-11T12:00:00Z"
 CHARGING_NO_ESTIMATE = (
@@ -661,7 +661,7 @@ class AgentLoopTests(unittest.TestCase):
 
 	def test_loop_writes_the_block(self):
 		path = os.path.join(self.home.name, "wn-battery.bin")
-		self.run_agent(Config(battery_file=path), lambda seconds: True)
+		self.run_agent(Config(vms={"Windows": VMSettings(battery_file=path)}), lambda seconds: True)
 		with open(path, "rb") as data_file:
 			self.assertEqual(decode_block(data_file.read(BLOCK_SIZE))["percent"], 83)
 
@@ -670,7 +670,7 @@ class AgentLoopTests(unittest.TestCase):
 		def wait(seconds):
 			waits.append(seconds)
 			return len(waits) > 1
-		output = self.run_agent(Config(battery_file=os.path.join(self.home.name, "missing", "wn-battery.bin")), wait)
+		output = self.run_agent(Config(vms={"Windows": VMSettings(battery_file=os.path.join(self.home.name, "missing", "wn-battery.bin"))}), wait)
 		self.assertIn("battery sync: cannot write the battery file", output)
 		self.assertEqual(len(waits), 2)
 

@@ -376,7 +376,7 @@ class FailureTests(InstallerTestCase):
 	def test_name_with_a_slash(self):
 		with self.assertRaises(ConfigError) as context:
 			self.installer(name="a/b").run()
-		self.assertIn("the VM name 'a/b' must not be empty or contain '/'", str(context.exception))
+		self.assertEqual(str(context.exception), "the VM name 'a/b' must not be empty or contain '/'")
 		self.assertEqual(self.fetch_calls, [])
 
 	def test_name_already_in_the_config(self):

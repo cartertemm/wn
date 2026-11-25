@@ -27,13 +27,9 @@ FILE_MODE = 0o644
 DEFAULT_READING = BatteryReading(FLAG_PRESENT | FLAG_AC_ONLINE, MAX_PERCENT, 0, FULL_CAPACITY_MWH)
 
 
-def battery_file_path(config):
-	"""Return ``battery_file`` from the config, or wn-battery-<vm_name>.bin in the UTM group container."""
-	return config.battery_file or default_battery_file(config.vm_name)
-
-
-def battery_writer(config):
-	return BatteryFile(battery_file_path(config))
+def battery_file_path(vm_name, settings):
+	"""Return the VM's battery_file setting, or wn-battery-<vm_name>.bin in the UTM group container."""
+	return settings.battery_file or default_battery_file(vm_name)
 
 
 class BatteryFile:

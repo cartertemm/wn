@@ -5,15 +5,18 @@ import unittest
 from unittest import mock
 
 from wn.config import (
+	NO_VMS_MESSAGE,
 	REMOVE_SETTING,
 	Config,
 	ConfigError,
+	VMResolutionError,
 	VMSettings,
 	agent_has_work,
 	config_path,
 	load_config,
 	load_config_skipping_bad_shares,
 	remove_vm_settings,
+	resolve_vm_name,
 	set_default_vm,
 	update_config_file,
 	update_vm_settings,
@@ -340,6 +343,37 @@ class ConfigTests(unittest.TestCase):
 		self.write_config("[]")
 		with self.assertRaises(ConfigError):
 			load_config()
+
+
+class ResolveVMNameTests(unittest.TestCase):
+	def config(self, names, default=None):
+		return Config(vms={name: VMSettings() for name in names}, default_vm=default)
+
+	def test_option_then_argument_then_default_then_only_vm(self):
+		config = self.config(["Windows", "Work"], default="Windows")
+		self.assertEqual(resolve_vm_name(config, "Work", None, "start"), "Work")
+		self.assertEqual(resolve_vm_name(config, None, "Work", "start"), "Work")
+		self.assertEqual(resolve_vm_name(config, "Work", "Work", "start"), "Work")
+		self.assertEqual(resolve_vm_name(config, None, None, "start"), "Windows")
+		self.assertEqual(resolve_vm_name(self.config(["Work"]), None, None, "start"), "Work")
+
+	def assert_error(self, message, config, *arguments, **options):
+		with self.assertRaises(VMResolutionError) as context:
+			resolve_vm_name(config, *arguments, **options)
+		self.assertEqual(str(context.exception), message)
+
+	def test_errors(self):
+		two = self.config(["Windows", "Work"])
+		self.assert_error("--vm Work and the VM name Windows do not match. Give only one of them", two, "Work", "Windows", "start")
+		self.assert_error("unknown VM 'Nope'. VMs: Windows, Work", two, "Nope", None, "start")
+		self.assert_error("more than one VM and no default. Name one, such as wn ip --vm Windows, or set a default with wn default NAME. VMs: Windows, Work", two, None, None, "ip")
+		self.assert_error("more than one VM and no default. Name one, such as wn ip --vm 'My VM', or set a default with wn default NAME. VMs: My VM, Work", self.config(["My VM", "Work"]), None, None, "ip")
+		self.assert_error(NO_VMS_MESSAGE, self.config([]), None, None, "start")
+		self.assert_error(NO_VMS_MESSAGE, self.config([]), "Nope", None, "start")
+		self.assertEqual(NO_VMS_MESSAGE, "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME")
+
+	def test_an_unregistered_name_is_allowed_when_asked(self):
+		self.assertEqual(resolve_vm_name(self.config([]), None, "Old", "delete", registered_only=False), "Old")
 
 
 if __name__ == "__main__":

@@ -40,9 +40,9 @@ class Backend(abc.ABC):
 		"""Return the VM's QMP address. With ``session``, return the one for long-lived clients such as grab."""
 
 
-def _create_utm_backend(config):
+def _create_utm_backend(config, vm_name):
 	from wn.backends.utm import UTMBackend
-	return UTMBackend(config)
+	return UTMBackend(config, vm_name)
 
 
 BACKENDS = {
@@ -50,12 +50,12 @@ BACKENDS = {
 }
 
 
-def create_backend(config, registry=None):
-	"""Return the backend named in ``config``. ``registry`` maps names to factories that take the config."""
+def create_backend(config, vm_name, registry=None):
+	"""Return the backend named in ``config`` for VM ``vm_name``. ``registry`` maps names to factories that take the config and the VM name."""
 	registry = BACKENDS if registry is None else registry
 	try:
 		factory = registry[config.backend]
 	except KeyError:
 		available = ", ".join(sorted(registry)) or "none yet"
 		raise BackendError("backend '{}' is not available. Available backends: {}".format(config.backend, available)) from None
-	return factory(config)
+	return factory(config, vm_name)
