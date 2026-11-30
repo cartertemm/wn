@@ -15,7 +15,7 @@ from wn.config import (
 	check_vm_name,
 	config_path,
 	load_config,
-	load_config_skipping_bad_shares,
+	load_config_skipping_bad_entries,
 	remove_vm_settings,
 	resolve_vm_name,
 	set_default_vm,
@@ -323,24 +323,37 @@ class ConfigTests(unittest.TestCase):
 		good = make_share()
 		other = Share(name="other", vm="Windows", direction=MAC_TO_VM, mac_path="/Users/you/Other", vm_path="C:\\Users\\you\\Other", read_only=False, port=SHARE_PORT + 1)
 		self.write_config(json.dumps({"default_vm": "Win", "vms": {"Win": {}}, "shares": [good.to_dict(), dict(make_share(BAD_PORT).to_dict(), name="other"), other.to_dict()]}))
-		config, problems = load_config_skipping_bad_shares()
+		config, problems = load_config_skipping_bad_entries()
 		self.assertEqual(config.default_vm, "Win")
 		self.assertEqual(config.shares, (good, other))
 		self.assertEqual(problems, ["{}: shares[1]: port must be a whole number from 47321 to 47420".format(config_path())])
 
 	def test_skipping_load_leaves_out_shares_that_are_not_a_list(self):
 		self.write_config(json.dumps({"vms": {"Windows": {"camera": True}}, "shares": {}}))
-		config, problems = load_config_skipping_bad_shares()
+		config, problems = load_config_skipping_bad_entries()
 		self.assertEqual((config.vm("Windows").camera, config.shares), (True, ()))
 		self.assertEqual(problems, ["{}: setting 'shares' has the wrong type".format(config_path())])
 
+	def test_skipping_load_leaves_out_bad_vms_and_their_default(self):
+		for name, entry, problem in (
+			("a,b", {}, "vms: the VM name 'a,b' must not start with '-' or contain a comma or a control character"),
+			("Work", [], "vms.Work must be an object"),
+			("Work", {"camara": True}, "vms.Work: unknown setting 'camara'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
+			("Work", {"camera": "yes"}, "vms.Work: setting 'camera' has the wrong type"),
+		):
+			with self.subTest(name=name, entry=entry):
+				self.write_config(json.dumps({"default_vm": name, "vms": {"Windows": {"camera": True}, name: entry}}))
+				config, problems = load_config_skipping_bad_entries()
+				self.assertEqual((config.vms, config.default_vm), ({"Windows": VMSettings(camera=True)}, None))
+				self.assertEqual(problems, ["{}: {}".format(config_path(), problem)])
+
 	def test_skipping_load_still_checks_the_other_settings(self):
-		self.write_config(json.dumps({"vms": {"Windows": {"camera": "yes"}}, "shares": [make_share(BAD_PORT).to_dict()]}))
-		with self.assertRaisesRegex(ConfigError, "'camera' has the wrong type"):
-			load_config_skipping_bad_shares()
+		self.write_config(json.dumps({"key_delay_ms": "fast", "shares": [make_share(BAD_PORT).to_dict()]}))
+		with self.assertRaisesRegex(ConfigError, "'key_delay_ms' has the wrong type"):
+			load_config_skipping_bad_entries()
 
 	def test_skipping_load_of_a_missing_file_gives_defaults(self):
-		self.assertEqual(load_config_skipping_bad_shares(), (Config(), []))
+		self.assertEqual(load_config_skipping_bad_entries(), (Config(), []))
 
 	def test_update_removes_a_setting(self):
 		self.write_config(json.dumps({"key_delay_ms": 30, "shares": []}))

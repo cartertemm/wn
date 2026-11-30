@@ -968,7 +968,19 @@ class AgentShareTests(unittest.TestCase):
 		log = self.share_supervisor_class.call_args.args[0]
 		config = self.share_supervisor_class.call_args.kwargs["load"](config_path())
 		self.assertEqual([share.name for share in config.shares], ["Projects"])
-		self.assertIn("shares: ignoring an invalid share until it is fixed: {}: shares[1]: port must be a whole number from 47321 to 47420\n".format(config_path()), log.getvalue())
+		self.assertIn("config: ignoring an invalid entry until it is fixed: {}: shares[1]: port must be a whole number from 47321 to 47420\n".format(config_path()), log.getvalue())
+
+	def test_invalid_vm_does_not_stop_the_other_vms(self):
+		write_config(self.home.name, {"default_vm": "Work", "vms": {"Windows": {"camera": True}, "Work": {"camara": True}}})
+		with mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.CameraSupervisor") as camera:
+			exit_code, _, stderr = self.run_cli("start", "--foreground")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(camera.call_args.args[0], "Windows")
+		self.assertEqual(list(loop.call_args.args[0]()), ["Windows"])
+		log = self.share_supervisor_class.call_args.args[0]
+		config = self.share_supervisor_class.call_args.kwargs["load"](config_path())
+		self.assertEqual(list(config.vms), ["Windows"])
+		self.assertIn("config: ignoring an invalid entry until it is fixed: {}: vms.Work: unknown setting 'camara'".format(config_path()), log.getvalue())
 
 	def test_invalid_share_still_fails_other_commands(self):
 		write_one_vm_config(self.home.name, shares=[share_item(port=1)])

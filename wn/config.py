@@ -186,8 +186,8 @@ def load_config(path=None):
 	return _build(path, _read_values(path))
 
 
-def load_config_skipping_bad_shares(path=None):
-	"""Return the config without its invalid shares, and a message for each share left out. Every other setting is checked as load_config checks it."""
+def load_config_skipping_bad_entries(path=None):
+	"""Return the config without its invalid VMs and shares, and a message for each one left out. When default_vm names a VM left out, default_vm is left out too. Every other setting is checked as load_config checks it."""
 	path = path or config_path()
 	if not os.path.exists(path):
 		return Config(), []
@@ -199,6 +199,18 @@ def load_config_skipping_bad_shares(path=None):
 		else:
 			del values["shares"]
 			problems = ["{}: setting 'shares' has the wrong type".format(path)]
+	if isinstance(values, dict) and isinstance(values.get("vms"), dict):
+		for name, entry in list(values["vms"].items()):
+			try:
+				check_vm_name(name, path)
+				problem = _vm_problem(path, name, entry)
+			except ConfigError as error:
+				problem = str(error)
+			if problem:
+				problems.append(problem)
+				del values["vms"][name]
+				if values.get("default_vm") == name:
+					del values["default_vm"]
 	return _build(path, values), problems
 
 

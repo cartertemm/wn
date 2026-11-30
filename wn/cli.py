@@ -14,7 +14,7 @@ from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
-from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, load_config_skipping_bad_shares, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
+from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, load_config_skipping_bad_entries, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
@@ -804,9 +804,9 @@ COMMANDS = {
 
 
 def _load_command_config(arguments):
-	"""Load the config. wn agent start leaves out invalid shares, so one bad share does not stop battery sync and the camera in the agent it starts or serves. Its share supervisor logs them."""
+	"""Load the config. wn agent start leaves out invalid VMs and shares, so one bad entry does not stop the other VMs in the agent it starts or serves. Its share supervisor logs them."""
 	if arguments.command == "agent" and arguments.agent_command == "start":
-		return load_config_skipping_bad_shares()[0]
+		return load_config_skipping_bad_entries()[0]
 	return load_config()
 
 

@@ -17,7 +17,7 @@ from wn.appbundle import build_app, camera_executable_path, executable_path, rem
 from wn.backend import create_backend
 from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
-from wn.config import agent_has_work, config_path, load_config_skipping_bad_shares
+from wn.config import agent_has_work, config_path, load_config_skipping_bad_entries
 from wn.errors import WnError
 from wn.qmp import qmp_client_for
 from wn.share_sftp import SERVING_STATE, SftpServerSupervisor, read_mac_state, remove_file, share_paths, utc_now
@@ -55,7 +55,7 @@ CAMERA_ACCESS_ALLOWED = "allowed"
 LOG_TAIL_BYTES = 64 * 1024
 BOOTOUT_POLL_SECONDS = 0.1
 BOOTOUT_WAIT_SECONDS = 10
-INVALID_SHARE_LOG_PREFIX = "shares: ignoring an invalid share until it is fixed: "
+INVALID_ENTRY_LOG_PREFIX = "config: ignoring an invalid entry until it is fixed: "
 NOTHING_TO_DO_MESSAGE = "no VM in the config has battery_sync, camera, or shares, so the agent has nothing to do"
 CONFIG_LOG_PREFIX = "config: "
 VM_LINE_INDENT = "  "
@@ -341,10 +341,10 @@ class CameraSupervisor:
 
 
 def load_serving_config(log, path=None):
-	"""Return the config without its invalid shares, and log one line for each share left out."""
-	config, problems = load_config_skipping_bad_shares(path)
+	"""Return the config without its invalid VMs and shares, and log one line for each one left out."""
+	config, problems = load_config_skipping_bad_entries(path)
 	for problem in problems:
-		log.write(INVALID_SHARE_LOG_PREFIX + problem + "\n")
+		log.write(INVALID_ENTRY_LOG_PREFIX + problem + "\n")
 	log.flush()
 	return config
 
@@ -392,12 +392,12 @@ class AgentServices:
 	def refresh(self):
 		"""Load and apply the config again when the file changed, and return the battery files to write.
 
-		A failed load or apply is logged once and tried again on the next call. Invalid shares are left out without a log line, because the share supervisor logs them.
+		A failed load or apply is logged once and tried again on the next call. Invalid VMs and shares are left out without a log line, because the share supervisor logs them.
 		"""
 		mtime = self._mtime()
 		if mtime != self.config_mtime:
 			try:
-				config = load_config_skipping_bad_shares(self.config_file)[0]
+				config = load_config_skipping_bad_entries(self.config_file)[0]
 			except WnError as error:
 				self._log_config_error("cannot read the config, keeping the last good one: {}".format(error))
 				return self.battery_files
