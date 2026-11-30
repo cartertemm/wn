@@ -294,6 +294,9 @@ class UTMBackendGuestTests(FakeUTMCtlTestCase):
 		self.assertTrue(self.backend().exists())
 		self.assertFalse(self.backend(vm_name="Other").exists())
 
+	def test_exists_does_not_match_a_uuid(self):
+		self.assertFalse(self.backend(vm_name=VM_UUID).exists())
+
 
 class UTMBackendPushAndExecTests(FakeUTMCtlTestCase):
 	def test_push_file_sends_the_bytes_on_stdin(self):

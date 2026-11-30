@@ -115,7 +115,7 @@ class UTMBackend(Backend):
 	def exists(self):
 		machines = self._list()
 		self._check_unique(machines)
-		return any(self.vm_name in (name, uuid) for uuid, _, name in machines)
+		return any(name == self.vm_name for _, _, name in machines)
 
 	def delete(self):
 		self._run_for_vm("delete", self.vm_name)
