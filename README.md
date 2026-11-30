@@ -207,6 +207,25 @@ keyboard or mouse input.
 
 No plugin, server, or agent specific configuration is required.
 
+## Use Caps Lock as the Screen Reader Modifier
+
+These steps will map the Caps Lock key to numpad zero so that you can use it as your screen reader modifier (the JAWS or NVDA key).
+
+Note: These same steps can be used for a key other than Caps Lock as well. Setting your modifier to "\`", for example, might be useful if you have gotten accustomed to Caps Lock as your VoiceOver key and you don't want to go back to control+option. If you use a different key, choose it instead of `caps_lock` in step 2 and skip step 3. That key will no longer type its normal character.
+
+1. Install [Karabiner-Elements](https://karabiner-elements.pqrs.org) and give
+   it the permissions it asks for.
+2. In Karabiner-Elements, open **Simple Modifications**, choose your keyboard
+   or **For all devices**, and map `caps_lock` to `keypad_0`.
+3. Go to **System Settings > Keyboard > Keyboard Shortcuts >
+   Modifier Keys**. Choose your keyboard, then set Caps Lock to **No Action**.
+   Repeat this step for each keyboard you use (if necessary).
+4. Make sure Num Lock is off in Windows. If it is on, Caps Lock will type 0.
+   If your keyboard doesn't have a Num Lock key, press Windows+Ctrl+O to open
+   the On-Screen Keyboard, choose **Options**, turn on the numeric keypad, and
+   then press **NumLock** on the On-Screen Keyboard. Also make sure that
+   **Num Lock is forced on** is turned off in UTM's settings.
+
 ## Current limitations
 
 - There is no GPU acceleration yet. Windows renders the desktop on the CPU.
