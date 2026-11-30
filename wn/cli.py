@@ -527,33 +527,40 @@ def run_update_vm_args(context):
 		except WnError as error:
 			raise WnError("{}. Create the folder or set battery_file in the config".format(error)) from None
 		context.print("Battery file: {}".format(battery_file))
+	turned_on = False
 	if arguments.battery or arguments.no_battery:
-		_update_vm_setting(context, bundle, "battery_sync", arguments.battery)
+		turned_on |= _update_vm_setting(context, bundle, "battery_sync", arguments.battery)
 	if arguments.camera or arguments.no_camera:
-		_update_vm_setting(context, bundle, "camera", arguments.camera)
+		turned_on |= _update_vm_setting(context, bundle, "camera", arguments.camera)
 	if before == after:
 		context.print("AdditionalArguments in {} did not change".format(os.path.join(bundle, "config.plist")))
-		return
-	context.print("Updated {}".format(os.path.join(bundle, "config.plist")))
-	for line in difflib.unified_diff(_argument_lines(before), _argument_lines(after), "AdditionalArguments before", "AdditionalArguments after", lineterm=""):
-		context.print(line)
-	context.print("Next: quit UTM and open it again so it reads the new arguments, then run wn start{}".format(vm_hint(config, vm_name)))
+	else:
+		context.print("Updated {}".format(os.path.join(bundle, "config.plist")))
+		for line in difflib.unified_diff(_argument_lines(before), _argument_lines(after), "AdditionalArguments before", "AdditionalArguments after", lineterm=""):
+			context.print(line)
+		context.print("Next: quit UTM and open it again so it reads the new arguments, then run wn start{}".format(vm_hint(config, vm_name)))
+	if turned_on and agent_has_work(load_config()):
+		try:
+			agent.start_stopped_agent(context.stdout)
+		except agent.AgentError as error:
+			context.stderr.write("wn: warning: the settings are saved, but the agent did not start: {}. Run wn agent start\n".format(error))
 
 
 def _update_vm_setting(context, bundle, key, value):
+	"""Save the setting and say what happens next. Return True when the saved value is true."""
 	vm_name = _bundle_vm_name(bundle)
 	if vm_name not in context.config.vms:
 		context.print("Warning: VM '{}' is not in vms in {}, so update-vm-args did not set {} for it. Run wn default {} to add it".format(vm_name, config_path(), key, shlex.quote(vm_name)))
-		return
+		return False
 	update_vm_settings(vm_name, {key: value})
 	changed = "Set {} to {} in {}".format(key, "true" if value else "false", config_path())
 	if not agent_has_work(load_config()):
 		context.print("{}. No VM has battery_sync, camera, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(changed))
 	elif os.path.exists(agent.launch_agent_path()):
 		context.print("{}. The wn agent picks up the change within {} s".format(changed, agent.NOTIFIED_POLL_SECONDS))
-		agent.start_stopped_agent(context.stdout)
 	else:
 		context.print("{}. Run python3 -m wn agent --install so the agent starts".format(changed))
+	return value
 
 
 def _argument_lines(arguments):

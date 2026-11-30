@@ -33,6 +33,12 @@ def stopped_launchctl(argv, **_):
 	return subprocess.CompletedProcess(argv, 0, stdout="\tstate = waiting\n", stderr="")
 
 
+def failing_launchctl(argv, **_):
+	if argv[1] == "print":
+		return stopped_launchctl(argv)
+	return subprocess.CompletedProcess(argv, 5, stdout="", stderr="Input/output error\n")
+
+
 class TerminalInput(io.StringIO):
 	def isatty(self):
 		return True
@@ -950,8 +956,70 @@ class UpdateVMArgsTests(CLITestCase):
 		install_agent_file()
 		with mock.patch("wn.agent.subprocess.run", side_effect=stopped_launchctl) as run:
 			_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
-		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s\nStarted com.wn.agent with launchctl kickstart\n".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s\n".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertTrue(stdout.endswith("then run wn start\nStarted com.wn.agent with launchctl kickstart\n"), stdout)
 		self.assertEqual(run.call_args.args[0][:2], ["/bin/launchctl", "kickstart"])
+
+	def update_with_stopped_agent(self, *flags, launchctl=stopped_launchctl):
+		"""Run update-vm-args with the agent installed and stopped. Return the exit code, stdout, stderr, and the number of times launchctl started the agent."""
+		if not os.path.exists(launch_agent_path()):
+			install_agent_file()
+		with mock.patch("wn.agent.subprocess.run", side_effect=launchctl) as run:
+			result = self.run_cli("update-vm-args", "--bundle", self.bundle, *flags)
+		return result + (sum(call.args[0][1] in ("kickstart", "bootstrap") for call in run.call_args_list),)
+
+	def test_two_settings_start_the_agent_once(self):
+		self.add_memory_size(8192)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 1))
+		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True, "camera": True})
+		self.assertEqual(stdout.count("Started com.wn.agent"), 1)
+		self.assertTrue(stdout.endswith("then run wn start\nStarted com.wn.agent with launchctl kickstart\n"), stdout)
+
+	def test_failed_agent_start_keeps_both_settings_and_the_output(self):
+		self.add_memory_size(8192)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera", launchctl=failing_launchctl)
+		self.assertEqual((exit_code, starts), (0, 1))
+		self.assertEqual(stderr, "wn: warning: the settings are saved, but the agent did not start: launchctl kickstart failed with exit code 5: Input/output error. Run wn agent start\n")
+		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True, "camera": True})
+		self.assertIn("+-device usb-redir,", stdout)
+		self.assertTrue(stdout.endswith("then run wn start\n"), stdout)
+
+	def test_unchanged_arguments_still_start_the_agent_once(self):
+		self.add_memory_size(8192)
+		self.assertEqual(self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery", "--camera")[0], 0)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 1))
+		self.assertTrue(stdout.endswith("did not change\nStarted com.wn.agent with launchctl kickstart\n"), stdout)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera", launchctl=failing_launchctl)
+		self.assertEqual((exit_code, starts), (0, 1))
+		self.assertTrue(stdout.endswith("did not change\n"), stdout)
+		self.assertIn("Run wn agent start", stderr)
+
+	def test_turning_settings_off_does_not_start_the_agent(self):
+		for flags in (("--no-battery",), ("--no-camera",), ("--no-battery", "--no-camera")):
+			with self.subTest(flags=flags):
+				write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {"battery_sync": True, "camera": True}, "Other": {"camera": True}}})
+				exit_code, _, stderr, starts = self.update_with_stopped_agent(*flags)
+				self.assertEqual((exit_code, stderr, starts), (0, "", 0))
+
+	def test_one_setting_on_and_one_off_starts_the_agent_once(self):
+		self.add_memory_size(8192)
+		for flags in (("--battery", "--no-camera"), ("--no-battery", "--camera")):
+			with self.subTest(flags=flags):
+				exit_code, _, stderr, starts = self.update_with_stopped_agent(*flags)
+				self.assertEqual((exit_code, stderr, starts), (0, "", 1))
+
+	def test_settings_for_a_vm_not_in_the_config_do_not_start_the_agent(self):
+		self.add_memory_size(8192)
+		write_one_vm_config(self.home.name, "Other", vm={"camera": True})
+		exit_code, _, stderr, starts = self.update_with_stopped_agent("--battery", "--camera")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 0))
+
+	def test_other_arguments_do_not_start_the_agent(self):
+		write_one_vm_config(self.home.name, vm={"camera": True})
+		exit_code, _, stderr, starts = self.update_with_stopped_agent("--qmp")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 0))
 
 	def test_battery_turns_battery_sync_on(self):
 		self.add_memory_size(8192)
