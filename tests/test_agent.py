@@ -15,7 +15,7 @@ from unittest import mock
 
 import fakes
 from fake_qmp_server import TCPFakeQMPServer, reply
-from fakes import unused_port, write_config
+from fakes import unused_port, write_config, write_one_vm_config
 from wn import agent
 from wn.agent import (
 	BOOTOUT_POLL_SECONDS,
@@ -308,7 +308,7 @@ class AgentCommandTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
-		write_config(self.home.name, {})
+		write_one_vm_config(self.home.name)
 
 	def run_cli(self, *argv):
 		stdout = io.StringIO()
@@ -324,7 +324,7 @@ class AgentCommandTests(unittest.TestCase):
 		self.assertEqual(stderr, "Windows: sync result\n")
 
 	def test_once_reports_a_write_error(self):
-		write_config(self.home.name, {"battery_file": os.path.join(self.home.name, "missing", "wn-battery.bin")})
+		write_one_vm_config(self.home.name, vm={"battery_file": os.path.join(self.home.name, "missing", "wn-battery.bin")})
 		with mock.patch("wn.agent.subprocess.run", return_value=completed(DISCHARGING)):
 			exit_code, stdout, stderr = self.run_cli("--once")
 		self.assertEqual(exit_code, 0)
@@ -333,7 +333,7 @@ class AgentCommandTests(unittest.TestCase):
 
 	def test_once_writes_the_battery_file(self):
 		path = os.path.join(self.home.name, "wn-battery.bin")
-		write_config(self.home.name, {"battery_file": path, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		write_one_vm_config(self.home.name, vm={"battery_file": path, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		with mock.patch("wn.agent.subprocess.run", return_value=completed(DISCHARGING)):
 			exit_code, _, stderr = self.run_cli("--once")
 		self.assertEqual(exit_code, 0)
@@ -342,7 +342,7 @@ class AgentCommandTests(unittest.TestCase):
 			self.assertEqual(decode_block(data_file.read(BLOCK_SIZE))["percent"], 83)
 
 	def test_once_skips_sync_when_turned_off(self):
-		write_config(self.home.name, {"battery_sync": False})
+		write_one_vm_config(self.home.name, vm={"battery_sync": False})
 		with mock.patch("wn.agent.subprocess.run", return_value=completed(DISCHARGING)), mock.patch("wn.agent.sync_once") as sync:
 			_, _, stderr = self.run_cli("--once")
 		sync.assert_not_called()
@@ -397,13 +397,13 @@ class AgentCommandTests(unittest.TestCase):
 		self.assertEqual(loop.call_args.args[3:], FAKE_WAITER)
 
 	def test_uses_the_configured_battery_file(self):
-		write_config(self.home.name, {"battery_file": "/tmp/wn-battery.bin"})
+		write_one_vm_config(self.home.name, vm={"battery_file": "/tmp/wn-battery.bin"})
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			self.run_cli("start")
 		self.assertEqual(loop.call_args.args[0]()["Windows"].path, "/tmp/wn-battery.bin")
 
 	def test_fails_without_battery_sync(self):
-		write_config(self.home.name, {"battery_sync": False})
+		write_one_vm_config(self.home.name, vm={"battery_sync": False})
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, _, stderr = self.run_cli("start")
 		self.assertEqual(exit_code, 1)
@@ -425,7 +425,7 @@ class AgentControlTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
-		write_config(self.home.name, {})
+		write_one_vm_config(self.home.name)
 		self.plist = os.path.join(self.home.name, "Library", "LaunchAgents", LAUNCHD_LABEL + ".plist")
 
 	def run_cli(self, launchctl, *argv):
@@ -581,7 +581,7 @@ class AgentControlTests(unittest.TestCase):
 		battery_path = os.path.join(self.home.name, "wn-battery.bin")
 		BatteryFile(battery_path, clock=lambda: 1794398400).write(agent.battery_reading(parse_pmset(DISCHARGING, UPDATED)))
 		with running_qmp_server() as qmp:
-			write_config(self.home.name, {"battery_file": battery_path, "qmp_socket": qmp.address})
+			write_one_vm_config(self.home.name, vm={"battery_file": battery_path, "qmp_socket": qmp.address})
 			launchctl = FakeLaunchctl(completed(LAUNCHCTL_PRINT_RUNNING))
 			exit_code, stdout, _ = self.run_cli(launchctl, "status")
 		self.assertEqual(exit_code, 0)
@@ -594,7 +594,7 @@ class AgentControlTests(unittest.TestCase):
 	def test_status_when_nothing_runs(self):
 		address = "tcp:127.0.0.1:{}".format(unused_port())
 		battery_path = os.path.join(self.home.name, "missing.bin")
-		write_config(self.home.name, {"battery_file": battery_path, "qmp_socket": address})
+		write_one_vm_config(self.home.name, vm={"battery_file": battery_path, "qmp_socket": address})
 		exit_code, stdout, _ = self.run_cli(FakeLaunchctl(), "status")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("Installed: no", stdout)
@@ -604,7 +604,7 @@ class AgentControlTests(unittest.TestCase):
 
 	def test_status_reads_the_pid_file(self):
 		self.write_pid_file(os.getpid())
-		write_config(self.home.name, {"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		write_one_vm_config(self.home.name, vm={"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		exit_code, stdout, _ = self.run_cli(FakeLaunchctl(), "status")
 		self.assertEqual(exit_code, 0)
 		self.assertIn("Running: yes, PID {}".format(os.getpid()), stdout)
@@ -612,7 +612,7 @@ class AgentControlTests(unittest.TestCase):
 	def test_status_of_an_empty_battery_file(self):
 		battery_path = os.path.join(self.home.name, "empty.bin")
 		open(battery_path, "wb").close()
-		write_config(self.home.name, {"battery_file": battery_path, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		write_one_vm_config(self.home.name, vm={"battery_file": battery_path, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		_, stdout, _ = self.run_cli(FakeLaunchctl(), "status")
 		self.assertIn("Battery file: {} (no battery block yet)".format(battery_path), stdout)
 
@@ -841,7 +841,7 @@ class AgentCameraTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
-		write_config(self.home.name, {})
+		write_one_vm_config(self.home.name)
 
 	def run_cli(self, *argv):
 		stdout = io.StringIO()
@@ -850,7 +850,7 @@ class AgentCameraTests(unittest.TestCase):
 		return exit_code, stdout.getvalue(), stderr.getvalue()
 
 	def test_starts_wn_camera_with_the_vm_camera_socket(self):
-		write_config(self.home.name, {"camera": True, "vm_name": "Win11"})
+		write_one_vm_config(self.home.name, "Win11", vm={"camera": True})
 		with mock.patch("wn.agent.CameraSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop"):
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
@@ -865,7 +865,7 @@ class AgentCameraTests(unittest.TestCase):
 		supervisor_class.assert_not_called()
 
 	def test_camera_only_agent_runs_the_loop_with_no_battery_files(self):
-		write_config(self.home.name, {"camera": True, "battery_sync": False})
+		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False})
 		with mock.patch("wn.agent.CameraSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
@@ -873,7 +873,7 @@ class AgentCameraTests(unittest.TestCase):
 		supervisor_class.return_value.stop.assert_called_once_with()
 
 	def test_fails_when_battery_and_camera_are_off(self):
-		write_config(self.home.name, {"camera": False, "battery_sync": False})
+		write_one_vm_config(self.home.name, vm={"camera": False, "battery_sync": False})
 		exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("so the agent has nothing to do", stderr)
@@ -885,7 +885,7 @@ class AgentCameraTests(unittest.TestCase):
 			log_file.write(text)
 
 	def status(self):
-		write_config(self.home.name, {"camera": True, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		write_one_vm_config(self.home.name, vm={"camera": True, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
 			return self.run_cli("status")[1]
 
@@ -905,7 +905,7 @@ class AgentCameraTests(unittest.TestCase):
 		self.assertIn("Camera access: denied. Allow wn-agent in System Settings > Privacy & Security > Camera", stdout)
 
 	def test_status_when_the_camera_is_off_in_the_config(self):
-		write_config(self.home.name, {"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		write_one_vm_config(self.home.name, vm={"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
 			stdout = self.run_cli("status")[1]
 		self.assertIn("Camera: off in the config", stdout)
@@ -920,7 +920,7 @@ class AgentShareTests(unittest.TestCase):
 		self.addCleanup(patcher.stop)
 		stub_power_change_waiter(self)
 		self.share_supervisor_class = stub_share_supervisor(self)
-		write_config(self.home.name, {})
+		write_one_vm_config(self.home.name)
 
 	def run_cli(self, *argv):
 		stdout = io.StringIO()
@@ -929,7 +929,7 @@ class AgentShareTests(unittest.TestCase):
 		return exit_code, stdout.getvalue(), stderr.getvalue()
 
 	def test_shares_only_agent_runs(self):
-		write_config(self.home.name, {"battery_sync": False, "camera": False, "shares": [share_item()]})
+		write_one_vm_config(self.home.name, vm={"camera": False, "battery_sync": False}, shares=[share_item()])
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
@@ -938,7 +938,7 @@ class AgentShareTests(unittest.TestCase):
 		self.share_supervisor_class.return_value.stop.assert_called_once_with()
 
 	def test_fails_when_shares_belong_to_another_vm(self):
-		write_config(self.home.name, {"battery_sync": False, "camera": False, "shares": [share_item(vm="Other")]})
+		write_one_vm_config(self.home.name, vm={"camera": False, "battery_sync": False}, shares=[share_item(vm="Other")])
 		exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("so the agent has nothing to do", stderr)
@@ -953,7 +953,7 @@ class AgentShareTests(unittest.TestCase):
 		self.share_supervisor_class.return_value.start.assert_called_once_with()
 
 	def test_invalid_share_does_not_stop_battery_sync_or_the_camera(self):
-		write_config(self.home.name, {"camera": True, "shares": [share_item(), share_item(name="Bad", port=1)]})
+		write_one_vm_config(self.home.name, vm={"camera": True}, shares=[share_item(), share_item(name="Bad", port=1)])
 		with mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.CameraSupervisor") as camera:
 			exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0, stderr)
@@ -962,7 +962,7 @@ class AgentShareTests(unittest.TestCase):
 		self.share_supervisor_class.return_value.start.assert_called_once_with()
 
 	def test_share_supervisor_loads_only_the_valid_shares_and_logs_the_rest(self):
-		write_config(self.home.name, {"shares": [share_item(), share_item(name="Bad", port=1)]})
+		write_one_vm_config(self.home.name, shares=[share_item(), share_item(name="Bad", port=1)])
 		with mock.patch("wn.agent.run_sync_loop"):
 			self.run_cli("start", "--foreground")
 		log = self.share_supervisor_class.call_args.args[0]
@@ -971,13 +971,13 @@ class AgentShareTests(unittest.TestCase):
 		self.assertIn("shares: ignoring an invalid share until it is fixed: {}: shares[1]: port must be a whole number from 47321 to 47420\n".format(config_path()), log.getvalue())
 
 	def test_invalid_share_still_fails_other_commands(self):
-		write_config(self.home.name, {"shares": [share_item(port=1)]})
+		write_one_vm_config(self.home.name, shares=[share_item(port=1)])
 		exit_code, _, stderr = self.run_cli("status")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("wn: error: {}: shares[0]: port must be".format(config_path()), stderr)
 
 	def test_sigterm_stops_the_share_servers_before_the_camera(self):
-		write_config(self.home.name, {"camera": True})
+		write_one_vm_config(self.home.name, vm={"camera": True})
 		calls = mock.Mock()
 		self.share_supervisor_class.return_value.stop.side_effect = lambda: calls.share_stop()
 		def loop(*_):
@@ -990,7 +990,7 @@ class AgentShareTests(unittest.TestCase):
 		self.assertEqual(calls.mock_calls, [mock.call.share_stop(), mock.call.camera_stop()])
 
 	def status(self, shares, running=False):
-		write_config(self.home.name, {"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port()), "shares": shares})
+		write_one_vm_config(self.home.name, vm={"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())}, shares=shares)
 		if running:
 			os.makedirs(os.path.dirname(pid_file_path()), exist_ok=True)
 			with open(pid_file_path(), "w") as pid_file:
@@ -1028,10 +1028,10 @@ class AgentShareTests(unittest.TestCase):
 		self.assertIn("Shares: none in the config\n", self.status([share_item(vm="Other")]))
 
 	def uninstall(self, shares, installed=True, vms=None):
-		values = {"shares": shares}
-		if vms is not None:
-			values.update(default_vm=next(iter(vms)), vms=vms)
-		write_config(self.home.name, values)
+		if vms is None:
+			write_one_vm_config(self.home.name, shares=shares)
+		else:
+			write_config(self.home.name, {"shares": shares, "default_vm": next(iter(vms)), "vms": vms})
 		os.makedirs(os.path.dirname(launch_agent_path()))
 		if installed:
 			open(launch_agent_path(), "w").close()

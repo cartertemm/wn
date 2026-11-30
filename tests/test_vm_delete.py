@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest import mock
 
-from fakes import FakeBackend, share_item, short_temporary_directory, write_config
+from fakes import FakeBackend, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import LOG_PATH, camera_pid_file_path, launch_agent_path
 from wn.config import config_path, load_config
 from wn.share_sftp import share_paths
@@ -44,7 +44,7 @@ class PlanDeleteTests(DeleteTestCase):
 		self.assertEqual(self.labels("Windows", in_utm=False), [])
 
 	def test_lists_every_item_in_removal_order(self):
-		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item()]})
+		write_one_vm_config(self.home.name, shares=[share_item()])
 		paths = share_paths()
 		for path in (launch_agent_path(), qmp_socket_file("Windows"), qmp_socket_file("Windows", session=True), camera_socket_file("Windows"), default_battery_file("Windows"), paths.client_key("Windows"), camera_pid_file_path("Windows")):
 			touch(path)
@@ -74,7 +74,7 @@ class PlanDeleteTests(DeleteTestCase):
 		self.assertEqual(self.labels("Work", in_utm=False), ["the settings for Work in {}".format(config_path())])
 
 	def test_a_vm_not_in_the_config_with_shares(self):
-		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item(), OTHER_SHARE]})
+		write_one_vm_config(self.home.name, shares=[share_item(), OTHER_SHARE])
 		touch(launch_agent_path())
 		self.assertEqual(self.labels("Other", in_utm=False), [
 			"the host keys and the log of share Other",
@@ -83,7 +83,7 @@ class PlanDeleteTests(DeleteTestCase):
 
 	def test_uses_the_battery_file_from_the_vm_entry(self):
 		battery = os.path.join(self.home.name, "custom-battery.bin")
-		write_config(self.home.name, {"vm_name": "Windows", "battery_file": battery})
+		write_one_vm_config(self.home.name, vm={"battery_file": battery})
 		touch(battery)
 		self.assertIn("the battery file {}".format(battery), self.labels("Windows", in_utm=False))
 
@@ -95,12 +95,12 @@ class PlanDeleteTests(DeleteTestCase):
 
 	def test_a_custom_qmp_socket_stays(self):
 		custom = os.path.join(self.home.name, "custom.qmp")
-		write_config(self.home.name, {"vm_name": "Windows", "qmp_socket": custom})
+		write_one_vm_config(self.home.name, vm={"qmp_socket": custom})
 		touch(custom)
 		self.assertFalse(any(custom in label for label in self.labels("Windows", in_utm=False)))
 
 	def test_client_key_item_removes_both_files(self):
-		write_config(self.home.name, {"vm_name": "Windows"})
+		write_one_vm_config(self.home.name)
 		paths = share_paths()
 		touch(paths.client_key("Windows"))
 		touch(paths.client_public_key("Windows"))
@@ -112,7 +112,7 @@ class PlanDeleteTests(DeleteTestCase):
 		self.assertTrue(os.path.exists(paths.client_key_lock))
 
 	def test_only_the_settings_wait_for_the_other_items(self):
-		write_config(self.home.name, {"vm_name": "Windows"})
+		write_one_vm_config(self.home.name)
 		touch(launch_agent_path())
 		items = plan_delete("Windows", load_config(), self.backend, True)
 		self.assertEqual([item.label for item in items if item.needs_success], ["the settings for Windows in {}".format(config_path())])
@@ -143,7 +143,7 @@ class PlanDeleteAllTests(DeleteTestCase):
 		self.assertEqual([item.label for item in items], ["the battery file {}".format(battery), "the config file {}".format(config_path())])
 
 	def test_lists_the_shares_of_vms_not_in_the_config(self):
-		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item(), OTHER_SHARE]})
+		write_one_vm_config(self.home.name, shares=[share_item(), OTHER_SHARE])
 		paths = share_paths()
 		touch(paths.log_file("Other"))
 		items = plan_delete_all(load_config(), {"Windows": (self.backend, False)})
@@ -171,7 +171,7 @@ class PlanDeleteAllTests(DeleteTestCase):
 		self.assertFalse(os.path.exists(os.path.expanduser(SUPPORT_DIRECTORY)))
 
 	def test_config_item_removes_the_file(self):
-		write_config(self.home.name, {"vm_name": "Windows"})
+		write_one_vm_config(self.home.name)
 		plan_delete_all(load_config(), {"Windows": (self.backend, False)})[-1].remove()
 		self.assertFalse(os.path.exists(config_path()))
 
@@ -195,12 +195,12 @@ class ConfigUpdateTests(DeleteTestCase):
 		plan_delete(name, load_config(), self.backend, False)[-1].remove()
 
 	def test_the_vm_and_its_shares_go_and_other_settings_stay(self):
-		write_config(self.home.name, {"vm_name": "Windows", "camera": True, "key_delay_ms": 30, "shares": [share_item(), OTHER_SHARE]})
+		write_one_vm_config(self.home.name, vm={"camera": True}, key_delay_ms=30, shares=[share_item(), OTHER_SHARE])
 		self.remove_config_item("Windows")
 		self.assertEqual(self.config_values(), {"key_delay_ms": 30, "vms": {}, "shares": [OTHER_SHARE]})
 
 	def test_another_vm_keeps_the_default_vm(self):
-		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item(), OTHER_SHARE]})
+		write_one_vm_config(self.home.name, shares=[share_item(), OTHER_SHARE])
 		self.remove_config_item("Other")
 		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}}, "shares": [share_item()]})
 
@@ -215,7 +215,7 @@ class ConfigUpdateTests(DeleteTestCase):
 		self.assertEqual(self.config_values(), {"vms": {"Work": {}, "Lab": {}}})
 
 	def test_share_item_removes_the_host_keys_and_the_log(self):
-		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item()]})
+		write_one_vm_config(self.home.name, shares=[share_item()])
 		paths = share_paths()
 		touch(paths.host_key("Projects"))
 		touch(paths.host_public_key("Projects"))
@@ -227,7 +227,7 @@ class ConfigUpdateTests(DeleteTestCase):
 		self.assertFalse(os.path.exists(paths.log_file("Projects")))
 
 	def test_launch_agent_item_removes_the_agent_log(self):
-		write_config(self.home.name, {"vm_name": "Windows"})
+		write_one_vm_config(self.home.name)
 		touch(launch_agent_path())
 		touch(os.path.expanduser(LOG_PATH))
 		with mock.patch("wn.vm_delete.uninstall_launch_agent") as uninstall:

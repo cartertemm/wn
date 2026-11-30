@@ -12,7 +12,7 @@ from wn.battery_sync import (
 	encode_block,
 	run_sync_loop,
 )
-from fakes import write_config
+from fakes import write_one_vm_config
 from wn.battery_file import BatteryFile
 from wn.cli import main
 
@@ -198,7 +198,7 @@ class FileBatteryCommandTests(unittest.TestCase):
 		patcher.start()
 		self.addCleanup(patcher.stop)
 		self.path = os.path.join(self.home.name, "wn-battery.bin")
-		write_config(self.home.name, {"battery_file": self.path})
+		write_one_vm_config(self.home.name, vm={"battery_file": self.path})
 
 	def run_cli(self, *argv):
 		stdout = io.StringIO()

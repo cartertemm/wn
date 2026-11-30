@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from fakes import FakeClock, share_item, write_config
+from fakes import FakeClock, share_item, write_config, write_one_vm_config
 from wn import share_sftp
 from wn.downloads import RCLONE_MAC_BINARY, RCLONE_WINDOWS_BINARY, ShareTools
 from wn.share_sftp import (
@@ -580,7 +580,7 @@ class SftpServerSupervisorTests(SharePathsTestCase):
 		return share_item(name=name, port=port, mac_path=mac_path, vm_path="C:\\Users\\c\\" + name, **changes)
 
 	def write_shares(self, *items):
-		write_config(self.home.name, {"vm_name": VM_NAME, "shares": list(items)})
+		write_one_vm_config(self.home.name, VM_NAME, shares=list(items))
 		self.bump_mtime()
 
 	def write_text(self, text):

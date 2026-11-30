@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from fakes import FakeBackend, FakeClock, write_config
+from fakes import FakeBackend, FakeClock, write_one_vm_config
 from wn.backends.utm import UnknownVMError, UTMCtlError
 from wn.config import REMOVE_SETTING, ConfigError, VMResolutionError, load_config, update_config_file, update_vm_settings
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, ShareTools
@@ -147,7 +147,7 @@ class ShareCommandTestCase(unittest.TestCase):
 		os.makedirs(self.paths.root)
 		with open(self.paths.client_key("Windows"), "w") as handle:
 			handle.write(CLIENT_KEY_TEXT)
-		write_config(self.home.name, {})
+		write_one_vm_config(self.home.name)
 		self.runner = FakeRunner()
 		self.backend = FakeBackend()
 		self.clock = FakeClock()
@@ -1053,7 +1053,7 @@ class ListTests(SavedShareTestCase):
 		])
 
 	def test_a_windows_only_folder_hint_quotes_a_vm_name_with_a_space(self):
-		write_config(self.home.name, {"vm_name": "My VM"})
+		write_one_vm_config(self.home.name, "My VM")
 		self.guest_reports({"Old": entry("mounted", pid=2, path="C:\\Old")})
 		self.assertEqual(self.list_lines(), [
 			"Old (My VM): exists only in Windows, at C:\\Old. The Mac has no share by this name, so this folder does not work in Windows. Run wn unshare Old --vm 'My VM' to remove it from Windows.",

@@ -10,7 +10,7 @@ from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config
+from fakes import FakeBackend, FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import launch_agent_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
@@ -35,7 +35,7 @@ class CLITestCase(unittest.TestCase):
 		self.addCleanup(self.home.cleanup)
 		self.backends = FakeBackends()
 		self.backend = self.backends["Windows"]
-		write_config(self.home.name, {})
+		write_one_vm_config(self.home.name)
 		self.qmp_log = []
 		sleep_patcher = mock.patch("wn.keys.time.sleep")
 		sleep_patcher.start()
@@ -246,7 +246,7 @@ class ShareCommandTests(CLITestCase):
 		self.assertEqual(self.run_cli("unshare", "Projects")[0], 1)
 
 	def test_ctrl_c_during_unshare_while_the_share_is_in_the_config(self):
-		write_config(self.home.name, {"shares": [share_item()]})
+		write_one_vm_config(self.home.name, shares=[share_item()])
 		self.share_commands().remove_share.side_effect = KeyboardInterrupt
 		exit_code, _, stderr = self.run_cli("unshare", "projects")
 		self.assertEqual(exit_code, 1)
@@ -292,7 +292,7 @@ class ShareCommandTests(CLITestCase):
 
 	def test_agent_start_without_a_launchd_job_skips_a_bad_share(self):
 		good = share_item()
-		write_config(self.home.name, {"shares": [good, dict(good, name="Bad", mac_path="/b", vm_path="C:\\y", port=1)]})
+		write_one_vm_config(self.home.name, shares=[good, dict(good, name="Bad", mac_path="/b", vm_path="C:\\y", port=1)])
 		with mock.patch("wn.agent.serve") as serve:
 			exit_code, _, stderr = self.run_cli("agent", "start")
 		self.assertEqual((exit_code, stderr), (0, ""))
@@ -316,7 +316,7 @@ class StopCommandTests(CLITestCase):
 		with open(wrapper, "w") as wrapper_file:
 			wrapper_file.write("#!/bin/sh\nexec '{}' '{}' \"$@\"\n".format(sys.executable, FAKE_UTMCTL))
 		os.chmod(wrapper, stat.S_IRWXU)
-		write_config(self.home.name, {"utmctl_path": wrapper})
+		write_one_vm_config(self.home.name, utmctl_path=wrapper)
 		self.now = [0.0]
 		for target, replacement in (("wn.cli.time.monotonic", lambda: self.now[0]), ("wn.cli.time.sleep", self.advance)):
 			patcher = mock.patch(target, side_effect=replacement)
@@ -452,7 +452,7 @@ class KeyCommandTests(CLITestCase):
 		self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.07, 0.03])
 
 	def test_config_socket_overrides_backend(self):
-		write_config(self.home.name, {"qmp_socket": "/configured/qmp.sock"})
+		write_one_vm_config(self.home.name, vm={"qmp_socket": "/configured/qmp.sock"})
 		self.run_cli("key", "a")
 		self.assertEqual(self.qmp_log[0], ("connect", "/configured/qmp.sock"))
 		self.assertEqual(self.backend.calls, [])
@@ -505,7 +505,7 @@ class MouseCommandTests(CLITestCase):
 		self.assertEqual(self.mouse_dry_run("move", "640", "360", "--screen", "1280x720"), [abs_move(16383, 16383)])
 
 	def test_move_uses_config_screen_size(self):
-		write_config(self.home.name, {"screen_size": "1920x1080"})
+		write_one_vm_config(self.home.name, vm={"screen_size": "1920x1080"})
 		self.assertEqual(self.mouse_dry_run("move", "960", "540"), [abs_move(16383, 16383)])
 
 	def test_move_out_of_range(self):
@@ -563,7 +563,7 @@ class UTMWiringTests(CLITestCase):
 	def test_key_reaches_the_vm_qmp_socket(self):
 		handlers = {"input-send-event": lambda request: [reply(request, {})]}
 		with self.vm_qmp_server(handlers) as server:
-			write_config(self.home.name, {"backend": "utm", "vm_name": "Windows"})
+			write_one_vm_config(self.home.name, backend="utm")
 			exit_code, _, stderr = self.run_real_cli("key", "win+r")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual([request["execute"] for request in server.received], ["qmp_capabilities", "input-send-event", "input-send-event"])
@@ -580,7 +580,7 @@ class UTMWiringTests(CLITestCase):
 		return {"screendump": screendump}
 
 	def screenshot(self, server, converter):
-		write_config(self.home.name, {"backend": "utm", "vm_name": "Windows"})
+		write_one_vm_config(self.home.name, backend="utm")
 		with mock.patch("wn.screendump.subprocess.run", side_effect=converter):
 			return self.run_real_cli("screenshot", os.path.join(self.home.name, "screen.png"))
 
@@ -620,7 +620,7 @@ class UTMWiringTests(CLITestCase):
 		self.assertEqual(caught.exception.code, 2)
 
 	def test_status_reports_missing_utmctl(self):
-		write_config(self.home.name, {"utmctl_path": "/no/such/utmctl"})
+		write_one_vm_config(self.home.name, utmctl_path="/no/such/utmctl")
 		exit_code, _, stderr = self.run_real_cli("status")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("/no/such/utmctl", stderr)
@@ -639,7 +639,7 @@ class GrabCommandTests(CLITestCase):
 	def setUp(self):
 		super().setUp()
 		self.helper_path, self.helper_log = write_fake_helper(self.home.name, GRAB_LINES)
-		write_config(self.home.name, {"keygrab_binary": self.helper_path})
+		write_one_vm_config(self.home.name, keygrab_binary=self.helper_path)
 
 	def test_grab_sends_input_events(self):
 		exit_code, stdout, stderr = self.run_cli("grab")
@@ -672,7 +672,7 @@ class GrabCommandTests(CLITestCase):
 		self.assertEqual(read_log(self.helper_log)[0], ["--release-hotkey", "control,option,command"])
 
 	def test_missing_helper_is_reported(self):
-		write_config(self.home.name, {"keygrab_binary": "/no/such/wn-keygrab"})
+		write_one_vm_config(self.home.name, keygrab_binary="/no/such/wn-keygrab")
 		exit_code, _, stderr = self.run_cli("grab", "--dry-run")
 		self.assertEqual(exit_code, 1)
 		self.assertIn("cannot run /no/such/wn-keygrab", stderr)
@@ -681,7 +681,7 @@ class GrabCommandTests(CLITestCase):
 		keycodes_path = os.path.join(self.home.name, "keycodes.json")
 		with open(keycodes_path, "w") as keycodes_file:
 			json.dump({"keycodes": {"55": "meta_r"}}, keycodes_file)
-		write_config(self.home.name, {"keygrab_binary": self.helper_path, "keygrab_keycodes": keycodes_path})
+		write_one_vm_config(self.home.name, keygrab_binary=self.helper_path, keygrab_keycodes=keycodes_path)
 		_, stdout, _ = self.run_cli("grab", "--dry-run")
 		self.assertIn('"meta_r"', stdout)
 
@@ -774,7 +774,7 @@ class UpdateVMArgsTests(CLITestCase):
 	def test_battery_uses_the_configured_file(self):
 		self.add_memory_size(4096)
 		path = os.path.join(self.home.name, "battery.bin")
-		write_config(self.home.name, {"battery_file": path})
+		write_one_vm_config(self.home.name, vm={"battery_file": path})
 		exit_code, _, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn("memory-backend-file,id=wnbattery,share=on,mem-path={},size=1M".format(path), self.read_plist()["QEMU"]["AdditionalArguments"])
@@ -842,7 +842,7 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertNotIn("--uninstall", stdout)
 
 	def test_no_camera_with_battery_sync_off_says_to_uninstall_the_agent(self):
-		write_config(self.home.name, {"battery_sync": False, "camera": True})
+		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn("python3 -m wn agent --uninstall", stdout)
@@ -850,7 +850,7 @@ class UpdateVMArgsTests(CLITestCase):
 
 	def test_no_camera_with_battery_sync_off_and_shares_keeps_the_agent(self):
 		share = share_item()
-		write_config(self.home.name, {"battery_sync": False, "camera": True, "shares": [share]})
+		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False}, shares=[share])
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn("python3 -m wn agent --install", stdout)
@@ -861,7 +861,7 @@ class UpdateVMArgsTests(CLITestCase):
 			return json.load(config_file)
 
 	def test_camera_for_a_vm_not_in_the_config_warns_and_leaves_the_config(self):
-		write_config(self.home.name, {"vm_name": "Other"})
+		write_one_vm_config(self.home.name, "Other")
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn("usb-redir,chardev=wncam,id=wncam0,bus=wncam-xhci.0", self.read_plist()["QEMU"]["AdditionalArguments"])
@@ -872,7 +872,7 @@ class UpdateVMArgsTests(CLITestCase):
 
 	def test_no_camera_for_a_vm_not_in_the_config_leaves_the_config(self):
 		self.assertEqual(self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")[0], 0)
-		write_config(self.home.name, {"vm_name": "Other", "camera": True})
+		write_one_vm_config(self.home.name, "Other", vm={"camera": True})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_plist()["QEMU"]["AdditionalArguments"], OLD_ARGUMENTS)
@@ -930,27 +930,27 @@ class UpdateVMArgsTests(CLITestCase):
 
 	def test_battery_turns_battery_sync_on(self):
 		self.add_memory_size(8192)
-		write_config(self.home.name, {"battery_sync": False})
+		write_one_vm_config(self.home.name, vm={"battery_sync": False})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True})
 		self.assertIn("Set battery_sync to true in {}. Run python3 -m wn agent --install so the agent starts".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
 
 	def test_no_battery_turns_battery_sync_off(self):
-		write_config(self.home.name, {"battery_sync": True, "camera": True})
+		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": True})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-battery")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": False, "camera": True})
 		self.assertIn("Set battery_sync to false", stdout)
 
 	def test_no_battery_with_nothing_left_says_to_uninstall_the_agent(self):
-		write_config(self.home.name, {"battery_sync": True})
+		write_one_vm_config(self.home.name, vm={"battery_sync": True})
 		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-battery")
 		self.assertIn("Set battery_sync to false in {}. No VM has battery_sync, camera, or shares".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
 
 	def test_battery_for_a_vm_not_in_the_config_warns_and_leaves_the_config(self):
 		self.add_memory_size(8192)
-		write_config(self.home.name, {"vm_name": "Other"})
+		write_one_vm_config(self.home.name, "Other")
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_config(), {"default_vm": "Other", "vms": {"Other": {}}})
@@ -997,7 +997,7 @@ class DeleteCommandTests(CLITestCase):
 			return json.load(config_file)
 
 	def test_yes_deletes_the_vm_its_files_and_its_settings(self):
-		write_config(self.home.name, {"vm_name": "Windows", "camera": True, "shares": [share_item()]})
+		write_one_vm_config(self.home.name, vm={"camera": True}, shares=[share_item()])
 		exit_code, stdout, stderr = self.run_cli("delete", "--yes")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn(("delete",), self.backend.calls)
@@ -1039,7 +1039,7 @@ class DeleteCommandTests(CLITestCase):
 
 	def test_another_vm_keeps_the_default_vm_and_other_shares(self):
 		other = share_item(name="Other", vm="Other", mac_path="/Users/c/Other", vm_path="C:\\Users\\c\\Other", port=FIRST_PORT + 1)
-		write_config(self.home.name, {"vm_name": "Windows", "shares": [share_item(), other]})
+		write_one_vm_config(self.home.name, shares=[share_item(), other])
 		self.backends["Other"].state = "stopped"
 		exit_code, _, stderr = self.run_cli("delete", "Other", "--yes")
 		self.assertEqual(exit_code, 0, stderr)
@@ -1069,7 +1069,7 @@ class DeleteCommandTests(CLITestCase):
 		self.assertFalse(os.path.exists(os.path.join(self.home.name, ".config", "wn", "config.json")))
 
 	def test_all_leaves_vms_that_the_config_does_not_list(self):
-		write_config(self.home.name, {"vm_name": "Windows"})
+		write_one_vm_config(self.home.name)
 		lab = self.backends["Lab"]
 		lab.state = "stopped"
 		exit_code, stdout, stderr = self.run_cli("delete", "--all", "--yes")
@@ -1137,7 +1137,7 @@ class DeleteCommandTests(CLITestCase):
 		self.assertEqual(self.config_values(), {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
 
 	def test_cache_removes_only_the_download_cache(self):
-		write_config(self.home.name, {"vm_name": "Windows"})
+		write_one_vm_config(self.home.name)
 		cache = os.path.join(self.home.name, "Library", "Application Support", "wn", "downloads")
 		os.makedirs(cache)
 		exit_code, stdout, stderr = self.run_cli("delete", "--cache", "--yes")
@@ -1533,7 +1533,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertFalse(options.camera)
 
 	def test_battery_file_is_not_taken_from_the_config(self):
-		write_config(self.home.name, {"vm_name": "Home", "battery_file": "/tmp/wn-battery.bin"})
+		write_one_vm_config(self.home.name, "Home", vm={"battery_file": "/tmp/wn-battery.bin"})
 		_, options, _, _ = self.run_setup("--yes")
 		self.assertIsNone(options.battery_file)
 
@@ -1546,14 +1546,14 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(stderr, "wn: error: wn setup restarts UTM, which stops every running VM. Stop all VMs first, then run wn setup again. Running: Windows\n")
 
 	def test_name_in_the_config_stops_setup_with_yes(self):
-		write_config(self.home.name, {"vm_name": "My VM"})
+		write_one_vm_config(self.home.name, "My VM")
 		exit_code, options, _, stderr = self.run_setup("--yes", "--name", "My VM")
 		self.assertEqual(exit_code, 1)
 		self.assertIsNone(options)
 		self.assertEqual(stderr, "wn: error: the config already has a VM named 'My VM'. Pick another name, or run wn delete 'My VM' first\n")
 
 	def test_name_in_the_config_stops_setup_after_the_name_question(self):
-		write_config(self.home.name, {})
+		write_one_vm_config(self.home.name)
 		exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9)
 		self.assertEqual(exit_code, 1)
 		self.assertIsNone(options)
