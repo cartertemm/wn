@@ -13,7 +13,7 @@ import time
 from wn.agent import LOG_PATH, foreground_pid, launch_agent_path, launchd_state, start_stopped_agent
 from wn.backend import BackendError
 from wn.backends.utm import UnknownVMError, UTMCtlError, UTMCtlMissingError
-from wn.config import REMOVE_SETTING, load_config, resolve_vm_name, update_config_file, vm_hint
+from wn.config import REMOVE_SETTING, agent_has_work, load_config, resolve_vm_name, update_config_file, vm_hint
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, fetch_share_tools
 from wn.errors import WnError
 from wn.guest_runner import BOM_TEXT, DEFAULT_SCRIPT_TIMEOUT_SECONDS, FileOffer, GuestError, GuestRunner
@@ -68,6 +68,7 @@ from wn.shares import (
 )
 
 AGENT_PICKUP_TIMEOUT_SECONDS = 30
+AGENT_STEADY_SECONDS = 10
 AGENT_STATE_TIMEOUT_SECONDS = 5
 AGENT_STATE_MAX_AGE_SECONDS = 3 * STATE_REFRESH_SECONDS
 MOUNT_TIMEOUT_SECONDS = 90
@@ -106,6 +107,7 @@ READ_ONLY_TEXT = "read only"
 GUEST_AGENT_DOWN_MESSAGE = "Windows is still starting (no answer from the guest agent). Try again in a minute. If this keeps happening, install the UTM guest tools in Windows"
 NO_HOST_ADDRESS_MESSAGE = "{} is not on this Mac. wn shares need the VM's network set to Shared Network in UTM. Change it in the VM's Network settings, restart the VM, then run wn {} again"
 INSTALL_AGENT_COMMAND = "python3 -m wn agent --install"
+AGENT_NOT_STEADY_MESSAGE = "the wn agent did not start and stay running, so wn share changed nothing in Windows. See {} for the cause. If you updated wn or moved its folder, run {}. Then run wn {} again"
 SHARE_STOPPED_MESSAGE = "VM '{}' is {}. Run wn start{}, wait until Windows has started, then run wn {} again"
 LOCKED_MESSAGE = "another wn share or wn unshare command is running. Wait for it to finish, then try again"
 REMOVE_STOPPED_MESSAGE = "VM '{}' is {}. Start it with wn start{} and run wn {} again, so wn can remove the share from Windows too"
@@ -313,7 +315,37 @@ class ShareCommands:
 		age = seconds_since(state.get("updated"), time.time())
 		return state.get("protocol") == SHARE_PROTOCOL_VERSION and age is not None and age < AGENT_STATE_MAX_AGE_SECONDS
 
+	def _start_and_check_agent(self):
+		"""Start the stopped agent and return True when it serves shares, or False when it keeps running but does not.
+
+		An agent that was killed leaves its state file behind, so delete the file before the start. launchd starts a crashed agent
+		again about every 10 s, so the agent must be running at every check for AGENT_STEADY_SECONDS.
+		"""
+		remove_file(self.paths.state_file)
+		self.start_agent(self.output)
+		running_since = None
+
+		def read():
+			nonlocal running_since
+			if not self.agent_running():
+				running_since = None
+			elif running_since is None:
+				running_since = self.clock()
+			return read_mac_state(self.paths)
+
+		def steady():
+			return running_since is not None and self.clock() - running_since >= AGENT_STEADY_SECONDS
+
+		state = self._wait(read, lambda state: steady() and self._agent_serves_shares(state), AGENT_PICKUP_TIMEOUT_SECONDS + AGENT_STEADY_SECONDS)
+		if not steady():
+			raise ShareError(AGENT_NOT_STEADY_MESSAGE.format(os.path.expanduser(LOG_PATH), INSTALL_AGENT_COMMAND, SHARE_COMMAND))
+		return self._agent_serves_shares(state)
+
+	def _running_agent_serves_shares(self):
+		return self._agent_serves_shares(self._wait(lambda: read_mac_state(self.paths), self._agent_serves_shares, AGENT_STATE_TIMEOUT_SECONDS))
+
 	def _ensure_agent(self):
+		"""Make sure the agent can serve shares. A stopped agent with no work exits at once, so it starts after the share is in the config."""
 		if not self.agent_installed():
 			path = self.install_agent()
 			for line in (
@@ -323,7 +355,14 @@ class ShareCommands:
 				"To remove it: python3 -m wn agent --uninstall",
 			):
 				self._print(line)
-		elif self.agent_running() and not self._agent_serves_shares(self._wait(lambda: read_mac_state(self.paths), self._agent_serves_shares, AGENT_STATE_TIMEOUT_SECONDS)):
+			return
+		if self.agent_running():
+			serves_shares = self._running_agent_serves_shares()
+		elif agent_has_work(load_config()):
+			serves_shares = self._start_and_check_agent()
+		else:
+			return
+		if not serves_shares:
 			path = self.install_agent()
 			self._print("The running wn agent is older than this wn and cannot serve shares. Installed the new agent and restarted it: {}".format(path))
 

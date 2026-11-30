@@ -10,11 +10,11 @@ from unittest import mock
 
 from fakes import FakeBackend, FakeClock, write_one_vm_config
 from wn.backends.utm import UnknownVMError, UTMCtlError
-from wn.config import REMOVE_SETTING, ConfigError, VMResolutionError, load_config, update_config_file, update_vm_settings
+from wn.config import REMOVE_SETTING, ConfigError, VMResolutionError, agent_has_work, load_config, update_config_file, update_vm_settings
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, ShareTools
 from wn.guest_runner import GuestError
 from wn import share_commands
-from wn.agent import launch_agent_path, pid_file_path
+from wn.agent import AgentError, launch_agent_path, pid_file_path
 from wn.share_commands import AGENT_PICKUP_TIMEOUT_SECONDS, LOCK_FILE_NAME, REMOVE_PROGRESS_SECONDS, WINFSP_NOTICE, ShareCommands, agent_is_installed, agent_is_running
 from wn.share_sftp import (
 	CLEANUP_SCRIPT,
@@ -350,6 +350,107 @@ class AgentTests(ShareCommandTestCase):
 		self.commands(agent_running=lambda: False).add_share(self.mac_folder, VM_PATH)
 		self.assertEqual(self.installs, [])
 		self.assertEqual(self.started_with, [[SHARE_NAME]])
+
+	def add_with_stopped_agent(self, start_agent=lambda output: None, **changes):
+		self.assertTrue(agent_has_work(load_config()))
+		commands = self.commands(start_agent=start_agent, **dict({"agent_running": lambda: False}, **changes))
+		commands.add_share(self.mac_folder, VM_PATH)
+
+	def assert_nothing_changed(self, before):
+		self.assertEqual(self.runner.calls, [])
+		self.assertEqual(self.installs, [])
+		self.assertEqual(load_config().shares, ())
+		self.assertEqual(self.config_text(), before)
+		self.assert_no_host_key()
+
+	def test_a_stopped_agent_with_work_is_started_before_anything_changes(self):
+		events = []
+		before = self.config_text()
+
+		def start(output):
+			events.append(("start", self.config_text() == before))
+			self.serve(SHARE_NAME)
+
+		def fetch(report):
+			events.append(("fetch", self.config_text() == before))
+			return TOOLS
+
+		self.runner.on_call = lambda call: events.append(call[:2])
+		self.add_with_stopped_agent(start, agent_running=lambda: bool(events), fetch_tools=fetch)
+		self.assertEqual(events[:3], [("start", True), ("fetch", True), ("run", PREPARE_SCRIPT)])
+		self.assertEqual(self.installs, [])
+
+	def test_a_failed_start_command_changes_nothing(self):
+		before = self.config_text()
+		error = AgentError("launchctl bootstrap failed with exit code 5: Input/output error")
+		fetch = mock.Mock()
+		with self.assertRaises(AgentError) as caught:
+			self.add_with_stopped_agent(mock.Mock(side_effect=error), fetch_tools=fetch)
+		self.assertIs(caught.exception, error)
+		fetch.assert_not_called()
+		self.assert_nothing_changed(before)
+
+	def test_an_agent_that_does_not_stay_up_changes_nothing(self):
+		cases = (
+			("never runs, with a fresh state file left behind", lambda: False, lambda output: None),
+			("never runs, and leaves a fresh state file after the start", lambda: False, lambda output: self.serve(SHARE_NAME)),
+			("crashes and is restarted by launchd every 10 s", lambda: self.clock.now % 10 == 1, lambda output: self.serve(SHARE_NAME)),
+			("is between two crashes at the deadline", lambda: self.clock.now % 10 < 5 and self.clock.now > 0, lambda output: None),
+		)
+		for case, running, start in cases:
+			with self.subTest(case=case):
+				self.clock.now = 0
+				self.serve(SHARE_NAME)
+				before = self.config_text()
+				fetch = mock.Mock()
+				with self.assertRaises(ShareError) as caught:
+					self.add_with_stopped_agent(start, agent_running=running, fetch_tools=fetch)
+				self.assertEqual(str(caught.exception), "the wn agent did not start and stay running, so wn share changed nothing in Windows. See {} for the cause. If you updated wn or moved its folder, run python3 -m wn agent --install. Then run wn share again".format(os.path.join(self.home.name, "Library", "Logs", "wn-agent.log")))
+				fetch.assert_not_called()
+				self.assert_nothing_changed(before)
+
+	def test_a_slow_agent_start_succeeds(self):
+		start_seconds = AGENT_PICKUP_TIMEOUT_SECONDS - 1
+		real_read = share_commands.read_mac_state
+
+		def read(paths):
+			if self.clock.now >= start_seconds:
+				self.serve(SHARE_NAME)
+			return real_read(paths)
+
+		with mock.patch.object(share_commands, "read_mac_state", read):
+			self.add_with_stopped_agent(agent_running=lambda: self.clock.now >= start_seconds)
+		self.assertEqual(self.installs, [])
+		self.assertEqual(len(load_config().shares), 1)
+
+	def test_a_stopped_agent_that_is_too_old_is_installed_again_before_guest_work(self):
+		for case, start_old_agent in (
+			("another protocol", lambda: self.write_agent_state({}, protocol=1)),
+			("no state file, with a fresh one left behind", lambda: None),
+		):
+			with self.subTest(case=case):
+				self.clock.now = 0
+				self.runner.calls = []
+				self.reset_output()
+				self.serve(SHARE_NAME)
+				started = []
+				calls_at_install = []
+
+				def start(output):
+					if not started:
+						start_old_agent()
+					started.append(True)
+
+				def install():
+					calls_at_install.append(list(self.runner.calls))
+					self.serve(SHARE_NAME)
+					return "/agents/com.wn.agent.plist"
+
+				self.add_with_stopped_agent(start, agent_running=lambda: bool(started), install_agent=install)
+				self.assertEqual(calls_at_install, [[]])
+				self.assertIn("The running wn agent is older than this wn", self.output.getvalue())
+				self.assertEqual(len(load_config().shares), 1)
+				update_config_file({"shares": REMOVE_SETTING})
 
 	def test_a_current_agent_is_not_installed_again(self):
 		self.add()
