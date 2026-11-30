@@ -10,10 +10,10 @@ import shlex
 import subprocess
 import time
 
-from wn.agent import LOG_PATH, foreground_pid, launch_agent_path, launchd_state
+from wn.agent import LOG_PATH, foreground_pid, launch_agent_path, launchd_state, start_stopped_agent
 from wn.backend import BackendError
 from wn.backends.utm import UnknownVMError, UTMCtlError, UTMCtlMissingError
-from wn.config import REMOVE_SETTING, agent_has_work, load_config, resolve_vm_name, update_config_file, vm_hint
+from wn.config import REMOVE_SETTING, load_config, resolve_vm_name, update_config_file, vm_hint
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, fetch_share_tools
 from wn.errors import WnError
 from wn.guest_runner import BOM_TEXT, DEFAULT_SCRIPT_TIMEOUT_SECONDS, FileOffer, GuestError, GuestRunner
@@ -198,7 +198,7 @@ class ShareCommands:
 
 	def __init__(self, config, vm_name, backend_for, output, runner_factory=GuestRunner, paths=None, fetch_tools=fetch_share_tools,
 			install_binaries=install_binaries, ensure_key=ensure_vm_key, new_host_key=new_host_key, agent_installed=agent_is_installed,
-			agent_running=agent_is_running, install_agent=install_agent, offer_factory=FileOffer,
+			agent_running=agent_is_running, install_agent=install_agent, start_agent=start_stopped_agent, offer_factory=FileOffer,
 			can_bind=can_bind, address_present=host_address_present, clock=time.monotonic, sleep=time.sleep):
 		self.config = config
 		self.vm_name = vm_name
@@ -216,6 +216,7 @@ class ShareCommands:
 		self.agent_installed = agent_installed
 		self.agent_running = agent_running
 		self.install_agent = install_agent
+		self.start_agent = start_agent
 		self.offer_factory = offer_factory
 		self.can_bind = can_bind
 		self.address_present = address_present
@@ -322,11 +323,7 @@ class ShareCommands:
 				"To remove it: python3 -m wn agent --uninstall",
 			):
 				self._print(line)
-		elif not self.agent_running():
-			config = load_config()
-			if agent_has_work(config):
-				raise ShareError("the wn agent is installed but not running. Run wn agent start, then run wn {} again".format(SHARE_COMMAND))
-		elif not self._agent_serves_shares(self._wait(lambda: read_mac_state(self.paths), self._agent_serves_shares, AGENT_STATE_TIMEOUT_SECONDS)):
+		elif self.agent_running() and not self._agent_serves_shares(self._wait(lambda: read_mac_state(self.paths), self._agent_serves_shares, AGENT_STATE_TIMEOUT_SECONDS)):
 			path = self.install_agent()
 			self._print("The running wn agent is older than this wn and cannot serve shares. Installed the new agent and restarted it: {}".format(path))
 
@@ -495,6 +492,7 @@ class ShareCommands:
 			self.runner.push(folder + "\\" + SHARE_JSON_NAME, render_share_json(share).encode("utf-8"))
 			self._write_shares(load_config().shares + (share,))
 			config_written = True
+			self.start_agent(self.output)
 			if macos_may_ask(mac_path):
 				self._print(PRIVACY_NOTICE.format(mac_path))
 			self._wait_for_agent(name)

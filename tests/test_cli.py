@@ -11,7 +11,7 @@ from unittest import mock
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
 from fakes import FakeBackend, FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config, write_one_vm_config
-from wn.agent import launch_agent_path
+from wn.agent import launch_agent_path, pid_file_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
 from wn.errors import WnError
@@ -19,6 +19,15 @@ from wn.keys import combo_to_input_events
 from wn.qmp import QMPConnectionError
 from wn.shares import FIRST_PORT
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
+
+
+def install_agent_file():
+	os.makedirs(os.path.dirname(launch_agent_path()))
+	open(launch_agent_path(), "w").close()
+
+
+def stopped_launchctl(argv, **_):
+	return subprocess.CompletedProcess(argv, 0, stdout="\tstate = waiting\n", stderr="")
 
 
 class TerminalInput(io.StringIO):
@@ -921,12 +930,22 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertNotIn(("status",), self.backend.calls)
 		self.assertEqual(self.read_config(), before)
 
-	def test_camera_with_the_agent_installed_says_the_agent_picks_it_up(self):
-		os.makedirs(os.path.dirname(launch_agent_path()))
-		open(launch_agent_path(), "w").close()
-		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
-		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+	def test_camera_with_the_agent_running_says_the_agent_picks_it_up(self):
+		install_agent_file()
+		os.makedirs(os.path.dirname(pid_file_path()), exist_ok=True)
+		with open(pid_file_path(), "w") as pid_file:
+			pid_file.write(str(os.getpid()))
+		with mock.patch("wn.agent.subprocess.run", side_effect=AssertionError("launchctl was called")):
+			_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
+		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s\n".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
 		self.assertNotIn("--install", stdout)
+
+	def test_camera_starts_a_stopped_agent(self):
+		install_agent_file()
+		with mock.patch("wn.agent.subprocess.run", side_effect=stopped_launchctl) as run:
+			_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
+		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s\nStarted com.wn.agent with launchctl kickstart\n".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertEqual(run.call_args.args[0][:2], ["/bin/launchctl", "kickstart"])
 
 	def test_battery_turns_battery_sync_on(self):
 		self.add_memory_size(8192)
@@ -1404,6 +1423,13 @@ class VMResolutionTests(CLITestCase):
 		self.two_vms()
 		self.assertEqual(self.run_cli("default", "Lab"), (0, "Added Lab to the config. Default VM: Lab\n", ""))
 		self.assertEqual(self.config_values(), {"default_vm": "Lab", "vms": {"Windows": {}, "Work": {}, "Lab": {}}})
+
+	def test_default_starts_a_stopped_agent_for_the_vm_it_adds(self):
+		self.two_vms()
+		install_agent_file()
+		with mock.patch("wn.agent.subprocess.run", side_effect=stopped_launchctl) as run:
+			self.assertEqual(self.run_cli("default", "Lab"), (0, "Added Lab to the config. Default VM: Lab\nStarted com.wn.agent with launchctl kickstart\n", ""))
+		self.assertEqual(run.call_args.args[0][:2], ["/bin/launchctl", "kickstart"])
 
 	def test_default_refuses_a_bad_name(self):
 		self.two_vms()

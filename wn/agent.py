@@ -467,6 +467,12 @@ def start_agent(config, output, foreground=False, run=None, uid=None, wait=None)
 		output.write("Loaded and started {} with launchctl bootstrap\n".format(LAUNCHD_LABEL))
 
 
+def start_stopped_agent(output):
+	"""Start the installed launch agent when no agent runs, so it serves the work that a command just added to the config."""
+	if os.path.exists(launch_agent_path()) and foreground_pid() is None:
+		start_agent(None, output)
+
+
 def stop_agent(output, run=None, uid=None):
 	"""Unload the launchd job, or send SIGTERM to the agent in the pid file.
 

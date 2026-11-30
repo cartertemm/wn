@@ -395,6 +395,7 @@ def run_default(context):
 	update_vm_settings(name, {})
 	set_default_vm(name)
 	context.print("Added {0} to the config. Default VM: {0}".format(name))
+	agent.start_stopped_agent(context.stdout)
 
 
 def run_ip(context):
@@ -549,6 +550,7 @@ def _update_vm_setting(context, bundle, key, value):
 		context.print("{}. No VM has battery_sync, camera, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(changed))
 	elif os.path.exists(agent.launch_agent_path()):
 		context.print("{}. The wn agent picks up the change within {} s".format(changed, agent.NOTIFIED_POLL_SECONDS))
+		agent.start_stopped_agent(context.stdout)
 	else:
 		context.print("{}. Run python3 -m wn agent --install so the agent starts".format(changed))
 

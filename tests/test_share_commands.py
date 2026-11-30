@@ -154,6 +154,7 @@ class ShareCommandTestCase(unittest.TestCase):
 		self.output = io.StringIO()
 		self.offers = []
 		self.installs = []
+		self.started_with = []
 		self.serve(SHARE_NAME)
 		self.mount(SHARE_NAME)
 
@@ -202,6 +203,7 @@ class ShareCommandTestCase(unittest.TestCase):
 			agent_installed=lambda: True,
 			agent_running=lambda: True,
 			install_agent=self.install_agent,
+			start_agent=lambda output: self.started_with.append([share.name for share in load_config().shares]),
 			offer_factory=lambda files: FakeOffer(files, self.offers),
 			can_bind=lambda port: True,
 			address_present=lambda: True,
@@ -334,6 +336,7 @@ class AgentTests(ShareCommandTestCase):
 	def test_agent_is_installed_when_missing(self):
 		self.commands(agent_installed=lambda: False, agent_running=lambda: False).add_share(self.mac_folder, VM_PATH)
 		self.assertEqual(len(self.installs), 1)
+		self.assertEqual(self.started_with, [[SHARE_NAME]])
 		lines = self.output.getvalue().splitlines()
 		self.assertEqual(lines[:4], [
 			"Installed the wn agent and started it: /agents/com.wn.agent.plist",
@@ -342,13 +345,11 @@ class AgentTests(ShareCommandTestCase):
 			"To remove it: python3 -m wn agent --uninstall",
 		])
 
-	def test_installed_agent_that_is_not_running_is_refused_before_guest_changes(self):
-		with self.assertRaises(ShareError) as caught:
-			self.commands(agent_running=lambda: False).add_share(self.mac_folder, VM_PATH)
-		self.assertEqual(str(caught.exception), "the wn agent is installed but not running. Run wn agent start, then run wn share again")
-		self.assertEqual(self.runner.calls, [])
+	def test_a_stopped_agent_is_started_once_the_share_is_in_the_config(self):
+		update_vm_settings("Windows", {"battery_sync": False})
+		self.commands(agent_running=lambda: False).add_share(self.mac_folder, VM_PATH)
 		self.assertEqual(self.installs, [])
-		self.assertEqual(load_config().shares, ())
+		self.assertEqual(self.started_with, [[SHARE_NAME]])
 
 	def test_a_current_agent_is_not_installed_again(self):
 		self.add()
@@ -398,27 +399,6 @@ class AgentTests(ShareCommandTestCase):
 		with mock.patch.object(share_commands, "read_mac_state", read):
 			self.add()
 		self.assertEqual(self.installs, [])
-
-	def test_a_stopped_agent_with_nothing_to_do_is_left_to_launchd(self):
-		update_vm_settings("Windows", {"battery_sync": False})
-		self.commands(agent_running=lambda: False).add_share(self.mac_folder, VM_PATH)
-		self.assertEqual(self.installs, [])
-		self.assertEqual(len(load_config().shares), 1)
-
-	def test_a_stopped_agent_waits_long_enough_for_a_launchd_restart(self):
-		update_vm_settings("Windows", {"battery_sync": False})
-		os.remove(self.paths.state_file)
-		real_read = share_commands.read_mac_state
-
-		def read(paths):
-			if self.clock.now >= 25:
-				self.serve(SHARE_NAME)
-			return real_read(paths)
-
-		with mock.patch.object(share_commands, "read_mac_state", read):
-			self.commands(agent_running=lambda: False).add_share(self.mac_folder, VM_PATH)
-		self.assertEqual(self.installs, [])
-		self.assertEqual(len(load_config().shares), 1)
 
 
 class AddShareTests(ShareCommandTestCase):
