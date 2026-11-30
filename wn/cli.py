@@ -18,6 +18,7 @@ from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_na
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
+from wn.menu import MenuCanceledError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
 from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, SetupOptions, check_new_vm_name, check_no_running_vms
@@ -634,6 +635,25 @@ def _numbers_for(software):
 	return ",".join(str(names.index(name) + 1) for name in software) or "0"
 
 
+def _edition_list():
+	return "".join("  {}\n".format(edition) for edition in GENERIC_PRODUCT_KEYS)
+
+
+def _choose_software(software, stdout):
+	names = [name for name, _ in SOFTWARE_CHOICES]
+	labels = [label for _, label in SOFTWARE_CHOICES]
+	chosen = choose_many("Software to install", labels, [names.index(name) for name in software])
+	stdout.write("Software: {}\n".format(", ".join(labels[index] for index in chosen) or "none"))
+	return tuple(names[index] for index in chosen)
+
+
+def _choose_edition(edition, stdout):
+	editions = list(GENERIC_PRODUCT_KEYS)
+	chosen = editions[choose_one("Windows 11 edition", editions, editions.index(edition))]
+	stdout.write("Edition: {}\n".format(chosen))
+	return chosen
+
+
 def _check_setup_name(arguments, name):
 	check_new_vm_name(name, None if arguments.no_battery else default_battery_file(name))
 
@@ -662,8 +682,16 @@ def _setup_answers(arguments, stdin, stdout):
 	answers["memory_mib"] = prompter.ask("Memory in MiB", answers["memory_mib"], _whole_number)
 	answers["disk_gib"] = prompter.ask("Disk size in GiB", answers["disk_gib"], _whole_number)
 	answers["headless"] = prompter.ask("Run without a display window (yes or no)", answers["headless"], _yes_or_no, default_text="yes" if answers["headless"] else "no")
+	if stdin.isatty() and stdout.isatty():
+		try:
+			answers["software"] = _choose_software(answers["software"], stdout)
+			answers["edition"] = _choose_edition(answers["edition"], stdout)
+		except MenuCanceledError:
+			raise WnError("setup was canceled. No VM was created") from None
+		return answers
 	stdout.write("Software to install:\n" + _software_menu())
 	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]))
+	stdout.write("Windows 11 editions:\n" + _edition_list())
 	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition)
 	return answers
 

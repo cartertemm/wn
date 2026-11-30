@@ -10,7 +10,7 @@ from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config, write_one_vm_config
+from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, fake_terminal_menu, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import launch_agent_path, pid_file_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
@@ -18,7 +18,10 @@ from wn.errors import WnError
 from wn.keys import combo_to_input_events
 from wn.qmp import QMPConnectionError
 from wn.shares import FIRST_PORT
+from wn.unattend import GENERIC_PRODUCT_KEYS
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
+
+EDITIONS = list(GENERIC_PRODUCT_KEYS)
 
 
 def install_agent_file():
@@ -33,6 +36,9 @@ def stopped_launchctl(argv, **_):
 class TerminalInput(io.StringIO):
 	def isatty(self):
 		return True
+
+
+TerminalOutput = TerminalInput
 
 
 class CLITestCase(unittest.TestCase):
@@ -1482,11 +1488,11 @@ class SetupCommandTests(CLITestCase):
 		os.remove(os.path.join(self.home.name, ".config", "wn", "config.json"))
 		self.utm = FakeBackend(state="stopped")
 
-	def run_setup(self, *argv, answers=""):
-		stdout = io.StringIO()
+	def run_setup(self, *argv, answers="", stdin_type=io.StringIO, stdout_type=io.StringIO):
+		stdout = stdout_type()
 		stderr = io.StringIO()
-		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"):
-			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=io.StringIO(answers))
+		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"), mock.patch("wn.cli.getpass.getpass", return_value=""):
+			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=stdin_type(answers))
 		options = installer_class.call_args[0][0] if installer_class.called else None
 		return exit_code, options, stdout.getvalue(), stderr.getvalue()
 
@@ -1615,3 +1621,61 @@ class SetupCommandTests(CLITestCase):
 		exit_code, options, _, _ = self.run_setup(answers="")
 		self.assertEqual(exit_code, 0)
 		self.assertEqual(options.name, "Windows")
+
+	def run_setup_in_terminal(self, *argv, menu_answers):
+		with fake_terminal_menu(*menu_answers) as menus:
+			result = self.run_setup(*argv, answers="\n" * 6, stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		return menus, result
+
+	def test_menus_start_with_the_defaults(self):
+		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(0,), EDITIONS.index("Pro")])
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
+		self.assertEqual([menu.entries for menu in menus], [["NVDA screen reader"], EDITIONS])
+		self.assertEqual(menus[0].settings["title"], "Software to install. Press Space to select or unselect, then press Enter.")
+		self.assertEqual(menus[0].settings["preselected_entries"], [0])
+		self.assertEqual(menus[1].settings["title"], "Windows 11 edition. Use the arrow keys, then press Enter.")
+		self.assertEqual(menus[1].settings["cursor_index"], EDITIONS.index("Pro"))
+		self.assertTrue(stdout.endswith("[no]: Software: NVDA screen reader\nEdition: Pro\n"), stdout)
+
+	def test_menus_start_with_the_flags(self):
+		menus, (_, options, stdout, _) = self.run_setup_in_terminal("--software", "none", "--edition", "Home N", menu_answers=[(), EDITIONS.index("Home N")])
+		self.assertEqual((options.software, options.edition), ((), "Home N"))
+		self.assertEqual(menus[0].settings["preselected_entries"], [])
+		self.assertEqual(menus[1].settings["cursor_index"], EDITIONS.index("Home N"))
+		self.assertIn("Software: none\nEdition: Home N\n", stdout)
+
+	def test_menus_select_several_programs(self):
+		choices = (("nvda", "NVDA screen reader"), ("one", "App 1"), ("two", "App 2"))
+		with mock.patch("wn.cli.SOFTWARE_CHOICES", choices):
+			menus, (_, options, stdout, _) = self.run_setup_in_terminal("--software", "two,nvda", menu_answers=[(1, 2), 0])
+		self.assertEqual(sorted(menus[0].settings["preselected_entries"]), [0, 2])
+		self.assertEqual((options.software, options.edition), (("one", "two"), "Home"))
+		self.assertIn("Software: App 1, App 2\nEdition: Home\n", stdout)
+
+	def test_cancel_in_either_menu_stops_setup(self):
+		for menu_answers in ([FakeTerminalMenu.CANCEL], [(0,), FakeTerminalMenu.CANCEL]):
+			with self.subTest(menu_answers=menu_answers):
+				menus, (exit_code, options, _, stderr) = self.run_setup_in_terminal(menu_answers=menu_answers)
+				self.assertEqual(len(menus), len(menu_answers))
+				self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
+
+	def test_missing_menu_library_stops_setup(self):
+		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
+			exit_code, options, _, stderr = self.run_setup(answers="\n" * 6, stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertIn("uv tool upgrade wn", stderr)
+
+	def test_no_menu_without_a_terminal_for_both_input_and_output(self):
+		edition_list = "Windows 11 editions:\n" + "".join("  {}\n".format(edition) for edition in EDITIONS)
+		for stdin_type, stdout_type in ((io.StringIO, TerminalOutput), (TerminalInput, io.StringIO), (io.StringIO, io.StringIO)):
+			with self.subTest(stdin_type=stdin_type, stdout_type=stdout_type), mock.patch.dict(sys.modules, {"simple_term_menu": None}):
+				exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9, stdin_type=stdin_type, stdout_type=stdout_type)
+				self.assertEqual(exit_code, 0, stderr)
+				self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
+				self.assertIn("Numbers separated by commas, 0 for none [1]: " + edition_list + "Windows 11 edition [Pro]: ", stdout)
+
+	def test_yes_shows_no_menu_in_a_terminal(self):
+		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
+			exit_code, options, stdout, _ = self.run_setup("--yes", stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		self.assertEqual((exit_code, options.software, options.edition, stdout), (0, ("nvda",), "Pro", ""))
