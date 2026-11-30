@@ -13,7 +13,7 @@ from typing import Optional, Tuple
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
-from wn.config import agent_has_work, check_vm_name, config_path, load_config, update_vm_settings, vm_hint
+from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_vm_settings, vm_hint
 from wn.downloads import BYTES_PER_GB, fetch_all
 from wn.errors import WnError
 from wn.payload import BATTERY_DRIVER, build_payload_iso
@@ -126,7 +126,9 @@ def check_new_vm_name(name, battery_file=None):
 	"""Raise when setup cannot create VM ``name``. Pass ``battery_file`` when the VM gets the native battery."""
 	check_vm_name(name)
 	check_qmp_socket_files(name)
-	if name in load_config().vms:
+	vms = load_config().vms
+	check_vm_name_case(name, vms)
+	if name in vms:
 		raise SetupError("the config already has a VM named '{}'. Pick another name, or run wn delete {} first".format(name, shlex.quote(name)))
 	if battery_file is not None:
 		try:

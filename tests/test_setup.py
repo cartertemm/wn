@@ -418,6 +418,13 @@ class FailureTests(InstallerTestCase):
 		self.assertEqual(str(context.exception), "the VM name 'Work-session' must not end in '-session'")
 		self.assertEqual(self.fetch_calls, [])
 
+	def test_name_that_differs_only_in_case_from_a_config_vm(self):
+		update_vm_settings("windows", {})
+		with self.assertRaises(ConfigError) as context:
+			self.installer().run()
+		self.assertEqual(str(context.exception), "the VM name 'Windows' differs from the VM 'windows' only in letter case. VM names must differ in more than letter case")
+		self.assertEqual(self.fetch_calls, [])
+
 	def test_name_already_in_the_config(self):
 		update_vm_settings("Windows", {})
 		with self.assertRaises(SetupError) as context:

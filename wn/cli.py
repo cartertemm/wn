@@ -14,7 +14,7 @@ from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
-from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, config_path, load_config, load_config_skipping_bad_shares, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
+from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, load_config_skipping_bad_shares, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
@@ -740,6 +740,7 @@ def run_delete(context):
 			arguments.delete_parser.error("--all cannot be used with NAME or --vm")
 		return _delete_all(context)
 	name = resolve_vm_name(context.config, arguments.vm, arguments.vm_argument, "delete", registered_only=False)
+	check_vm_name_case(name, context.config.vms)
 	backend = context.backend_for(name)
 	in_utm = backend.exists()
 	if in_utm and backend.status().state != STOPPED_STATE:

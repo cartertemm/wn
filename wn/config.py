@@ -110,6 +110,14 @@ def check_vm_name(name, path=None):
 	raise ConfigError("{}: vms: {}".format(path, message) if path else message)
 
 
+def check_vm_name_case(name, names, path=None):
+	"""Raise ConfigError when ``names`` has another VM whose name differs from ``name`` only in letter case. macOS file names ignore case, so the two VMs would share files."""
+	for other in names:
+		if other != name and other.casefold() == name.casefold():
+			message = "the VM name '{}' differs from the VM '{}' only in letter case. VM names must differ in more than letter case".format(name, other)
+			raise ConfigError("{}: vms: {}".format(path, message) if path else message)
+
+
 def _vm_problem(path, name, entry):
 	if not isinstance(entry, dict):
 		return "{}: vms.{} must be an object".format(path, name)
@@ -131,6 +139,7 @@ def _validate(path, values):
 			raise ConfigError("{}: setting '{}' has the wrong type".format(path, key))
 	for name, entry in values.get("vms", {}).items():
 		check_vm_name(name, path)
+		check_vm_name_case(name, values["vms"], path)
 		problem = _vm_problem(path, name, entry)
 		if problem:
 			raise ConfigError(problem)
@@ -227,6 +236,7 @@ def update_vm_settings(name, values, path=None):
 	path = path or config_path()
 	check_vm_name(name, path)
 	vms = dict(_current_values(path).get("vms") or {})
+	check_vm_name_case(name, vms, path)
 	update = {}
 	if not vms:
 		update["default_vm"] = name

@@ -1162,6 +1162,17 @@ class DeleteCommandTests(CLITestCase):
 		self.assertEqual(stdout, "nothing to delete for the download cache\n")
 		self.assertEqual(self.backend.calls, [])
 
+	def test_name_that_differs_only_in_case_keeps_the_other_vm(self):
+		write_config(self.home.name, {"default_vm": "win", "vms": {"win": {}}})
+		battery = default_battery_file("win")
+		with open(battery, "w"):
+			pass
+		exit_code, _, stderr = self.run_cli("delete", "Win", "--yes")
+		self.assertEqual((exit_code, stderr), (1, "wn: error: the VM name 'Win' differs from the VM 'win' only in letter case. VM names must differ in more than letter case\n"))
+		self.assertNotIn(("delete",), self.backends["Win"].calls)
+		self.assertTrue(os.path.exists(battery))
+		self.assertEqual(self.config_values(), {"default_vm": "win", "vms": {"win": {}}})
+
 	def test_nothing_to_delete(self):
 		write_config(self.home.name, {"vms": {}})
 		os.remove(self.battery)

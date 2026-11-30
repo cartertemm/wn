@@ -112,6 +112,8 @@ wn screenshot --vm Work work.png
 
 `start`, `stop`, `status`, `ip`, `grab`, and `delete` also take the name on
 its own, such as `wn start Work`. Names match exactly, including letter case.
+Two VMs cannot have names that differ only in letter case, such as Work and
+work.
 
 | Command | What it does |
 |---|---|

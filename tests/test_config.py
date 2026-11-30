@@ -167,6 +167,7 @@ class ConfigTests(unittest.TestCase):
 			({"vms": {"": {}}}, "{path}: vms: the VM name '' must not be empty or contain '/'"),
 			({"vms": {"a/b": {}}}, "{path}: vms: the VM name 'a/b' must not be empty or contain '/'"),
 			({"vms": {"Work-session": {}}}, "{path}: vms: the VM name 'Work-session' must not end in '-session'"),
+			({"vms": {"Win": {}, "win": {}}}, "{path}: vms: the VM name 'Win' differs from the VM 'win' only in letter case. VM names must differ in more than letter case"),
 			({"vms": {"Work": []}}, "{path}: vms.Work must be an object"),
 			({"vms": {"Work": {"cam": True}}}, "{path}: vms.Work: unknown setting 'cam'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
 			({"vms": {"Work": {"camera": "yes"}}}, "{path}: vms.Work: setting 'camera' has the wrong type"),
@@ -234,6 +235,13 @@ class ConfigTests(unittest.TestCase):
 				with self.assertRaises(ConfigError) as context:
 					check_vm_name(name)
 				self.assertEqual(str(context.exception), "the VM name {!r} must not start with '-' or contain a comma or a control character".format(name))
+
+	def test_update_vm_settings_refuses_a_name_that_differs_only_in_case(self):
+		update_vm_settings("Work", {})
+		with self.assertRaises(ConfigError) as context:
+			update_vm_settings("WORK", {})
+		self.assertEqual(str(context.exception), "{}: vms: the VM name 'WORK' differs from the VM 'Work' only in letter case. VM names must differ in more than letter case".format(config_path()))
+		self.assertEqual(self.read_file(), {"vms": {"Work": {}}, "default_vm": "Work"})
 
 	def test_second_vm_is_not_the_default(self):
 		update_vm_settings("Work", {})
