@@ -12,6 +12,7 @@ from wn.config import (
 	VMResolutionError,
 	VMSettings,
 	agent_has_work,
+	check_vm_name,
 	config_path,
 	load_config,
 	load_config_skipping_bad_shares,
@@ -226,6 +227,13 @@ class ConfigTests(unittest.TestCase):
 			update_vm_settings("Work-session", {})
 		self.assertEqual(str(context.exception), "{}: vms: the VM name 'Work-session' must not end in '-session'".format(config_path()))
 		self.assertFalse(os.path.exists(config_path()))
+
+	def test_check_vm_name_refuses_names_that_break_commands(self):
+		for name in ("-Work", "a,b", "a\nb", "a\x00b", "a\tb", "a\x7fb"):
+			with self.subTest(name=name):
+				with self.assertRaises(ConfigError) as context:
+					check_vm_name(name)
+				self.assertEqual(str(context.exception), "the VM name {!r} must not start with '-' or contain a comma or a control character".format(name))
 
 	def test_second_vm_is_not_the_default(self):
 		update_vm_settings("Work", {})

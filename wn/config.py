@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import tempfile
+import unicodedata
 from typing import Dict, Optional, Tuple
 
 from wn.backends.utm import DEFAULT_UTMCTL_PATH
@@ -102,6 +103,8 @@ def check_vm_name(name, path=None):
 		message = "the VM name '{}' must not be empty or contain '/'".format(name)
 	elif name.endswith(QMP_SESSION_SUFFIX):
 		message = "the VM name '{}' must not end in '{}'".format(name, QMP_SESSION_SUFFIX)
+	elif name.startswith("-") or any(character == "," or unicodedata.category(character) == "Cc" for character in name):
+		message = "the VM name {!r} must not start with '-' or contain a comma or a control character".format(name)
 	else:
 		return
 	raise ConfigError("{}: vms: {}".format(path, message) if path else message)
