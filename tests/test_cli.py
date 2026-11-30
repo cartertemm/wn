@@ -5,25 +5,47 @@ import plistlib
 import stat
 import subprocess
 import sys
+import termios
 import unittest
 from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, FakeBackends, RecordingQMPClient, share_item, short_temporary_directory, write_config, write_one_vm_config
-from wn.agent import launch_agent_path
+from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, share_item, short_temporary_directory, write_config, write_one_vm_config
+from wn.agent import launch_agent_path, pid_file_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
 from wn.errors import WnError
 from wn.keys import combo_to_input_events
 from wn.qmp import QMPConnectionError
 from wn.shares import FIRST_PORT
+from wn.unattend import GENERIC_PRODUCT_KEYS
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
+
+EDITIONS = list(GENERIC_PRODUCT_KEYS)
+
+
+def install_agent_file():
+	os.makedirs(os.path.dirname(launch_agent_path()))
+	open(launch_agent_path(), "w").close()
+
+
+def stopped_launchctl(argv, **_):
+	return subprocess.CompletedProcess(argv, 0, stdout="\tstate = waiting\n", stderr="")
+
+
+def failing_launchctl(argv, **_):
+	if argv[1] == "print":
+		return stopped_launchctl(argv)
+	return subprocess.CompletedProcess(argv, 5, stdout="", stderr="Input/output error\n")
 
 
 class TerminalInput(io.StringIO):
 	def isatty(self):
 		return True
+
+
+TerminalOutput = TerminalInput
 
 
 class CLITestCase(unittest.TestCase):
@@ -921,12 +943,84 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertNotIn(("status",), self.backend.calls)
 		self.assertEqual(self.read_config(), before)
 
-	def test_camera_with_the_agent_installed_says_the_agent_picks_it_up(self):
-		os.makedirs(os.path.dirname(launch_agent_path()))
-		open(launch_agent_path(), "w").close()
-		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
-		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+	def test_camera_with_the_agent_running_says_the_agent_picks_it_up(self):
+		install_agent_file()
+		os.makedirs(os.path.dirname(pid_file_path()), exist_ok=True)
+		with open(pid_file_path(), "w") as pid_file:
+			pid_file.write(str(os.getpid()))
+		with mock.patch("wn.agent.subprocess.run", side_effect=AssertionError("launchctl was called")):
+			_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
+		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s\n".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
 		self.assertNotIn("--install", stdout)
+
+	def test_camera_starts_a_stopped_agent(self):
+		install_agent_file()
+		with mock.patch("wn.agent.subprocess.run", side_effect=stopped_launchctl) as run:
+			_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
+		self.assertIn("Set camera to true in {}. The wn agent picks up the change within 30 s\n".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertTrue(stdout.endswith("then run wn start\nStarted com.wn.agent with launchctl kickstart\n"), stdout)
+		self.assertEqual(run.call_args.args[0][:2], ["/bin/launchctl", "kickstart"])
+
+	def update_with_stopped_agent(self, *flags, launchctl=stopped_launchctl):
+		"""Run update-vm-args with the agent installed and stopped. Return the exit code, stdout, stderr, and the number of times launchctl started the agent."""
+		if not os.path.exists(launch_agent_path()):
+			install_agent_file()
+		with mock.patch("wn.agent.subprocess.run", side_effect=launchctl) as run:
+			result = self.run_cli("update-vm-args", "--bundle", self.bundle, *flags)
+		return result + (sum(call.args[0][1] in ("kickstart", "bootstrap") for call in run.call_args_list),)
+
+	def test_two_settings_start_the_agent_once(self):
+		self.add_memory_size(8192)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 1))
+		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True, "camera": True})
+		self.assertEqual(stdout.count("Started com.wn.agent"), 1)
+		self.assertTrue(stdout.endswith("then run wn start\nStarted com.wn.agent with launchctl kickstart\n"), stdout)
+
+	def test_failed_agent_start_keeps_both_settings_and_the_output(self):
+		self.add_memory_size(8192)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera", launchctl=failing_launchctl)
+		self.assertEqual((exit_code, starts), (0, 1))
+		self.assertEqual(stderr, "wn: warning: the settings are saved, but the agent did not start: launchctl kickstart failed with exit code 5: Input/output error. Run wn agent start\n")
+		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True, "camera": True})
+		self.assertIn("+-device usb-redir,", stdout)
+		self.assertTrue(stdout.endswith("then run wn start\n"), stdout)
+
+	def test_unchanged_arguments_still_start_the_agent_once(self):
+		self.add_memory_size(8192)
+		self.assertEqual(self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery", "--camera")[0], 0)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 1))
+		self.assertTrue(stdout.endswith("did not change\nStarted com.wn.agent with launchctl kickstart\n"), stdout)
+		exit_code, stdout, stderr, starts = self.update_with_stopped_agent("--battery", "--camera", launchctl=failing_launchctl)
+		self.assertEqual((exit_code, starts), (0, 1))
+		self.assertTrue(stdout.endswith("did not change\n"), stdout)
+		self.assertIn("Run wn agent start", stderr)
+
+	def test_turning_settings_off_does_not_start_the_agent(self):
+		for flags in (("--no-battery",), ("--no-camera",), ("--no-battery", "--no-camera")):
+			with self.subTest(flags=flags):
+				write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {"battery_sync": True, "camera": True}, "Other": {"camera": True}}})
+				exit_code, _, stderr, starts = self.update_with_stopped_agent(*flags)
+				self.assertEqual((exit_code, stderr, starts), (0, "", 0))
+
+	def test_one_setting_on_and_one_off_starts_the_agent_once(self):
+		self.add_memory_size(8192)
+		for flags in (("--battery", "--no-camera"), ("--no-battery", "--camera")):
+			with self.subTest(flags=flags):
+				exit_code, _, stderr, starts = self.update_with_stopped_agent(*flags)
+				self.assertEqual((exit_code, stderr, starts), (0, "", 1))
+
+	def test_settings_for_a_vm_not_in_the_config_do_not_start_the_agent(self):
+		self.add_memory_size(8192)
+		write_one_vm_config(self.home.name, "Other", vm={"camera": True})
+		exit_code, _, stderr, starts = self.update_with_stopped_agent("--battery", "--camera")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 0))
+
+	def test_other_arguments_do_not_start_the_agent(self):
+		write_one_vm_config(self.home.name, vm={"camera": True})
+		exit_code, _, stderr, starts = self.update_with_stopped_agent("--qmp")
+		self.assertEqual((exit_code, stderr, starts), (0, "", 0))
 
 	def test_battery_turns_battery_sync_on(self):
 		self.add_memory_size(8192)
@@ -1405,6 +1499,13 @@ class VMResolutionTests(CLITestCase):
 		self.assertEqual(self.run_cli("default", "Lab"), (0, "Added Lab to the config. Default VM: Lab\n", ""))
 		self.assertEqual(self.config_values(), {"default_vm": "Lab", "vms": {"Windows": {}, "Work": {}, "Lab": {}}})
 
+	def test_default_starts_a_stopped_agent_for_the_vm_it_adds(self):
+		self.two_vms()
+		install_agent_file()
+		with mock.patch("wn.agent.subprocess.run", side_effect=stopped_launchctl) as run:
+			self.assertEqual(self.run_cli("default", "Lab"), (0, "Added Lab to the config. Default VM: Lab\nStarted com.wn.agent with launchctl kickstart\n", ""))
+		self.assertEqual(run.call_args.args[0][:2], ["/bin/launchctl", "kickstart"])
+
 	def test_default_refuses_a_bad_name(self):
 		self.two_vms()
 		exit_code, _, stderr = self.run_cli("default", "a/b")
@@ -1456,11 +1557,11 @@ class SetupCommandTests(CLITestCase):
 		os.remove(os.path.join(self.home.name, ".config", "wn", "config.json"))
 		self.utm = FakeBackend(state="stopped")
 
-	def run_setup(self, *argv, answers=""):
-		stdout = io.StringIO()
+	def run_setup(self, *argv, answers="", stdin_type=io.StringIO, stdout_type=io.StringIO):
+		stdout = stdout_type()
 		stderr = io.StringIO()
-		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"):
-			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=io.StringIO(answers))
+		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"), mock.patch("wn.cli.getpass.getpass", return_value=""):
+			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=stdin_type(answers))
 		options = installer_class.call_args[0][0] if installer_class.called else None
 		return exit_code, options, stdout.getvalue(), stderr.getvalue()
 
@@ -1589,3 +1690,94 @@ class SetupCommandTests(CLITestCase):
 		exit_code, options, _, _ = self.run_setup(answers="")
 		self.assertEqual(exit_code, 0)
 		self.assertEqual(options.name, "Windows")
+
+	def run_setup_in_terminal(self, *argv, menu_answers, answers="\n" * 6):
+		with fake_terminal_menu(*menu_answers) as menus:
+			result = self.run_setup(*argv, answers=answers, stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		return menus, result
+
+	def test_menus_start_with_the_defaults(self):
+		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(0,), EDITIONS.index("Pro")])
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
+		self.assertEqual([menu.entries for menu in menus], [["NVDA screen reader"], EDITIONS])
+		self.assertEqual(menus[0].settings["title"], "Software to install. Press Space to select or unselect, then press Enter.")
+		self.assertEqual(menus[0].settings["preselected_entries"], [0])
+		self.assertEqual(menus[1].settings["title"], "Windows 11 edition. Use the arrow keys, then press Enter.")
+		self.assertEqual(menus[1].settings["cursor_index"], EDITIONS.index("Pro"))
+		self.assertTrue(stdout.endswith("[no]: Software: NVDA screen reader\nEdition: Pro\n"), stdout)
+
+	def test_menus_start_with_the_flags(self):
+		menus, (_, options, stdout, _) = self.run_setup_in_terminal("--software", "none", "--edition", "Home N", menu_answers=[(), EDITIONS.index("Home N")])
+		self.assertEqual((options.software, options.edition), ((), "Home N"))
+		self.assertEqual(menus[0].settings["preselected_entries"], [])
+		self.assertEqual(menus[1].settings["cursor_index"], EDITIONS.index("Home N"))
+		self.assertIn("Software: none\nEdition: Home N\n", stdout)
+
+	def test_menus_select_several_programs(self):
+		choices = (("nvda", "NVDA screen reader"), ("one", "App 1"), ("two", "App 2"))
+		with mock.patch("wn.cli.SOFTWARE_CHOICES", choices):
+			menus, (_, options, stdout, _) = self.run_setup_in_terminal("--software", "two,nvda", menu_answers=[(1, 2), 0])
+		self.assertEqual(sorted(menus[0].settings["preselected_entries"]), [0, 2])
+		self.assertEqual((options.software, options.edition), (("one", "two"), "Home"))
+		self.assertIn("Software: App 1, App 2\nEdition: Home\n", stdout)
+
+	def test_cancel_in_either_menu_stops_setup(self):
+		for menu_answers in ([FakeTerminalMenu.CANCEL], [(0,), FakeTerminalMenu.CANCEL]):
+			with self.subTest(menu_answers=menu_answers):
+				menus, (exit_code, options, _, stderr) = self.run_setup_in_terminal(menu_answers=menu_answers)
+				self.assertEqual(len(menus), len(menu_answers))
+				self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
+
+	def test_terminal_that_cannot_show_menus_uses_the_text_prompts(self):
+		answers = "\n".join(["Work", "carter", "6", "6144", "100", "yes", "0", "Education"]) + "\n"
+		for error in (
+			OSError(6, "Device not configured"),
+			termios.error(25, "Inappropriate ioctl for device"),
+			NotImplementedError("no TERM"),
+			subprocess.CalledProcessError(3, ["tput", "colors"]),
+		):
+			with self.subTest(error=error):
+				_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[error], answers=answers)
+				self.assertEqual((exit_code, stderr), (0, ""))
+				self.assertEqual((options.name, options.username, options.cpus, options.memory_mib, options.disk_gib, options.headless), ("Work", "carter", 6, 6144, 100, True))
+				self.assertEqual((options.software, options.edition), ((), "Education"))
+				self.assertIn("[no]: Cannot show a menu: the terminal failed ({}). Type your answers instead.\nSoftware to install:\n".format(error), stdout)
+				self.assertEqual(stdout.count("VM name"), 1)
+
+	def test_missing_menu_library_uses_the_text_prompts(self):
+		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
+			exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 6 + "0\nEducation\n", stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual((options.software, options.edition), ((), "Education"))
+		self.assertIn("Cannot show a menu: the simple-term-menu package is missing. Type your answers instead.\n", stdout)
+		self.assertNotIn("upgrade", stdout)
+
+	def test_second_menu_that_cannot_open_keeps_the_first_answer(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(), OSError(6, "Device not configured")], answers="\n" * 7 + "Education\n")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual((options.software, options.edition), ((), "Education"))
+		self.assertIn("Numbers separated by commas, 0 for none [0]: ", stdout)
+
+	def test_failure_in_an_open_menu_stops_setup(self):
+		for error in (OSError(5, "Input/output error"), termios.error(5, "Input/output error")):
+			for menu_answers in ([ShowError(error)], [(0,), ShowError(error)]):
+				with self.subTest(error=error, menu_answers=menu_answers):
+					_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=menu_answers)
+					self.assertEqual((exit_code, options), (1, None))
+					self.assertEqual(stderr, "wn: error: the terminal failed while a menu was open ({})\n".format(error))
+					self.assertNotIn("Type your answers instead", stdout)
+
+	def test_no_menu_without_a_terminal_for_both_input_and_output(self):
+		edition_list = "Windows 11 editions:\n" + "".join("  {}\n".format(edition) for edition in EDITIONS)
+		for stdin_type, stdout_type in ((io.StringIO, TerminalOutput), (TerminalInput, io.StringIO), (io.StringIO, io.StringIO)):
+			with self.subTest(stdin_type=stdin_type, stdout_type=stdout_type), mock.patch.dict(sys.modules, {"simple_term_menu": None}):
+				exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9, stdin_type=stdin_type, stdout_type=stdout_type)
+				self.assertEqual(exit_code, 0, stderr)
+				self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
+				self.assertIn("Numbers separated by commas, 0 for none [1]: " + edition_list + "Windows 11 edition [Pro]: ", stdout)
+
+	def test_yes_shows_no_menu_in_a_terminal(self):
+		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
+			exit_code, options, stdout, _ = self.run_setup("--yes", stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		self.assertEqual((exit_code, options.software, options.edition, stdout), (0, ("nvda",), "Pro", ""))

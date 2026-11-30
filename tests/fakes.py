@@ -4,7 +4,11 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest import mock
 
 from wn.appbundle import CLANG_PATH
 from wn.backend import Backend, VMStatus
@@ -53,6 +57,49 @@ def share_item(**changes):
 	}
 	item.update(changes)
 	return item
+
+
+class ShowError:
+	"""A menu answer that raises ``error`` after the menu opens."""
+
+	def __init__(self, error):
+		self.error = error
+
+
+class FakeTerminalMenu:
+	"""Stands in for simple_term_menu.TerminalMenu. ``answer`` is the chosen index, a tuple of indexes, None when Enter chooses nothing, ``CANCEL``, an exception to raise before the menu opens, or a ShowError."""
+
+	CANCEL = "cancel"
+
+	def __init__(self, entries, answer, settings):
+		if isinstance(answer, BaseException):
+			raise answer
+		self.entries = entries
+		self.settings = settings
+		self.chosen_accept_key = None
+		self._answer = answer
+
+	def show(self):
+		if isinstance(self._answer, ShowError):
+			raise self._answer.error
+		if self._answer == self.CANCEL:
+			return None
+		self.chosen_accept_key = "enter"
+		return None if self._answer == () else self._answer
+
+
+@contextmanager
+def fake_terminal_menu(*answers):
+	"""Replace simple_term_menu and the terminal check so that each menu takes the next of ``answers``, and yield the list of opened menus."""
+	menus = []
+	remaining = list(answers)
+
+	def open_menu(entries, **settings):
+		menus.append(FakeTerminalMenu(entries, remaining.pop(0), settings))
+		return menus[-1]
+
+	with mock.patch.dict(sys.modules, {"simple_term_menu": SimpleNamespace(TerminalMenu=open_menu)}), mock.patch("wn.menu._check_terminal"):
+		yield menus
 
 
 class FakeClock:

@@ -46,10 +46,17 @@ wn setup
 ```
 
 `uv tool install -e` puts `wn` on your `PATH`, so you can run it from any
-folder. It runs the code in the cloned folder, so a `git pull` updates it. If
-`wn` is not found, run `uv tool update-shell` and open a new terminal.
+folder. It runs the code in the cloned folder. To update it, run `git pull` in
+that folder, then run `uv tool upgrade wn` to install any new packages it
+needs. If `wn` is not found, run `uv tool update-shell` and open a new
+terminal.
 
-Press Return to keep each default. Setup will tell you when the VM is ready.
+Press Return to keep each default. Software and the Windows edition are menus.
+Use the arrow keys to move through a menu, and press Space to select or
+unselect software. Press Return to accept your choice, or press Escape or
+Control+C to cancel setup. If `wn` can't show the menus, it tells you why and
+asks you to type your answers instead. Setup will tell you when the VM is
+ready.
 
 ## Unattended setup
 
