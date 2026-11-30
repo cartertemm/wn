@@ -5,12 +5,13 @@ import plistlib
 import stat
 import subprocess
 import sys
+import termios
 import unittest
 from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, fake_terminal_menu, share_item, short_temporary_directory, write_config, write_one_vm_config
+from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import launch_agent_path, pid_file_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
@@ -1690,9 +1691,9 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 0)
 		self.assertEqual(options.name, "Windows")
 
-	def run_setup_in_terminal(self, *argv, menu_answers):
+	def run_setup_in_terminal(self, *argv, menu_answers, answers="\n" * 6):
 		with fake_terminal_menu(*menu_answers) as menus:
-			result = self.run_setup(*argv, answers="\n" * 6, stdin_type=TerminalInput, stdout_type=TerminalOutput)
+			result = self.run_setup(*argv, answers=answers, stdin_type=TerminalInput, stdout_type=TerminalOutput)
 		return menus, result
 
 	def test_menus_start_with_the_defaults(self):
@@ -1728,11 +1729,44 @@ class SetupCommandTests(CLITestCase):
 				self.assertEqual(len(menus), len(menu_answers))
 				self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
 
-	def test_missing_menu_library_stops_setup(self):
+	def test_terminal_that_cannot_show_menus_uses_the_text_prompts(self):
+		answers = "\n".join(["Work", "carter", "6", "6144", "100", "yes", "0", "Education"]) + "\n"
+		for error in (
+			OSError(6, "Device not configured"),
+			termios.error(25, "Inappropriate ioctl for device"),
+			NotImplementedError("no TERM"),
+			subprocess.CalledProcessError(3, ["tput", "colors"]),
+		):
+			with self.subTest(error=error):
+				_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[error], answers=answers)
+				self.assertEqual((exit_code, stderr), (0, ""))
+				self.assertEqual((options.name, options.username, options.cpus, options.memory_mib, options.disk_gib, options.headless), ("Work", "carter", 6, 6144, 100, True))
+				self.assertEqual((options.software, options.edition), ((), "Education"))
+				self.assertIn("[no]: Cannot show a menu: the terminal failed ({}). Type your answers instead.\nSoftware to install:\n".format(error), stdout)
+				self.assertEqual(stdout.count("VM name"), 1)
+
+	def test_missing_menu_library_uses_the_text_prompts(self):
 		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
-			exit_code, options, _, stderr = self.run_setup(answers="\n" * 6, stdin_type=TerminalInput, stdout_type=TerminalOutput)
-		self.assertEqual((exit_code, options), (1, None))
-		self.assertIn("uv tool upgrade wn", stderr)
+			exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 6 + "0\nEducation\n", stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual((options.software, options.edition), ((), "Education"))
+		self.assertIn("Cannot show a menu: the simple-term-menu package is missing. Type your answers instead.\n", stdout)
+		self.assertNotIn("upgrade", stdout)
+
+	def test_second_menu_that_cannot_open_keeps_the_first_answer(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(), OSError(6, "Device not configured")], answers="\n" * 7 + "Education\n")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual((options.software, options.edition), ((), "Education"))
+		self.assertIn("Numbers separated by commas, 0 for none [0]: ", stdout)
+
+	def test_failure_in_an_open_menu_stops_setup(self):
+		for error in (OSError(5, "Input/output error"), termios.error(5, "Input/output error")):
+			for menu_answers in ([ShowError(error)], [(0,), ShowError(error)]):
+				with self.subTest(error=error, menu_answers=menu_answers):
+					_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=menu_answers)
+					self.assertEqual((exit_code, options), (1, None))
+					self.assertEqual(stderr, "wn: error: the terminal failed while a menu was open ({})\n".format(error))
+					self.assertNotIn("Type your answers instead", stdout)
 
 	def test_no_menu_without_a_terminal_for_both_input_and_output(self):
 		edition_list = "Windows 11 editions:\n" + "".join("  {}\n".format(edition) for edition in EDITIONS)

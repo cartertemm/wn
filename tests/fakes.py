@@ -59,8 +59,15 @@ def share_item(**changes):
 	return item
 
 
+class ShowError:
+	"""A menu answer that raises ``error`` after the menu opens."""
+
+	def __init__(self, error):
+		self.error = error
+
+
 class FakeTerminalMenu:
-	"""Stands in for simple_term_menu.TerminalMenu. ``answer`` is the chosen index, a tuple of indexes, None when Enter chooses nothing, ``CANCEL``, or an exception to raise."""
+	"""Stands in for simple_term_menu.TerminalMenu. ``answer`` is the chosen index, a tuple of indexes, None when Enter chooses nothing, ``CANCEL``, an exception to raise before the menu opens, or a ShowError."""
 
 	CANCEL = "cancel"
 
@@ -73,6 +80,8 @@ class FakeTerminalMenu:
 		self._answer = answer
 
 	def show(self):
+		if isinstance(self._answer, ShowError):
+			raise self._answer.error
 		if self._answer == self.CANCEL:
 			return None
 		self.chosen_accept_key = "enter"
@@ -81,7 +90,7 @@ class FakeTerminalMenu:
 
 @contextmanager
 def fake_terminal_menu(*answers):
-	"""Replace simple_term_menu so that each menu takes the next of ``answers``, and yield the list of opened menus."""
+	"""Replace simple_term_menu and the terminal check so that each menu takes the next of ``answers``, and yield the list of opened menus."""
 	menus = []
 	remaining = list(answers)
 
@@ -89,7 +98,7 @@ def fake_terminal_menu(*answers):
 		menus.append(FakeTerminalMenu(entries, remaining.pop(0), settings))
 		return menus[-1]
 
-	with mock.patch.dict(sys.modules, {"simple_term_menu": SimpleNamespace(TerminalMenu=open_menu)}):
+	with mock.patch.dict(sys.modules, {"simple_term_menu": SimpleNamespace(TerminalMenu=open_menu)}), mock.patch("wn.menu._check_terminal"):
 		yield menus
 
 

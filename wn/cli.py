@@ -18,7 +18,7 @@ from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_na
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
-from wn.menu import MenuCanceledError, choose_many, choose_one
+from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
 from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, SetupOptions, check_new_vm_name, check_no_running_vms
@@ -693,9 +693,11 @@ def _setup_answers(arguments, stdin, stdout):
 		try:
 			answers["software"] = _choose_software(answers["software"], stdout)
 			answers["edition"] = _choose_edition(answers["edition"], stdout)
+			return answers
 		except MenuCanceledError:
 			raise WnError("setup was canceled. No VM was created") from None
-		return answers
+		except MenuUnavailableError as error:
+			stdout.write("Cannot show a menu: {}. Type your answers instead.\n".format(error))
 	stdout.write("Software to install:\n" + _software_menu())
 	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]))
 	stdout.write("Windows 11 editions:\n" + _edition_list())

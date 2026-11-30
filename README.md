@@ -53,8 +53,10 @@ terminal.
 
 Press Return to keep each default. Software and the Windows edition are menus.
 Use the arrow keys to move through a menu, and press Space to select or
-unselect software. Press Return to accept your choice, or Escape to cancel
-setup. Setup will tell you when the VM is ready.
+unselect software. Press Return to accept your choice, or press Escape or
+Control+C to cancel setup. If `wn` can't show the menus, it tells you why and
+asks you to type your answers instead. Setup will tell you when the VM is
+ready.
 
 ## Unattended setup
 
