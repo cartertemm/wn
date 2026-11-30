@@ -40,6 +40,7 @@ TIME_REMAINING = re.compile(r"(?P<hours>\d+):(?P<minutes>\d{2}) remaining")
 LAUNCHCTL_PID = re.compile(r"^\s*pid = (\d+)\s*$", re.MULTILINE)
 EXIT_RUNNING = 0
 EXIT_NOT_RUNNING = 1
+EXIT_STOPPED = 1
 LIBSYSTEM_PATH = "/usr/lib/libSystem.B.dylib"
 POWER_SOURCES_NOTIFICATION = b"com.apple.system.powersources"
 NOTIFY_STATUS_OK = 0
@@ -56,7 +57,7 @@ LOG_TAIL_BYTES = 64 * 1024
 BOOTOUT_POLL_SECONDS = 0.1
 BOOTOUT_WAIT_SECONDS = 10
 INVALID_ENTRY_LOG_PREFIX = "config: ignoring an invalid entry until it is fixed: "
-NOTHING_TO_DO_MESSAGE = "no VM in the config has battery_sync, camera, or shares, so the agent has nothing to do"
+NOTHING_TO_DO_MESSAGE = "No VM in the config has battery_sync, camera, or shares, so the agent has nothing to do"
 CONFIG_LOG_PREFIX = "config: "
 VM_LINE_INDENT = "  "
 
@@ -419,7 +420,8 @@ class AgentServices:
 def serve(config, output, wait=None, popen=subprocess.Popen):
 	"""Serve every VM in the config until Ctrl+C or SIGTERM: battery files, camera helpers, and share servers. Config changes are picked up each tick. The PID is in the pid file while it runs."""
 	if not agent_has_work(config):
-		raise AgentError(NOTHING_TO_DO_MESSAGE)
+		output.write(NOTHING_TO_DO_MESSAGE + "\n")
+		return
 	running = foreground_pid()
 	if running is not None:
 		raise AgentError("the agent is already running with PID {}. Run wn agent stop first".format(running))
@@ -439,7 +441,7 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 			wait, poll_seconds = power_change_waiter(output)
 		run_sync_loop(services.refresh, battery_status, output, wait, poll_seconds)
 	except KeyboardInterrupt:
-		pass
+		return EXIT_STOPPED
 	finally:
 		share_supervisor.stop()
 		services.stop()
@@ -453,8 +455,7 @@ def start_agent(config, output, foreground=False, run=None, uid=None, wait=None)
 	uid = os.getuid() if uid is None else uid
 	path = launch_agent_path()
 	if foreground or not os.path.exists(path):
-		serve(config, output, wait)
-		return
+		return serve(config, output, wait)
 	loaded, pid = launchd_state(run, uid)
 	if pid is not None:
 		output.write("{} is already running with PID {}\n".format(LAUNCHD_LABEL, pid))
@@ -469,7 +470,7 @@ def start_agent(config, output, foreground=False, run=None, uid=None, wait=None)
 def stop_agent(output, run=None, uid=None):
 	"""Unload the launchd job, or send SIGTERM to the agent in the pid file.
 
-	The job has KeepAlive set, so launchd would restart it after a plain SIGTERM. ``bootout`` stops it until
+	launchd restarts the job when it exits with an error, and the agent exits with an error after a SIGTERM. ``bootout`` stops it until
 	the next login or ``wn agent start``, and leaves the plist in place.
 	"""
 	run = run or subprocess.run
@@ -577,6 +578,8 @@ def agent_status(config, output, vm_name=None, run=None, uid=None):
 		"Installed: yes ({})".format(path) if installed else "Installed: no",
 		"Running: yes, PID {}".format(pid) if pid is not None else "Running: no",
 	]
+	if pid is None and not agent_has_work(config):
+		lines.append(NOTHING_TO_DO_MESSAGE)
 	names = list(config.vms) if vm_name is None else [vm_name]
 	if not names:
 		lines.append("VMs: none in the config")
@@ -608,7 +611,7 @@ def run_agent_command(arguments, config, output, messages=None, wait=None, vm_na
 		else:
 			output.write("The launch agent is not installed\n")
 	elif arguments.agent_command == "start":
-		start_agent(config, output, arguments.foreground, wait=wait)
+		return start_agent(config, output, arguments.foreground, wait=wait)
 	elif arguments.agent_command == "stop":
 		stop_agent(output)
 	elif arguments.agent_command == "status":

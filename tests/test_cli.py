@@ -293,7 +293,7 @@ class ShareCommandTests(CLITestCase):
 	def test_agent_start_without_a_launchd_job_skips_a_bad_share(self):
 		good = share_item()
 		write_one_vm_config(self.home.name, shares=[good, dict(good, name="Bad", mac_path="/b", vm_path="C:\\y", port=1)])
-		with mock.patch("wn.agent.serve") as serve:
+		with mock.patch("wn.agent.serve", return_value=None) as serve:
 			exit_code, _, stderr = self.run_cli("agent", "start")
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual([share.name for share in serve.call_args[0][0].shares], ["Projects"])

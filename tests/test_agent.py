@@ -230,7 +230,7 @@ class LaunchAgentTests(unittest.TestCase):
 		self.assertEqual(plist["ProgramArguments"], [executable_path(), "/usr/bin/python3", "-m", "wn", "agent", "start", "--foreground"])
 		self.assertEqual(plist["WorkingDirectory"], "/repo dir")
 		self.assertTrue(plist["RunAtLoad"])
-		self.assertTrue(plist["KeepAlive"])
+		self.assertEqual(plist["KeepAlive"], {"SuccessfulExit": False})
 		self.assertEqual(plist["ProcessType"], "Standard")
 		self.assertEqual(plist["StandardErrorPath"], os.path.join(self.home.name, "Library", "Logs", "wn-agent.log"))
 		self.assertEqual(self.run.call_args_list[-1], mock.call(["/bin/launchctl", "bootstrap", "gui/501", self.path], capture_output=True, text=True))
@@ -402,18 +402,18 @@ class AgentCommandTests(unittest.TestCase):
 			self.run_cli("start")
 		self.assertEqual(loop.call_args.args[0]()["Windows"].path, "/tmp/wn-battery.bin")
 
-	def test_fails_without_battery_sync(self):
+	def test_exits_0_without_battery_sync(self):
 		write_one_vm_config(self.home.name, vm={"battery_sync": False})
 		with mock.patch("wn.agent.run_sync_loop") as loop:
-			exit_code, _, stderr = self.run_cli("start")
-		self.assertEqual(exit_code, 1)
-		self.assertIn("battery_sync", stderr)
+			exit_code, stdout, stderr = self.run_cli("start")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertIn("No VM in the config has battery_sync, camera, or shares, so the agent has nothing to do\n", stdout)
 		loop.assert_not_called()
 
-	def test_ctrl_c_stops_the_agent(self):
+	def test_ctrl_c_stops_the_agent_with_exit_code_1(self):
 		with mock.patch("wn.agent.run_sync_loop", side_effect=KeyboardInterrupt):
 			exit_code, _, _ = self.run_cli("start")
-		self.assertEqual(exit_code, 0)
+		self.assertEqual(exit_code, 1)
 
 
 class AgentControlTests(unittest.TestCase):
@@ -513,14 +513,14 @@ class AgentControlTests(unittest.TestCase):
 		loop.assert_called_once()
 		self.assertEqual(launchctl.calls, [])
 
-	def test_sigterm_stops_the_foreground_agent_and_removes_the_pid_file(self):
+	def test_sigterm_stops_the_foreground_agent_with_exit_code_1_and_removes_the_pid_file(self):
 		def loop(*_):
 			os.kill(os.getpid(), signal.SIGTERM)
 			time.sleep(1)
 		previous = signal.getsignal(signal.SIGTERM)
 		with mock.patch("wn.agent.run_sync_loop", side_effect=loop):
 			exit_code, _, _ = self.run_cli(FakeLaunchctl(), "start")
-		self.assertEqual(exit_code, 0)
+		self.assertEqual(exit_code, 1)
 		self.assertFalse(os.path.exists(pid_file_path()))
 		self.assertIs(signal.getsignal(signal.SIGTERM), previous)
 
@@ -872,11 +872,11 @@ class AgentCameraTests(unittest.TestCase):
 		self.assertEqual(loop.call_args.args[0](), {})
 		supervisor_class.return_value.stop.assert_called_once_with()
 
-	def test_fails_when_battery_and_camera_are_off(self):
+	def test_exits_0_when_battery_and_camera_are_off(self):
 		write_one_vm_config(self.home.name, vm={"camera": False, "battery_sync": False})
-		exit_code, _, stderr = self.run_cli("start", "--foreground")
-		self.assertEqual(exit_code, 1)
-		self.assertIn("so the agent has nothing to do", stderr)
+		exit_code, stdout, _ = self.run_cli("start", "--foreground")
+		self.assertEqual(exit_code, 0)
+		self.assertIn("so the agent has nothing to do", stdout)
 
 	def write_log(self, text):
 		path = os.path.join(self.home.name, "Library", "Logs", "wn-agent.log")
@@ -910,6 +910,12 @@ class AgentCameraTests(unittest.TestCase):
 			stdout = self.run_cli("status")[1]
 		self.assertIn("Camera: off in the config", stdout)
 
+	def test_status_says_why_the_agent_has_nothing_to_do(self):
+		write_one_vm_config(self.home.name, vm={"battery_sync": False, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
+			stdout = self.run_cli("status")[1]
+		self.assertIn("Running: no\nNo VM in the config has battery_sync, camera, or shares, so the agent has nothing to do\n", stdout)
+
 
 class AgentShareTests(unittest.TestCase):
 	def setUp(self):
@@ -937,11 +943,11 @@ class AgentShareTests(unittest.TestCase):
 		self.share_supervisor_class.return_value.start.assert_called_once_with()
 		self.share_supervisor_class.return_value.stop.assert_called_once_with()
 
-	def test_fails_when_shares_belong_to_another_vm(self):
+	def test_exits_0_when_shares_belong_to_another_vm(self):
 		write_one_vm_config(self.home.name, vm={"camera": False, "battery_sync": False}, shares=[share_item(vm="Other")])
-		exit_code, _, stderr = self.run_cli("start", "--foreground")
-		self.assertEqual(exit_code, 1)
-		self.assertIn("so the agent has nothing to do", stderr)
+		exit_code, stdout, _ = self.run_cli("start", "--foreground")
+		self.assertEqual(exit_code, 0)
+		self.assertIn("so the agent has nothing to do", stdout)
 		self.share_supervisor_class.assert_not_called()
 
 	def test_share_supervisor_runs_with_no_shares(self):
@@ -998,7 +1004,7 @@ class AgentShareTests(unittest.TestCase):
 		with mock.patch("wn.agent.CameraSupervisor") as camera_class, mock.patch("wn.agent.run_sync_loop", side_effect=loop):
 			camera_class.return_value.stop.side_effect = lambda: calls.camera_stop()
 			exit_code, _, _ = self.run_cli("start", "--foreground")
-		self.assertEqual(exit_code, 0)
+		self.assertEqual(exit_code, 1)
 		self.assertEqual(calls.mock_calls, [mock.call.share_stop(), mock.call.camera_stop()])
 
 	def status(self, shares, running=False):
