@@ -20,7 +20,7 @@ from wn.payload import BATTERY_DRIVER, build_payload_iso
 from wn.qcow2 import create_empty_qcow2
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import looks_drawn, take_screendump
-from wn.unattend import DEFAULT_EDITION, SETUP_DONE_MARKER, SETUP_DONE_TEXT, SETUP_REBOOTING_TEXT, UnattendOptions, computer_name_for, mac_time_zone
+from wn.unattend import DEFAULT_EDITION, EDITIONS, SETUP_DONE_MARKER, SETUP_DONE_TEXT, SETUP_REBOOTING_TEXT, UnattendOptions, computer_name_for, mac_time_zone
 from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DATA_DIRECTORY_NAME,
@@ -47,9 +47,10 @@ SOFTWARE_NVDA = "nvda"
 SOFTWARE_CHOICES = ((SOFTWARE_NVDA, "NVDA screen reader"),)
 STOPPED_STATE = "stopped"
 DEFAULT_DISK_GIB = 64
-# Measured peak near 40 GB: an 8.1 GB download cache, the 8.5 GB ISO copy, and the disk image during install.
-DOWNLOAD_SPACE_BYTES = 9 * BYTES_PER_GB
-BUNDLE_SPACE_BYTES = 41 * BYTES_PER_GB
+# Measured peak near 40 GB with Microsoft's ISO: an 8.1 GB download cache, the 8.5 GB ISO copy, and the disk image during install.
+MICROSOFT_ISO_SPACE_BYTES = 8 * BYTES_PER_GB
+OTHER_DOWNLOADS_SPACE_BYTES = 1 * BYTES_PER_GB
+BUNDLE_SPACE_WITHOUT_ISO_BYTES = 33 * BYTES_PER_GB
 
 UTM_QUIT_TIMEOUT_SECONDS = 30
 UTM_REGISTER_TIMEOUT_SECONDS = 60
@@ -90,6 +91,7 @@ class SetupOptions:
 	battery: bool = True
 	battery_file: Optional[str] = None
 	camera: bool = True
+	iso: Optional[str] = None
 
 
 def nearest_existing_directory(path):
@@ -180,7 +182,8 @@ class Installer:
 
 	def run(self):
 		self.check_ready()
-		downloads = self.fetch(self.options.downloads_dir, include_nvda=SOFTWARE_NVDA in self.options.software, report=self.report)
+		downloads = self.fetch(self.options.downloads_dir, include_nvda=SOFTWARE_NVDA in self.options.software, report=self.report,
+			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso)
 		self.create_bundle(downloads)
 		self.report("Restarting UTM so it finds the new VM")
 		self.restart_utm_and_wait()
@@ -213,11 +216,15 @@ class Installer:
 		downloads = nearest_existing_directory(self.options.downloads_dir)
 		bundles = nearest_existing_directory(self.options.bundle_dir)
 		cached = directory_file_bytes(os.path.abspath(os.path.expanduser(self.options.downloads_dir)))
-		needed = {downloads: max(0, DOWNLOAD_SPACE_BYTES - cached)}
+		pinned_iso = EDITIONS[self.options.edition].pinned_iso
+		iso_bytes = pinned_iso.size if pinned_iso else MICROSOFT_ISO_SPACE_BYTES
+		download_bytes = OTHER_DOWNLOADS_SPACE_BYTES + (0 if self.options.iso else iso_bytes)
+		bundle_bytes = BUNDLE_SPACE_WITHOUT_ISO_BYTES + iso_bytes
+		needed = {downloads: max(0, download_bytes - cached)}
 		if os.stat(downloads).st_dev == os.stat(bundles).st_dev:
-			needed[downloads] += BUNDLE_SPACE_BYTES
+			needed[downloads] += bundle_bytes
 		else:
-			needed[bundles] = BUNDLE_SPACE_BYTES
+			needed[bundles] = bundle_bytes
 		for path, needed_bytes in needed.items():
 			free = shutil.disk_usage(path).free
 			if free < needed_bytes:

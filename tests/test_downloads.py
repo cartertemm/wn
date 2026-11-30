@@ -15,8 +15,10 @@ from unittest import mock
 from wn import downloads
 from wn.downloads import (
 	CACHE_FILE_NAME,
+	IOT_ENTERPRISE_LTSC_ISO,
 	DownloadError,
 	Downloads,
+	PinnedIso,
 	ShareTools,
 	ZipMember,
 	extract_verified_member,
@@ -231,7 +233,7 @@ class ParserTests(unittest.TestCase):
 		self.assertTrue(issubclass(DownloadError, WnError))
 
 
-class FetchAllTests(unittest.TestCase):
+class FetchTestCase(unittest.TestCase):
 	def setUp(self):
 		self.directory = tempfile.TemporaryDirectory()
 		self.addCleanup(self.directory.cleanup)
@@ -256,6 +258,8 @@ class FetchAllTests(unittest.TestCase):
 		with open(self.path(name), "wb") as file:
 			file.write(data)
 
+
+class FetchAllTests(FetchTestCase):
 	def test_downloads_and_verifies_all_four_files(self):
 		result = self.fetch()
 		self.assertEqual(result, Downloads(
@@ -437,6 +441,131 @@ class FetchAllTests(unittest.TestCase):
 
 	def test_default_directory_is_application_support(self):
 		self.assertEqual(downloads.DEFAULT_DOWNLOADS_DIR, os.path.join("~", "Library", "Application Support", "wn", "downloads"))
+
+
+LTSC_ISO_DATA = b"ltsc" * 50000
+LTSC_ISO_NAME = "ltsc.iso"
+LTSC_FIRST_URL = "https://archive.org/download/first/" + LTSC_ISO_NAME
+LTSC_SECOND_URL = "https://archive.org/download/second/other-name.iso"
+LTSC_ISO = PinnedIso(
+	role="windows_ltsc_iso",
+	urls=(LTSC_FIRST_URL, LTSC_SECOND_URL),
+	file_name=LTSC_ISO_NAME,
+	sha256=sha256_of(LTSC_ISO_DATA),
+	size=len(LTSC_ISO_DATA),
+)
+
+
+class PinnedIsoTests(FetchTestCase):
+	def setUp(self):
+		super().setUp()
+		self.opener.routes[LTSC_FIRST_URL] = LTSC_ISO_DATA
+		self.opener.routes[LTSC_SECOND_URL] = LTSC_ISO_DATA
+
+	def windows_requests(self):
+		return self.opener.requested(LTSC_FIRST_URL) + self.opener.requested(LTSC_SECOND_URL) + self.opener.requested(downloads.WINDOWS_PAGE_URL)
+
+	def test_iot_enterprise_ltsc_iso_is_pinned_to_the_archive_org_mirrors(self):
+		self.assertEqual(IOT_ENTERPRISE_LTSC_ISO.urls, (
+			"https://archive.org/download/windows-11-enterprise-ltsc-24h2-arm64-ingles/en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso",
+			"https://archive.org/download/Windows11LTSC/X23-81950_26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_ENTERPRISES_OEM_A64FRE_en-us.iso",
+		))
+		self.assertEqual(IOT_ENTERPRISE_LTSC_ISO.file_name, "en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso")
+		self.assertEqual(IOT_ENTERPRISE_LTSC_ISO.sha256, "f8f068cdc90c894a55d8c8530db7c193234ba57bb11d33b71383839ac41246b4")
+		self.assertEqual(IOT_ENTERPRISE_LTSC_ISO.size, 5121449984)
+		self.assertNotEqual(IOT_ENTERPRISE_LTSC_ISO.role, downloads.WINDOWS_ROLE)
+
+	def test_downloads_and_verifies_the_pinned_iso(self):
+		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
+		self.assertEqual(self.read(LTSC_ISO_NAME), LTSC_ISO_DATA)
+		self.assertEqual(self.opener.requested(downloads.WINDOWS_PAGE_URL), [])
+		self.assertEqual(self.opener.requested(LTSC_SECOND_URL), [])
+		with open(self.path(CACHE_FILE_NAME), encoding="utf-8") as file:
+			self.assertEqual(json.load(file)[LTSC_ISO_NAME]["role"], "windows_ltsc_iso")
+		self.assertIn("Windows ISO: downloaded and verified " + LTSC_ISO_NAME, self.lines)
+
+	def test_hash_mismatch_on_every_mirror_deletes_the_file_and_raises(self):
+		self.opener.routes[LTSC_FIRST_URL] = b"x" * len(LTSC_ISO_DATA)
+		self.opener.routes[LTSC_SECOND_URL] = b"x" * len(LTSC_ISO_DATA)
+		with self.assertRaises(DownloadError) as caught:
+			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertIn("SHA256", str(caught.exception))
+		self.assertEqual([name for name in os.listdir(self.downloads_dir) if LTSC_ISO_NAME in name], [])
+
+	def test_size_mismatch_deletes_the_file_and_raises(self):
+		self.opener.routes[LTSC_FIRST_URL] = LTSC_ISO_DATA[:-1]
+		self.opener.routes[LTSC_SECOND_URL] = LTSC_ISO_DATA + b"x"
+		with self.assertRaises(DownloadError) as caught:
+			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertIn("is {} bytes but the pinned size is {} bytes".format(len(LTSC_ISO_DATA) + 1, len(LTSC_ISO_DATA)), str(caught.exception))
+		self.assertTrue(any("is {} bytes but the pinned size".format(len(LTSC_ISO_DATA) - 1) in line for line in self.lines), self.lines)
+		self.assertEqual([name for name in os.listdir(self.downloads_dir) if LTSC_ISO_NAME in name], [])
+
+	def test_falls_back_to_the_second_mirror(self):
+		del self.opener.routes[LTSC_FIRST_URL]
+		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
+		self.assertEqual(self.read(LTSC_ISO_NAME), LTSC_ISO_DATA)
+		self.assertEqual(len(self.opener.requested(LTSC_SECOND_URL)), 1)
+		self.assertIn("Windows ISO: trying the next mirror after this error: cannot reach {}: no route for {}".format(LTSC_FIRST_URL, LTSC_FIRST_URL), self.lines)
+
+	def test_falls_back_to_the_second_mirror_after_a_bad_download(self):
+		self.opener.routes[LTSC_FIRST_URL] = b"tampered"
+		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertEqual(self.read(LTSC_ISO_NAME), LTSC_ISO_DATA)
+		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
+
+	def test_cache_hit_needs_no_network(self):
+		self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.opener.requests.clear()
+		self.lines.clear()
+		self.opener.routes[LTSC_FIRST_URL] = urllib.error.URLError("offline")
+		self.opener.routes[LTSC_SECOND_URL] = urllib.error.URLError("offline")
+		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
+		self.assertEqual(self.windows_requests(), [])
+		self.assertEqual(self.lines[0], "Windows ISO: already downloaded and verified")
+
+	def test_offline_microsoft_flow_does_not_use_the_pinned_iso(self):
+		self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.opener.routes[downloads.WINDOWS_PAGE_URL] = urllib.error.URLError("offline")
+		with self.assertRaises(DownloadError):
+			self.fetch(include_nvda=False)
+
+	def test_offline_pinned_iso_does_not_use_the_microsoft_iso(self):
+		self.fetch(include_nvda=False)
+		self.opener.routes[LTSC_FIRST_URL] = urllib.error.URLError("offline")
+		self.opener.routes[LTSC_SECOND_URL] = urllib.error.URLError("offline")
+		with self.assertRaises(DownloadError):
+			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertFalse(os.path.exists(self.path(LTSC_ISO_NAME)))
+
+	def test_existing_microsoft_cache_entry_still_works(self):
+		self.write(WINDOWS_ISO_NAME, WINDOWS_ISO_DATA)
+		status = os.stat(self.path(WINDOWS_ISO_NAME))
+		with open(self.path(CACHE_FILE_NAME), "w", encoding="utf-8") as file:
+			json.dump({WINDOWS_ISO_NAME: {"role": "windows_iso", "path": self.path(WINDOWS_ISO_NAME), "size": status.st_size, "mtime_ns": status.st_mtime_ns, "sha256": sha256_of(WINDOWS_ISO_DATA)}}, file)
+		self.opener.routes[downloads.WINDOWS_PAGE_URL] = urllib.error.URLError("offline")
+		self.assertEqual(self.fetch(include_nvda=False).windows_iso, self.path(WINDOWS_ISO_NAME))
+
+	def test_local_iso_skips_the_windows_download_and_the_cache(self):
+		local_iso = os.path.join(self.directory.name, "mine.iso")
+		with open(local_iso, "wb") as file:
+			file.write(b"my iso")
+		for pinned_iso in (None, LTSC_ISO):
+			with self.subTest(pinned_iso=pinned_iso):
+				self.opener.requests.clear()
+				result = self.fetch(include_nvda=False, pinned_iso=pinned_iso, local_iso=local_iso)
+				self.assertEqual(result.windows_iso, local_iso)
+				self.assertEqual(result.virtio_iso, self.path(VIRTIO_ISO_NAME))
+				self.assertEqual(self.windows_requests(), [])
+				with open(self.path(CACHE_FILE_NAME), encoding="utf-8") as file:
+					self.assertNotIn("mine.iso", json.load(file))
+				with open(local_iso, "rb") as file:
+					self.assertEqual(file.read(), b"my iso")
+				self.assertEqual(sorted(os.listdir(self.directory.name)), ["downloads", "mine.iso"])
+				self.assertNotIn("mine.iso", os.listdir(self.downloads_dir))
 
 
 class ProgressTests(unittest.TestCase):

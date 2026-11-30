@@ -15,7 +15,7 @@ from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
 from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, load_config_skipping_bad_entries, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
-from wn.downloads import DEFAULT_DOWNLOADS_DIR
+from wn.downloads import DEFAULT_DOWNLOADS_DIR, sha256_of_file
 from wn.errors import WnError
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
@@ -25,7 +25,7 @@ from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installe
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
-from wn.unattend import DEFAULT_EDITION, GENERIC_PRODUCT_KEYS
+from wn.unattend import DEFAULT_EDITION, EDITIONS
 from wn.utm_config import (
 	BLOCK_AUDIO,
 	BLOCK_BATTERY,
@@ -144,6 +144,7 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--edition", default=DEFAULT_EDITION, help="Windows 11 edition (default: %(default)s)")
 	setup.add_argument("--no-battery", action="store_true", help="do not add the native battery: no firmware driver, no Secure Boot certificate, no NVDIMM, and no wn agent")
 	setup.add_argument("--no-camera", action="store_true", help="do not show the Mac's camera to Windows as a USB webcam")
+	setup.add_argument("--iso", metavar="PATH", help="install from this Windows ISO instead of downloading one")
 	setup.add_argument("--downloads-dir", default=DEFAULT_DOWNLOADS_DIR, metavar="DIR", help="where to keep the downloaded ISOs and installers (default: %(default)s)")
 	setup.add_argument("--output", metavar="DIR", default=DEFAULT_BUNDLE_DIRECTORY, help="directory for the bundle (default: %(default)s)")
 
@@ -583,9 +584,33 @@ def _parse_software(text):
 
 
 def _check_edition(edition):
-	if edition not in GENERIC_PRODUCT_KEYS:
-		raise WnError("unknown edition '{}'. Choose from: {}".format(edition, ", ".join(GENERIC_PRODUCT_KEYS)))
+	if edition not in EDITIONS:
+		raise WnError("unknown edition '{}'. Choose from: {}".format(edition, ", ".join(EDITIONS)))
 	return edition
+
+
+def _check_iso(path):
+	path = os.path.expanduser(path)
+	try:
+		with open(path, "rb"):
+			pass
+	except OSError as error:
+		raise WnError("cannot read the ISO {}: {}".format(path, error.strerror)) from None
+	return path
+
+
+def _confirm_iso(context, iso, edition):
+	pinned_iso = EDITIONS[edition].pinned_iso
+	if pinned_iso is None:
+		return True
+	context.print("Checking the SHA256 of {}".format(iso))
+	found = sha256_of_file(iso)
+	if found == pinned_iso.sha256:
+		return True
+	context.print("Warning: {} is not the {} ISO that wn expects. Windows Setup may fail or install another edition.".format(iso, edition))
+	context.print("Expected SHA256: {}".format(pinned_iso.sha256))
+	context.print("Found SHA256:    {}".format(found))
+	return context.arguments.yes or _confirm(context, "Use this ISO anyway?", "cannot ask whether to use this ISO because input is not a terminal. Add --yes to use it anyway")
 
 
 class Prompter:
@@ -643,7 +668,7 @@ def _numbers_for(software):
 
 
 def _edition_list():
-	return "".join("  {}\n".format(edition) for edition in GENERIC_PRODUCT_KEYS)
+	return "".join("  {}\n".format(edition) for edition in EDITIONS)
 
 
 def _choose_software(software, stdout):
@@ -655,7 +680,7 @@ def _choose_software(software, stdout):
 
 
 def _choose_edition(edition, stdout):
-	editions = list(GENERIC_PRODUCT_KEYS)
+	editions = list(EDITIONS)
 	chosen = editions[choose_one("Windows 11 edition", editions, editions.index(edition))]
 	stdout.write("Edition: {}\n".format(chosen))
 	return chosen
@@ -719,13 +744,18 @@ def run_battery(context):
 
 def run_setup(context):
 	arguments = context.arguments
+	iso = _check_iso(arguments.iso) if arguments.iso is not None else None
 	check_no_running_vms(context.backend_for(arguments.name))
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
+	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):
+		context.print("setup was canceled. No VM was created")
+		return EXIT_FAILURE
 	options = SetupOptions(
 		bundle_dir=arguments.output,
 		downloads_dir=arguments.downloads_dir,
 		battery=not arguments.no_battery,
 		camera=not arguments.no_camera,
+		iso=iso,
 		**answers
 	)
 	Installer(options, context.stdout).run()

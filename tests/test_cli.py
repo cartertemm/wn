@@ -1,3 +1,5 @@
+import dataclasses
+import hashlib
 import io
 import json
 import os
@@ -19,10 +21,11 @@ from wn.errors import WnError
 from wn.keys import combo_to_input_events
 from wn.qmp import QMPConnectionError
 from wn.shares import FIRST_PORT
-from wn.unattend import GENERIC_PRODUCT_KEYS
+from wn.unattend import EDITIONS as EDITION_TABLE
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
 
-EDITIONS = list(GENERIC_PRODUCT_KEYS)
+EDITIONS = list(EDITION_TABLE)
+LTSC = "IoT Enterprise LTSC"
 
 
 def install_agent_file():
@@ -1776,6 +1779,99 @@ class SetupCommandTests(CLITestCase):
 				self.assertEqual(exit_code, 0, stderr)
 				self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
 				self.assertIn("Numbers separated by commas, 0 for none [1]: " + edition_list + "Windows 11 edition [Pro]: ", stdout)
+
+	def test_iot_enterprise_ltsc_is_in_the_menu_and_the_typed_list(self):
+		self.assertEqual(EDITIONS[-1], LTSC)
+		menus, (_, options, _, _) = self.run_setup_in_terminal(menu_answers=[(0,), EDITIONS.index(LTSC)])
+		self.assertIn(LTSC, menus[1].entries)
+		self.assertEqual(options.edition, LTSC)
+		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
+			exit_code, options, stdout, _ = self.run_setup(answers="\n" * 8 + LTSC + "\n")
+		self.assertEqual((exit_code, options.edition), (0, LTSC))
+		self.assertIn("  Education N\n  IoT Enterprise LTSC\nWindows 11 edition [Pro]: ", stdout)
+
+	def test_edition_flag_takes_iot_enterprise_ltsc(self):
+		_, options, _, _ = self.run_setup("--yes", "--edition", LTSC)
+		self.assertEqual(options.edition, LTSC)
+
+	def write_iso(self, data=b"my windows iso"):
+		path = os.path.join(self.home.name, "my windows.iso")
+		with open(path, "wb") as iso:
+			iso.write(data)
+		return path
+
+	def pin_ltsc_hash(self, data):
+		pinned_iso = dataclasses.replace(EDITION_TABLE[LTSC].pinned_iso, sha256=hashlib.sha256(data).hexdigest())
+		return mock.patch.dict("wn.cli.EDITIONS", {LTSC: dataclasses.replace(EDITION_TABLE[LTSC], pinned_iso=pinned_iso)})
+
+	def test_iso_for_a_consumer_edition_is_passed_without_a_hash_check(self):
+		iso = self.write_iso()
+		with mock.patch("wn.cli.sha256_of_file") as sha256_of_file:
+			exit_code, options, stdout, stderr = self.run_setup("--yes", "--iso", iso)
+		self.assertEqual((exit_code, stderr, stdout), (0, "", ""))
+		self.assertEqual((options.edition, options.iso), ("Pro", iso))
+		sha256_of_file.assert_not_called()
+
+	def test_without_iso_the_option_is_none(self):
+		_, options, _, _ = self.run_setup("--yes", "--edition", LTSC)
+		self.assertIsNone(options.iso)
+
+	def test_iso_with_the_pinned_hash_continues_without_a_question(self):
+		iso = self.write_iso()
+		with self.pin_ltsc_hash(b"my windows iso"):
+			exit_code, options, stdout, stderr = self.run_setup("--edition", LTSC, "--iso", iso, answers="\n" * 8, stdin_type=TerminalInput)
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual((options.edition, options.iso), (LTSC, iso))
+		self.assertTrue(stdout.endswith("Checking the SHA256 of {}\n".format(iso)), stdout)
+
+	def run_setup_with_wrong_iso(self, *argv, answers="\n" * 8, stdin_type=TerminalInput):
+		iso = self.write_iso()
+		with self.pin_ltsc_hash(b"the real iso"):
+			result = self.run_setup("--edition", LTSC, "--iso", iso, *argv, answers=answers, stdin_type=stdin_type)
+		return iso, result
+
+	def assert_mismatch_shown(self, iso, stdout):
+		self.assertIn("Warning: {} is not the IoT Enterprise LTSC ISO that wn expects.".format(iso), stdout)
+		self.assertIn("Expected SHA256: {}\n".format(hashlib.sha256(b"the real iso").hexdigest()), stdout)
+		self.assertIn("Found SHA256:    {}\n".format(hashlib.sha256(b"my windows iso").hexdigest()), stdout)
+
+	def test_iso_with_another_hash_continues_after_yes(self):
+		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 8 + "y\n")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual(options.iso, iso)
+		self.assert_mismatch_shown(iso, stdout)
+		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: "), stdout)
+
+	def test_iso_with_another_hash_stops_after_no(self):
+		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 8 + "n\n")
+		self.assertEqual((exit_code, options, stderr), (1, None, ""))
+		self.assert_mismatch_shown(iso, stdout)
+		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: setup was canceled. No VM was created\n"), stdout)
+		with open(iso, "rb") as file:
+			self.assertEqual(file.read(), b"my windows iso")
+
+	def test_iso_with_another_hash_continues_with_yes_flag(self):
+		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso("--yes", answers="")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual(options.iso, iso)
+		self.assert_mismatch_shown(iso, stdout)
+		self.assertNotIn("Use this ISO anyway?", stdout)
+
+	def test_iso_with_another_hash_without_a_terminal_asks_for_yes(self):
+		_, (exit_code, options, _, stderr) = self.run_setup_with_wrong_iso(stdin_type=io.StringIO)
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertEqual(stderr, "wn: error: cannot ask whether to use this ISO because input is not a terminal. Add --yes to use it anyway\n")
+
+	def test_missing_iso_stops_setup_before_any_question(self):
+		missing = os.path.join(self.home.name, "missing.iso")
+		exit_code, options, stdout, stderr = self.run_setup("--iso", missing, answers="\n" * 9)
+		self.assertEqual((exit_code, options, stdout), (1, None, ""))
+		self.assertEqual(stderr, "wn: error: cannot read the ISO {}: No such file or directory\n".format(missing))
+
+	def test_unreadable_iso_stops_setup(self):
+		exit_code, options, _, stderr = self.run_setup("--yes", "--iso", self.home.name)
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertEqual(stderr, "wn: error: cannot read the ISO {}: Is a directory\n".format(self.home.name))
 
 	def test_yes_shows_no_menu_in_a_terminal(self):
 		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
