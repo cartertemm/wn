@@ -14,7 +14,7 @@ from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launc
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_vm_settings, vm_hint
-from wn.downloads import BYTES_PER_GB, fetch_all
+from wn.downloads import BYTES_PER_GB, DEFAULT_DOWNLOADS_DIR, fetch_all
 from wn.errors import WnError
 from wn.payload import BATTERY_DRIVER, build_payload_iso
 from wn.qcow2 import create_empty_qcow2
@@ -455,5 +455,15 @@ class Installer:
 			"  python3 -m wn key{} win+r".format(option),
 			"  python3 -m wn type{} notepad".format(option),
 			"The UTM window shows the screen. Command acts as the Windows key there.",
+			"",
+			self.cache_hint(),
 		):
 			self.output.write(line + "\n")
+
+	def cache_hint(self):
+		downloads_dir = self.options.downloads_dir
+		path = os.path.abspath(os.path.expanduser(downloads_dir))
+		size = directory_file_bytes(path) / BYTES_PER_GB
+		if path == os.path.expanduser(DEFAULT_DOWNLOADS_DIR):
+			return "The download cache {} keeps the Windows ISO for the next wn setup ({:.1f} GB). To free the space, run python3 -m wn delete --cache".format(downloads_dir, size)
+		return "The downloads in {} stay there for the next wn setup ({:.1f} GB). To free the space, delete that folder".format(downloads_dir, size)
