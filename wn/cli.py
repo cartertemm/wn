@@ -14,6 +14,8 @@ from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
+from wn.clipboard import CLIPBOARD_COMMAND
+from wn.clipboard_commands import ClipboardCommands
 from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, load_config_skipping_bad_entries, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
@@ -127,6 +129,7 @@ def build_parser():
 	_add_agent_parser(subcommands, vm_filter)
 	_add_battery_parser(subcommands, vm_option)
 	_add_share_parsers(subcommands, vm_option, vm_filter)
+	_add_clipboard_parser(subcommands, vm_option)
 	return parser
 
 
@@ -189,6 +192,17 @@ def _add_share_parsers(subcommands, vm_option, vm_filter):
 	remove.add_argument("share", help="name of the share, as wn {} shows it".format(LIST_COMMAND))
 	remove.add_argument("--vm", metavar="NAME", help="the VM of the share. Needed only for a share that exists only in Windows (default: the VM in the share's entry in the config)")
 	remove.add_argument("--discard", action="store_true", help="only for a share that exists only in Windows: remove it even when its Windows cache holds files that never reached the Mac, and delete those files")
+
+
+def _add_clipboard_parser(subcommands, vm_option):
+	clipboard = subcommands.add_parser(CLIPBOARD_COMMAND, help="send the text you copy on the Mac to Windows, for a VM with no window",
+		description="Send the text you copy on the Mac to the Windows clipboard. UTM copies Windows text to the Mac on its own, but copies Mac text to Windows only while the VM's window has focus, so a VM with no window needs this. "
+		"wn clipboard on installs wn-clipboard in Windows, which runs in your Windows session and gets the text from the wn agent. Only plain text is sent.")
+	actions = clipboard.add_subparsers(dest="clipboard_command", metavar="action")
+	actions.required = True
+	actions.add_parser("on", parents=[vm_option], help="install wn-clipboard in Windows and start sending the Mac's text. The VM must be running")
+	actions.add_parser("off", parents=[vm_option], help="stop sending the Mac's text and remove wn-clipboard from Windows")
+	actions.add_parser("status", parents=[vm_option], help="show whether Windows is connected")
 
 
 def _add_mouse_parser(subcommands, vm_option):
@@ -555,7 +569,7 @@ def _update_vm_setting(context, bundle, key, value):
 	update_vm_settings(vm_name, {key: value})
 	changed = "Set {} to {} in {}".format(key, "true" if value else "false", config_path())
 	if not agent_has_work(load_config()):
-		context.print("{}. No VM has battery_sync, camera, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(changed))
+		context.print("{}. No VM has battery_sync, camera, clipboard, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(changed))
 	elif os.path.exists(agent.launch_agent_path()):
 		context.print("{}. The wn agent picks up the change within {} s".format(changed, agent.NOTIFIED_POLL_SECONDS))
 	else:
@@ -767,6 +781,17 @@ def run_remove_share(context):
 	return _run_share_action(context, lambda commands: commands.remove_share(name, context.arguments.discard), lambda: _remove_stopped_message(name))
 
 
+def run_clipboard(context):
+	commands = ClipboardCommands(context.config, context.vm_name, context.backend, context.stdout)
+	action = context.arguments.clipboard_command
+	if action == "on":
+		commands.turn_on()
+	elif action == "off":
+		commands.turn_off()
+	else:
+		commands.status()
+
+
 def run_delete(context):
 	arguments = context.arguments
 	named = arguments.vm is not None or arguments.vm_argument is not None
@@ -839,6 +864,7 @@ COMMANDS = {
 	SHARE_COMMAND: run_share,
 	LIST_COMMAND: run_list_shares,
 	REMOVE_COMMAND: run_remove_share,
+	CLIPBOARD_COMMAND: run_clipboard,
 }
 
 
@@ -849,7 +875,7 @@ def _load_command_config(arguments):
 	return load_config()
 
 
-RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "battery", SHARE_COMMAND)
+RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "battery", SHARE_COMMAND, CLIPBOARD_COMMAND)
 OPTIONAL_VM_COMMANDS = ("status", LIST_COMMAND, REMOVE_COMMAND, "agent")
 
 

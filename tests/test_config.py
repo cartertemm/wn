@@ -169,7 +169,7 @@ class ConfigTests(unittest.TestCase):
 			({"vms": {"Work-session": {}}}, "{path}: vms: the VM name 'Work-session' must not end in '-session'"),
 			({"vms": {"Win": {}, "win": {}}}, "{path}: vms: the VM name 'Win' differs from the VM 'win' only in letter case. VM names must differ in more than letter case"),
 			({"vms": {"Work": []}}, "{path}: vms.Work must be an object"),
-			({"vms": {"Work": {"cam": True}}}, "{path}: vms.Work: unknown setting 'cam'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
+			({"vms": {"Work": {"cam": True}}}, "{path}: vms.Work: unknown setting 'cam'. Known settings: camera, battery_sync, clipboard, screen_size, battery_file, qmp_socket"),
 			({"vms": {"Work": {"camera": "yes"}}}, "{path}: vms.Work: setting 'camera' has the wrong type"),
 			({"vms": {"Work": {"battery_sync": 1}}}, "{path}: vms.Work: setting 'battery_sync' has the wrong type"),
 			({"vms": {"Work": {}}, "default_vm": "Home"}, "{path}: default_vm 'Home' is not in vms"),
@@ -338,7 +338,7 @@ class ConfigTests(unittest.TestCase):
 		for name, entry, problem in (
 			("a,b", {}, "vms: the VM name 'a,b' must not start with '-' or contain a comma or a control character"),
 			("Work", [], "vms.Work must be an object"),
-			("Work", {"camara": True}, "vms.Work: unknown setting 'camara'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
+			("Work", {"camara": True}, "vms.Work: unknown setting 'camara'. Known settings: camera, battery_sync, clipboard, screen_size, battery_file, qmp_socket"),
 			("Work", {"camera": "yes"}, "vms.Work: setting 'camera' has the wrong type"),
 		):
 			with self.subTest(name=name, entry=entry):

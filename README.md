@@ -164,6 +164,22 @@ The wn agent must be running while a folder is shared. If the Mac is asleep or
 the agent is stopped, Windows file operations wait until the Mac side is
 available again without losing data.
 
+## Clipboard
+
+UTM copies text from Windows to the Mac in every mode. It copies Mac text to
+Windows only while the VM's window has focus, so a VM with no window, such as
+one made with `wn setup --headless`, never gets it. To send the text you copy
+on the Mac to Windows, run this while the VM is running:
+
+```sh
+wn clipboard on
+```
+
+This installs wn-clipboard in Windows. It starts when you sign in and gets
+each text you copy on the Mac from the wn agent, which must be running. Only
+plain text is sent. Check the connection with `wn clipboard status`, and stop
+sending with `wn clipboard off`.
+
 ## Hardware support
 
 ### Audio and microphone

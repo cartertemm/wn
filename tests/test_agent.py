@@ -407,7 +407,7 @@ class AgentCommandTests(unittest.TestCase):
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, stdout, stderr = self.run_cli("start")
 		self.assertEqual((exit_code, stderr), (0, ""))
-		self.assertIn("No VM in the config has battery_sync, camera, or shares, so the agent has nothing to do\n", stdout)
+		self.assertIn("No VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do\n", stdout)
 		loop.assert_not_called()
 
 	def test_ctrl_c_stops_the_agent_with_exit_code_1(self):
@@ -914,7 +914,7 @@ class AgentCameraTests(unittest.TestCase):
 		write_one_vm_config(self.home.name, vm={"battery_sync": False, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
 			stdout = self.run_cli("status")[1]
-		self.assertIn("Running: no\nNo VM in the config has battery_sync, camera, or shares, so the agent has nothing to do\n", stdout)
+		self.assertIn("Running: no\nNo VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do\n", stdout)
 
 
 class AgentShareTests(unittest.TestCase):

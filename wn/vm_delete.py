@@ -8,6 +8,7 @@ from typing import Callable
 
 from wn.agent import LOG_PATH, camera_pid_file_path, launch_agent_path, uninstall_launch_agent
 from wn.battery_file import battery_file_path
+from wn.clipboard import secret_path
 from wn.config import config_path, remove_vm_settings
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
@@ -35,6 +36,7 @@ def _vm_items(name, config, backend, in_utm, battery_files_kept=()):
 		("the QMP socket", qmp_socket_file(name)),
 		("the session QMP socket", qmp_socket_file(name, session=True)),
 		("the camera socket", camera_socket_file(name)),
+		("the clipboard token", secret_path(name)),
 	]
 	battery_file = battery_file_path(name, config.vm(name))
 	if battery_file not in battery_files_kept:
