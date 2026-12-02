@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from fakes import FakeBackend, FakeClock, unused_port, write_one_vm_config
+from fakes import FakeBackend, FakeClock, pin_wn_command, unused_port, write_one_vm_config
 from wn import agent, vm_delete
 from wn.clipboard import (
 	ACCEPTED,
@@ -46,6 +46,10 @@ from wn.share_sftp import utc_now
 
 TOKEN = "a" * 64
 LOCALHOST = "127.0.0.1"
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 class HomeTestCase(unittest.TestCase):
@@ -436,6 +440,16 @@ class CommandsTest(HomeTestCase):
 			with self.assertRaisesRegex(ClipboardError, "Clipboard sharing is off for Windows, but wn could not remove wn-clipboard from Windows: the clipboard remove script failed"):
 				self.commands().turn_off()
 		self.assertFalse(load_config().vm("Windows").clipboard)
+
+
+	def test_hints_name_the_command_that_started_wn(self):
+		update_vm_settings("Windows", {"clipboard": True})
+		self.backend.state = "stopped"
+		with mock.patch("wn.invocation._command", "python3 -m wn"):
+			self.commands().turn_off()
+			with self.assertRaisesRegex(ClipboardError, "Run python3 -m wn start, wait until Windows has started, then run python3 -m wn clipboard on again"):
+				self.commands().turn_on()
+		self.assertIn("Run python3 -m wn clipboard off while the VM runs", self.output.getvalue())
 
 
 class ConfigAndAgentTest(HomeTestCase):

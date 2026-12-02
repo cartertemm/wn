@@ -34,8 +34,8 @@ AGENT_CHECK_SECONDS = 5
 AGENT_STATE_MAX_AGE_SECONDS = 3 * STATE_REFRESH_SECONDS
 POLL_SECONDS = 1
 WINDOWS_LOG = "%TEMP%\\wn-clipboard.log"
-STOPPED_MESSAGE = "VM '{}' is {}. Run wn start{}, wait until Windows has started, then run wn {} {} again"
-NO_HOST_ADDRESS_MESSAGE = "{} is not on this Mac. Clipboard sharing needs the VM's network set to Shared Network in UTM. Change it in the VM's Network settings, restart the VM, then run wn {} on again"
+STOPPED_MESSAGE = "VM '{}' is {}. Run {wn} start{}, wait until Windows has started, then run {wn} {} {} again"
+NO_HOST_ADDRESS_MESSAGE = "{} is not on this Mac. Clipboard sharing needs the VM's network set to Shared Network in UTM. Change it in the VM's Network settings, restart the VM, then run {wn} {} on again"
 
 
 def guest_file(name):
@@ -114,9 +114,9 @@ class ClipboardCommands:
 	def turn_on(self):
 		state = self._windows_ready()
 		if state is not None:
-			raise ClipboardError(STOPPED_MESSAGE.format(self.vm_name, state, vm_hint(self.config, self.vm_name), CLIPBOARD_COMMAND, "on"))
+			raise ClipboardError(STOPPED_MESSAGE.format(self.vm_name, state, vm_hint(self.config, self.vm_name), CLIPBOARD_COMMAND, "on", wn=wn_command()))
 		if not self.address_present():
-			raise ClipboardError(NO_HOST_ADDRESS_MESSAGE.format(HOST_ADDRESS, CLIPBOARD_COMMAND))
+			raise ClipboardError(NO_HOST_ADDRESS_MESSAGE.format(HOST_ADDRESS, CLIPBOARD_COMMAND, wn=wn_command()))
 		self._ensure_agent()
 		secret = self.ensure_secret(self.vm_name)
 		params = {
@@ -133,7 +133,7 @@ class ClipboardCommands:
 			self._print("Clipboard sharing is on for {}. Text you copy on the Mac now reaches Windows. UTM already copies Windows text to the Mac.".format(self.vm_name))
 			return
 		self._print("Clipboard sharing is on for {}, but Windows has not connected within {} s. wn-clipboard starts when you sign in to Windows.".format(self.vm_name, CONNECT_TIMEOUT_SECONDS))
-		self._print("Check it with wn {} status{}. The Windows side logs to {}.".format(CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True), WINDOWS_LOG))
+		self._print("Check it with {wn} {} status{}. The Windows side logs to {}.".format(CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True), WINDOWS_LOG, wn=wn_command()))
 
 	def turn_off(self):
 		remove_vm_setting(self.vm_name, "clipboard")
@@ -146,11 +146,11 @@ class ClipboardCommands:
 			self._print("Clipboard sharing is off for {}. The VM is no longer in UTM.".format(self.vm_name))
 			return
 		except (ClipboardError, GuestError) as error:
-			raise ClipboardError("Clipboard sharing is off for {}, but wn could not remove wn-clipboard from Windows: {}. It can no longer connect. Run wn {} off{} again to remove it".format(
-				self.vm_name, error, CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True)))
+			raise ClipboardError("Clipboard sharing is off for {}, but wn could not remove wn-clipboard from Windows: {}. It can no longer connect. Run {wn} {} off{} again to remove it".format(
+				self.vm_name, error, CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True), wn=wn_command()))
 		if state is not None:
-			self._print("Clipboard sharing is off for {}. The VM is {}, so wn-clipboard stays in Windows, where it can no longer connect. Run wn {} off{} while the VM runs to remove it.".format(
-				self.vm_name, state, CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True)))
+			self._print("Clipboard sharing is off for {}. The VM is {}, so wn-clipboard stays in Windows, where it can no longer connect. Run {wn} {} off{} while the VM runs to remove it.".format(
+				self.vm_name, state, CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True), wn=wn_command()))
 			return
 		self._print("Clipboard sharing is off for {}, and wn-clipboard is removed from Windows.".format(self.vm_name))
 
