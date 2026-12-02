@@ -28,6 +28,7 @@ SETUP_DISPLAY = "virtio-ramfb"
 WINDOW_DISPLAY = "virtio-gpu-pci"
 FALLBACK_DISPLAY = "ramfb"
 DISPLAY_HARDWARE_CHOICES = (WINDOW_DISPLAY, SETUP_DISPLAY, FALLBACK_DISPLAY)
+UNKNOWN_DISPLAY = "unknown device"
 AUDIO_DEVICES = ("intel-hda", "ich9-intel-hda", "hda-output", "hda-duplex", "hda-micro")
 BLOCK_QMP = "qmp"
 BLOCK_RAMFB = "ramfb"
@@ -481,12 +482,12 @@ def set_display_hardware(bundle_path, hardware):
 
 
 def display_hardware(bundle_path):
-	"""Return the emulated device of the bundle's display window, or None when the VM is headless (it has no display)."""
+	"""Return the emulated device of the bundle's display window, UNKNOWN_DISPLAY when the display names none, or None when the VM is headless (it has no display)."""
 	result = {}
 
 	def read_hardware(config):
 		displays = config.get("Display") or []
-		result["hardware"] = displays[0].get("Hardware") if displays else None
+		result["hardware"] = displays[0].get("Hardware", UNKNOWN_DISPLAY) if displays else None
 		return False
 
 	_edit_config(bundle_path, read_hardware)

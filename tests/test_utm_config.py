@@ -18,6 +18,7 @@ from wn.utm_config import (
 	BLOCK_EXTRA,
 	BLOCK_QMP,
 	BLOCK_RAMFB,
+	UNKNOWN_DISPLAY,
 	UTMConfigError,
 	argument_units,
 	battery_file_for_bundle,
@@ -496,6 +497,14 @@ class SetHeadlessTests(unittest.TestCase):
 		self.assertEqual(display_hardware(bundle), "virtio-gpu-pci")
 		self.assertFalse(contains_sequence(arguments_of(config), ["-device", "ramfb"]))
 		self.assertTrue(contains_sequence(arguments_of(config), ["-device", "virtio-keyboard-pci,id=vkbd"]))
+
+	def test_display_with_no_hardware_key_is_not_headless(self):
+		bundle = self.bundle(headless=False)
+		config = self.read_config(bundle)
+		del config["Display"][0]["Hardware"]
+		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
+			plistlib.dump(config, plist_file)
+		self.assertEqual(display_hardware(bundle), UNKNOWN_DISPLAY)
 
 	def test_on_with_hardware(self):
 		bundle = self.bundle(headless=True)
