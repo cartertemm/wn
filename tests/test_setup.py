@@ -383,7 +383,7 @@ class RunTests(InstallerTestCase):
 		self.assertNotIn("--vm", output)
 
 	def test_summary_names_the_command_that_started_wn(self):
-		with mock.patch("wn.invocation._command", "python3 -m wn"):
+		with mock.patch("wn.invocation._command", "python3 -m wn"), mock.patch("wn.setup.DEFAULT_DOWNLOADS_DIR", "/dl"):
 			self.installer().run()
 		output = self.output.getvalue()
 		self.assertIn("  python3 -m wn status\n", output)
