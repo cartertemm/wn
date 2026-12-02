@@ -74,7 +74,7 @@ SHARE_EPILOG = """Limits:
 
 
 def build_parser():
-	parser = argparse.ArgumentParser(prog=wn_command(), description="Control a Windows VM from the terminal.")
+	parser = argparse.ArgumentParser(prog="wn", description="Control a Windows VM from the terminal.")
 	parser.add_argument("--version", action="version", version="wn " + __version__)
 	subcommands = parser.add_subparsers(dest="command", metavar="command")
 	subcommands.required = True
