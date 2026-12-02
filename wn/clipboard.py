@@ -491,7 +491,7 @@ class ClipboardServer:
 		"""Write the state file when it changes, and every STATE_REFRESH_SECONDS so commands can tell that this agent runs."""
 		vms = {name: {"state": endpoint.state, "detail": endpoint.detail, "clients": sum(1 for client in endpoint.clients if client.accepted)} for name, endpoint in self.endpoints.items()}
 		fresh = self.state_written_at is not None and now - self.state_written_at < STATE_REFRESH_SECONDS
-		if vms == self.last_state and fresh:
+		if (vms == self.last_state and fresh) or self.stopping.is_set():
 			return
 		directory = os.path.dirname(self.state_file)
 		os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -531,9 +531,16 @@ class ClipboardServer:
 		self.thread.start()
 
 	def stop(self):
+		"""Stop the thread. Shut the client sockets first, so a send that a slow guest blocks ends at once."""
 		self.stopping.set()
+		for endpoint in list(self.endpoints.values()):
+			for client in list(endpoint.clients):
+				try:
+					client.sock.shutdown(socket.SHUT_RDWR)
+				except OSError:
+					pass
 		if self.thread is not None:
 			self.thread.join(THREAD_STOP_SECONDS)
-		for endpoint in self.endpoints.values():
+		for endpoint in list(self.endpoints.values()):
 			self._close(endpoint)
 		remove_file(self.state_file)

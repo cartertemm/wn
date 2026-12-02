@@ -18,9 +18,11 @@ from wn.clipboard import (
 	FIRST_PORT,
 	IDLE_TICK_SECONDS,
 	LISTENING_STATE,
+	MAX_TEXT_BYTES,
 	PING_FRAME,
 	PING_SECONDS,
 	PROTOCOL_VERSION,
+	STATE_REFRESH_SECONDS,
 	TEXT_FRAME,
 	TICK_SECONDS,
 	WAITING_STATE,
@@ -266,6 +268,26 @@ class ServerTest(HomeTestCase):
 		self.assertEqual({}, self.server.endpoints)
 		self.assertEqual(0, self.pasteboard.reads)
 		self.assertEqual({}, read_state()["vms"])
+
+	def test_writes_no_state_file_once_stopping(self):
+		self.server.tick()
+		self.server.stopping.set()
+		os.remove(state_path())
+		self.clock.advance(STATE_REFRESH_SECONDS)
+		self.server.tick()
+		self.assertFalse(os.path.exists(state_path()))
+
+	def test_stop_ends_a_send_that_a_full_guest_blocks(self):
+		self.server.tick()
+		guest = self.connect()
+		guest.recv(len(ACCEPTED))
+		self.server.start()
+		self.pasteboard.copy("x" * (MAX_TEXT_BYTES - 64))
+		time.sleep(0.5)
+		started = time.monotonic()
+		self.server.stop()
+		self.assertLess(time.monotonic() - started, 2)
+		self.assertFalse(self.server.thread.is_alive())
 
 	def test_writes_a_state_file_with_the_protocol_and_removes_it_on_stop(self):
 		self.server.tick()
