@@ -19,6 +19,7 @@ from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
 from wn.config import agent_has_work, config_path, load_config_skipping_bad_entries
 from wn.errors import WnError
+from wn.invocation import wn_command
 from wn.qmp import qmp_client_for
 from wn.share_sftp import SERVING_STATE, SftpServerSupervisor, read_mac_state, remove_file, share_paths, utc_now
 from wn.shares import HOST_ADDRESS, REMOVE_COMMAND, shares_for_vm
@@ -424,7 +425,7 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 		return
 	running = foreground_pid()
 	if running is not None:
-		raise AgentError("the agent is already running with PID {}. Run wn agent stop first".format(running))
+		raise AgentError("the agent is already running with PID {}. Run {} agent stop first".format(running, wn_command()))
 	path = pid_file_path()
 	_write_pid_file(path, os.getpid())
 	remove_file(os.path.expanduser(OLD_CAMERA_PID_FILE))
@@ -483,7 +484,7 @@ def stop_agent(output, run=None, uid=None):
 	uid = os.getuid() if uid is None else uid
 	if os.path.exists(launch_agent_path()) and launchd_state(run, uid)[0]:
 		_require_success(_launchctl(run, "bootout", _service_target(uid)), "bootout")
-		output.write("Stopped {} with launchctl bootout. It starts again when you log in or run wn agent start\n".format(LAUNCHD_LABEL))
+		output.write("Stopped {} with launchctl bootout. It starts again when you log in or run {} agent start\n".format(LAUNCHD_LABEL, wn_command()))
 		return
 	pid = foreground_pid()
 	if pid is None:
@@ -561,8 +562,8 @@ def _share_lines(config, vm_name, running):
 
 def _uninstall_share_warning(count):
 	if count == 1:
-		return "1 share is still in the config. It stops working until you install the agent again. To remove it for good, run wn {} NAME before you uninstall.\n".format(REMOVE_COMMAND)
-	return "{} shares are still in the config. They stop working until you install the agent again. To remove them for good, run wn {} NAME for each before you uninstall.\n".format(count, REMOVE_COMMAND)
+		return "1 share is still in the config. It stops working until you install the agent again. To remove it for good, run {} {} NAME before you uninstall.\n".format(wn_command(), REMOVE_COMMAND)
+	return "{} shares are still in the config. They stop working until you install the agent again. To remove them for good, run {} {} NAME for each before you uninstall.\n".format(count, wn_command(), REMOVE_COMMAND)
 
 
 def _vm_status_lines(config, vm_name, running):
