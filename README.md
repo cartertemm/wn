@@ -274,7 +274,7 @@ Note: These same steps can be used for a key other than Caps Lock as well. Setti
 ## Current limitations
 
 - There is no GPU acceleration yet. Windows renders the desktop on the CPU.
-- Microsoft has only authorized Parallels Desktop for running Windows 11 Pro on a Mac. Windows installs with Microsoft's generic key and remains unactivated until you enter your own key in Settings. IoT Enterprise LTSC installs with no key and also remains unactivated until you enter one.
+- Microsoft has only authorized Parallels Desktop for running Windows 11 Pro on a Mac. Windows installs with Microsoft's generic key and remains unactivated until you enter your own key in Settings.
 
 ## Roadmap
 

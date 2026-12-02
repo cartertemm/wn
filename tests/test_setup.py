@@ -26,7 +26,7 @@ from wn.setup import (
 	clone_file,
 	restart_utm,
 )
-from wn.unattend import EDITIONS, SETUP_DONE_MARKER, Edition
+from wn.unattend import EDITIONS, SETUP_DONE_MARKER
 from wn.utm_config import DEFAULT_AUDIO_ARGUMENTS, WINDOW_DISPLAY, UTMConfigError
 
 
@@ -587,7 +587,7 @@ class FailureTests(InstallerTestCase):
 			self.assert_space_needed(60 + 40 + 940 + 60)
 
 	def test_space_fits_the_pinned_iso(self):
-		small_iso = Edition("Windows 11 IoT Enterprise LTSC 2024", pinned_iso=dataclasses.replace(IOT_ENTERPRISE_LTSC_ISO, size=30))
+		small_iso = dataclasses.replace(EDITIONS["IoT Enterprise LTSC"], pinned_iso=dataclasses.replace(IOT_ENTERPRISE_LTSC_ISO, size=30))
 		with self.space_constants(), mock.patch.dict("wn.setup.EDITIONS", {"IoT Enterprise LTSC": small_iso}):
 			self.assert_space_needed(30 + 40 + 940 + 30, edition="IoT Enterprise LTSC")
 

@@ -74,7 +74,7 @@ POWER_SETTINGS = (
 class Edition:
 	"""An edition wn can install. ``pinned_iso`` is None for the multi-edition ISO from Microsoft's download page."""
 	image_name: str
-	product_key: Optional[str] = None
+	product_key: str
 	pinned_iso: Optional[PinnedIso] = None
 
 
@@ -88,7 +88,7 @@ EDITIONS = {
 	"Pro for Workstations": Edition("Windows 11 Pro for Workstations", "DXG7C-N36C4-C4HTG-X4T3X-2YV77"),
 	"Education": Edition("Windows 11 Education", "YNMGQ-8RYV3-4PGQ3-C8XTP-7CFBY"),
 	"Education N": Edition("Windows 11 Education N", "84NGF-MHBT6-FXBX8-QWJK7-DRR8H"),
-	"IoT Enterprise LTSC": Edition("Windows 11 IoT Enterprise LTSC 2024", pinned_iso=IOT_ENTERPRISE_LTSC_ISO),
+	"IoT Enterprise LTSC": Edition("Windows 11 IoT Enterprise LTSC 2024", "KBN8V-HFGQ4-MGXVD-347P6-PDQGT", IOT_ENTERPRISE_LTSC_ISO),
 }
 
 
@@ -242,9 +242,8 @@ def _windows_pe(root, options):
 	_add_values(_add(image, "InstallTo"), [("DiskID", INSTALL_DISK_ID), ("PartitionID", WINDOWS_PARTITION_ID)])
 	user_data = _add(setup, "UserData")
 	_add(user_data, "AcceptEula", True)
-	if edition.product_key:
-		product_key = _add(user_data, "ProductKey")
-		_add_values(product_key, [("Key", edition.product_key), ("WillShowUI", "OnError")])
+	product_key = _add(user_data, "ProductKey")
+	_add_values(product_key, [("Key", edition.product_key), ("WillShowUI", "OnError")])
 
 
 def _specialize(root, options):

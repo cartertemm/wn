@@ -154,11 +154,11 @@ class WindowsPETests(unittest.TestCase):
 				self.assertEqual(text(setup, "u:UserData/u:ProductKey/u:Key"), key)
 				self.assertIsNone(EDITIONS[edition].pinned_iso)
 
-	def test_iot_enterprise_ltsc_has_its_image_name_and_no_product_key(self):
+	def test_iot_enterprise_ltsc_has_its_image_name_and_product_key(self):
 		setup = component(parse(options(edition="IoT Enterprise LTSC")), "windowsPE", "Microsoft-Windows-Setup")
 		self.assertEqual(text(setup, "u:ImageInstall/u:OSImage/u:InstallFrom/u:MetaData/u:Value"), "Windows 11 IoT Enterprise LTSC 2024")
-		self.assertEqual(text(setup, "u:UserData/u:AcceptEula"), "true")
-		self.assertIsNone(setup.find("u:UserData/u:ProductKey", NS))
+		self.assertEqual(text(setup, "u:UserData/u:ProductKey/u:Key"), "KBN8V-HFGQ4-MGXVD-347P6-PDQGT")
+		self.assertEqual(text(setup, "u:UserData/u:ProductKey/u:WillShowUI"), "OnError")
 		self.assertEqual(EDITIONS["IoT Enterprise LTSC"].pinned_iso, IOT_ENTERPRISE_LTSC_ISO)
 
 	def test_unknown_edition(self):
