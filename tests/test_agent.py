@@ -15,7 +15,7 @@ from unittest import mock
 
 import fakes
 from fake_qmp_server import TCPFakeQMPServer, reply
-from fakes import unused_port, write_config, write_one_vm_config
+from fakes import pin_wn_command, unused_port, write_config, write_one_vm_config
 from wn import agent
 from wn.agent import (
 	BOOTOUT_POLL_SECONDS,
@@ -41,6 +41,11 @@ from wn.battery_sync import BLOCK_SIZE, decode_block
 from wn.cli import main
 from wn.config import Config, VMSettings, config_path, load_config
 from wn.utm_config import default_battery_file
+
+
+def setUpModule():
+	pin_wn_command()
+
 
 UPDATED = "2026-11-11T12:00:00Z"
 CHARGING_NO_ESTIMATE = (
@@ -407,7 +412,7 @@ class AgentCommandTests(unittest.TestCase):
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, stdout, stderr = self.run_cli("start")
 		self.assertEqual((exit_code, stderr), (0, ""))
-		self.assertIn("No VM in the config has battery_sync, camera, or shares, so the agent has nothing to do\n", stdout)
+		self.assertIn("No VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do\n", stdout)
 		loop.assert_not_called()
 
 	def test_ctrl_c_stops_the_agent_with_exit_code_1(self):
@@ -914,7 +919,7 @@ class AgentCameraTests(unittest.TestCase):
 		write_one_vm_config(self.home.name, vm={"battery_sync": False, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
 			stdout = self.run_cli("status")[1]
-		self.assertIn("Running: no\nNo VM in the config has battery_sync, camera, or shares, so the agent has nothing to do\n", stdout)
+		self.assertIn("Running: no\nNo VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do\n", stdout)
 
 
 class AgentShareTests(unittest.TestCase):

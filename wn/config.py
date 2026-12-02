@@ -10,12 +10,13 @@ from typing import Dict, Optional, Tuple
 
 from wn.backends.utm import DEFAULT_UTMCTL_PATH
 from wn.errors import WnError
+from wn.invocation import wn_command
 from wn.shares import CONFIG_DIRECTORY, Share, split_shares
 from wn.text_input import DEFAULT_KEY_DELAY_MS
 from wn.utm_config import QMP_SESSION_SUFFIX
 
 CONFIG_RELATIVE_PATH = os.path.join(CONFIG_DIRECTORY, "config.json")
-NO_VMS_MESSAGE = "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME"
+NO_VMS_MESSAGE = "wn knows no VMs. Create one with {wn} setup, or add a VM from UTM with {wn} default NAME"
 
 
 class ConfigError(WnError):
@@ -30,6 +31,7 @@ class VMResolutionError(WnError):
 class VMSettings:
 	camera: bool = False
 	battery_sync: bool = True
+	clipboard: bool = False
 	screen_size: Optional[str] = None
 	battery_file: Optional[str] = None
 	qmp_socket: Optional[str] = None
@@ -66,6 +68,7 @@ FIELD_TYPES = {
 VM_FIELD_TYPES = {
 	"camera": (bool,),
 	"battery_sync": (bool,),
+	"clipboard": (bool,),
 	"screen_size": (str, type(None)),
 	"battery_file": (str, type(None)),
 	"qmp_socket": (str, type(None)),
@@ -257,6 +260,17 @@ def update_vm_settings(name, values, path=None):
 	update_config_file(update, path)
 
 
+def remove_vm_setting(name, key, path=None):
+	"""Remove setting ``key`` from the entry of VM ``name`` in vms. Do nothing when the entry or the setting is missing."""
+	path = path or config_path()
+	vms = dict(_current_values(path).get("vms") or {})
+	entry = vms.get(name)
+	if not isinstance(entry, dict) or key not in entry:
+		return
+	vms[name] = {setting: value for setting, value in entry.items() if setting != key}
+	update_config_file({"vms": vms}, path)
+
+
 def set_default_vm(name, path=None):
 	update_config_file({"default_vm": name}, path)
 
@@ -275,8 +289,8 @@ def remove_vm_settings(name, path=None):
 
 
 def agent_has_work(config):
-	"""Return True when a VM in the config has battery_sync or camera on, or has shares, so the agent has something to serve."""
-	if any(settings.battery_sync or settings.camera for settings in config.vms.values()):
+	"""Return True when a VM in the config has battery_sync, camera, or clipboard on, or has shares, so the agent has something to serve."""
+	if any(settings.battery_sync or settings.camera or settings.clipboard for settings in config.vms.values()):
 		return True
 	return any(share.vm in config.vms for share in config.shares)
 
@@ -310,12 +324,12 @@ def resolve_vm_name(config, vm_option, vm_argument, command, registered_only=Tru
 		check_vm_name(name)
 		if registered_only and name not in config.vms:
 			if not config.vms:
-				raise VMResolutionError(NO_VMS_MESSAGE)
+				raise VMResolutionError(NO_VMS_MESSAGE.format(wn=wn_command()))
 			raise VMResolutionError("unknown VM '{}'. VMs: {}".format(name, vm_names(config)))
 		return name
 	bare = _bare_vm(config)
 	if bare is not None:
 		return bare
 	if not config.vms:
-		raise VMResolutionError(NO_VMS_MESSAGE)
-	raise VMResolutionError("more than one VM and no default. Name one, such as wn {} --vm {}, or set a default with wn default NAME. VMs: {}".format(command, shlex.quote(next(iter(config.vms))), vm_names(config)))
+		raise VMResolutionError(NO_VMS_MESSAGE.format(wn=wn_command()))
+	raise VMResolutionError("more than one VM and no default. Name one, such as {wn} {} --vm {}, or set a default with {wn} default NAME. VMs: {}".format(command, shlex.quote(next(iter(config.vms))), vm_names(config), wn=wn_command()))

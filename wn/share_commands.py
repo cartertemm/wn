@@ -17,6 +17,7 @@ from wn.config import REMOVE_SETTING, agent_has_work, load_config, resolve_vm_na
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, fetch_share_tools
 from wn.errors import WnError
 from wn.guest_runner import BOM_TEXT, DEFAULT_SCRIPT_TIMEOUT_SECONDS, FileOffer, GuestError, GuestRunner
+from wn.invocation import wn_command
 from wn.setup import install_agent
 from wn.share_sftp import (
 	CLEANUP_SCRIPT,
@@ -105,12 +106,12 @@ LOCK_FILE_NAME = "commands.lock"
 READ_WRITE_TEXT = "read and write"
 READ_ONLY_TEXT = "read only"
 GUEST_AGENT_DOWN_MESSAGE = "Windows is still starting (no answer from the guest agent). Try again in a minute. If this keeps happening, install the UTM guest tools in Windows"
-NO_HOST_ADDRESS_MESSAGE = "{} is not on this Mac. wn shares need the VM's network set to Shared Network in UTM. Change it in the VM's Network settings, restart the VM, then run wn {} again"
-INSTALL_AGENT_COMMAND = "python3 -m wn agent --install"
-AGENT_NOT_STEADY_MESSAGE = "the wn agent did not start and stay running, so wn share changed nothing in Windows. See {} for the cause. If you updated wn or moved its folder, run {}. Then run wn {} again"
-SHARE_STOPPED_MESSAGE = "VM '{}' is {}. Run wn start{}, wait until Windows has started, then run wn {} again"
+NO_HOST_ADDRESS_MESSAGE = "{} is not on this Mac. wn shares need the VM's network set to Shared Network in UTM. Change it in the VM's Network settings, restart the VM, then run {wn} {} again"
+INSTALL_AGENT_COMMAND = "{wn} agent --install"
+AGENT_NOT_STEADY_MESSAGE = "the wn agent did not start and stay running, so wn share changed nothing in Windows. See {} for the cause. If you updated wn or moved its folder, run {}. Then run {wn} {} again"
+SHARE_STOPPED_MESSAGE = "VM '{}' is {}. Run {wn} start{}, wait until Windows has started, then run {wn} {} again"
 LOCKED_MESSAGE = "another wn share or wn unshare command is running. Wait for it to finish, then try again"
-REMOVE_STOPPED_MESSAGE = "VM '{}' is {}. Start it with wn start{} and run wn {} again, so wn can remove the share from Windows too"
+REMOVE_STOPPED_MESSAGE = "VM '{}' is {}. Start it with {wn} start{} and run {wn} {} again, so wn can remove the share from Windows too"
 NOT_READ = object()
 MACOS_PROTECTED_FOLDERS = (
 	os.path.join("~", "Desktop"),
@@ -251,7 +252,7 @@ class ShareCommands:
 	def _check_vm(self, command, stopped_message=SHARE_STOPPED_MESSAGE):
 		status = self.backend.status()
 		if status.state != RUNNING_STATE:
-			raise ShareError(stopped_message.format(status.name, status.state, vm_hint(self.config, self.current_vm), command))
+			raise ShareError(stopped_message.format(status.name, status.state, vm_hint(self.config, self.current_vm), command, wn=wn_command()))
 		if not self._guest_agent_answers():
 			raise ShareError(GUEST_AGENT_DOWN_MESSAGE)
 
@@ -338,7 +339,8 @@ class ShareCommands:
 
 		state = self._wait(read, lambda state: steady() and self._agent_serves_shares(state), AGENT_PICKUP_TIMEOUT_SECONDS + AGENT_STEADY_SECONDS)
 		if not steady():
-			raise ShareError(AGENT_NOT_STEADY_MESSAGE.format(os.path.expanduser(LOG_PATH), INSTALL_AGENT_COMMAND, SHARE_COMMAND))
+			wn = wn_command()
+			raise ShareError(AGENT_NOT_STEADY_MESSAGE.format(os.path.expanduser(LOG_PATH), INSTALL_AGENT_COMMAND.format(wn=wn), SHARE_COMMAND, wn=wn))
 		return self._agent_serves_shares(state)
 
 	def _running_agent_serves_shares(self):
@@ -352,7 +354,7 @@ class ShareCommands:
 				"Installed the wn agent and started it: {}".format(path),
 				"It runs the Mac side of your shared folders.",
 				"Log: {}".format(os.path.expanduser(LOG_PATH)),
-				"To remove it: python3 -m wn agent --uninstall",
+				"To remove it: {} agent --uninstall".format(wn_command()),
 			):
 				self._print(line)
 			return
@@ -371,7 +373,7 @@ class ShareCommands:
 		state = self._run_script(PREPARE_SCRIPT, {"name": name, "vm_path": vm_path}, DEFAULT_SCRIPT_TIMEOUT_SECONDS)
 		if state["removing"]:
 			self._run_script(TASK_SCRIPT, {"restart": False}, DEFAULT_SCRIPT_TIMEOUT_SECONDS)
-			raise ShareError("Windows is still removing a share named {}. Wait a minute and run wn {} again".format(name, SHARE_COMMAND))
+			raise ShareError("Windows is still removing a share named {}. Wait a minute and run {wn} {} again".format(name, SHARE_COMMAND, wn=wn_command()))
 		return state
 
 	def _refuse_guest_state(self, state, vm_path):
@@ -410,14 +412,14 @@ class ShareCommands:
 			}
 			result = self._run_script(FETCH_SCRIPT, params, FETCH_TIMEOUT_SECONDS + WINFSP_INSTALL_TIMEOUT_SECONDS)
 		if result["mismatch"]:
-			raise ShareError("the file Windows received does not match its SHA-256 ({}). Windows deleted it. Run wn {} again".format(result["mismatch"], SHARE_COMMAND))
+			raise ShareError("the file Windows received does not match its SHA-256 ({}). Windows deleted it. Run {wn} {} again".format(result["mismatch"], SHARE_COMMAND, wn=wn_command()))
 		winfsp_exit = result["winfsp_exit"]
 		if winfsp_exit and winfsp_exit != RESTART_NEEDED_EXIT_CODE:
 			raise ShareError("WinFsp setup failed in Windows with exit code {}:\n".format(winfsp_exit) + "\n".join(result["winfsp_log"]))
 		if need_winfsp:
 			self._print(WINFSP_NOTICE)
 		if winfsp_exit == RESTART_NEEDED_EXIT_CODE:
-			raise ShareError("WinFsp is installed but Windows needs a restart. Restart Windows, then run wn {} again".format(SHARE_COMMAND))
+			raise ShareError("WinFsp is installed but Windows needs a restart. Restart Windows, then run {wn} {} again".format(SHARE_COMMAND, wn=wn_command()))
 
 	def _push_common_files(self, state):
 		"""Push the VM's client key and the supervisor script when Windows has other copies. Return True when the script changed."""
@@ -437,7 +439,7 @@ class ShareCommands:
 		if _state_of(entry) == SERVING_STATE:
 			return
 		if entry is None:
-			raise ShareError("the wn agent did not pick up the share within {} s. Check wn agent status. If you updated wn, run python3 -m wn agent --install so the agent runs the new code".format(AGENT_PICKUP_TIMEOUT_SECONDS))
+			raise ShareError("the wn agent did not pick up the share within {} s. Check {wn} agent status. If you updated wn, run {wn} agent --install so the agent runs the new code".format(AGENT_PICKUP_TIMEOUT_SECONDS, wn=wn_command()))
 		raise ShareError("the wn agent did not start serving the share. It reports: {}".format(_reported(entry)))
 
 	def _wait_for_mount(self, name, folder):
@@ -469,7 +471,7 @@ class ShareCommands:
 				self.runner.push(folder + "\\" + REMOVE_MARKER_NAME, b"")
 			except WnError as error:
 				if config_written:
-					return ["Also could not ask Windows to remove the share: {}. wn kept the share in the config. Run wn {} {} to finish".format(error, REMOVE_COMMAND, name)]
+					return ["Also could not ask Windows to remove the share: {}. wn kept the share in the config. Run {wn} {} {} to finish".format(error, REMOVE_COMMAND, name, wn=wn_command())]
 				problems.append("Also could not ask Windows to remove the share: {}".format(error))
 		if config_written:
 			try:
@@ -508,7 +510,7 @@ class ShareCommands:
 		check_new_share(share, current)
 		self._check_vm(SHARE_COMMAND)
 		if not self.address_present():
-			raise ShareError(NO_HOST_ADDRESS_MESSAGE.format(HOST_ADDRESS, SHARE_COMMAND))
+			raise ShareError(NO_HOST_ADDRESS_MESSAGE.format(HOST_ADDRESS, SHARE_COMMAND, wn=wn_command()))
 		self._ensure_agent()
 		tools = self.fetch_tools(report=self._print)
 		self.install_binaries(tools, self.paths)
@@ -545,7 +547,7 @@ class ShareCommands:
 				raise ShareError("\n".join([str(error)] + problems)) from error
 			raise
 		self._print("{}: {} is now at {} in Windows, {}".format(name, mac_path, vm_path, READ_ONLY_TEXT if read_only else READ_WRITE_TEXT))
-		self._print("Windows writes reach the Mac about {} s after a file is closed. See wn {} --help for the limits.".format(WRITE_BACK_SECONDS, SHARE_COMMAND))
+		self._print("Windows writes reach the Mac about {} s after a file is closed. See {wn} {} --help for the limits.".format(WRITE_BACK_SECONDS, SHARE_COMMAND, wn=wn_command()))
 
 	def _guest_view(self):
 		"""Return the guest's shares object, or None and the text that says why Windows' view is unknown."""
@@ -567,9 +569,9 @@ class ShareCommands:
 	def _share_line(self, share, mac_state, agent_installed, agent_running, guest, unknown_text):
 		mac_entry = mac_state.get(share.name)
 		if not agent_running and not agent_installed:
-			mac_text = "the agent is not installed. Run {}".format(INSTALL_AGENT_COMMAND)
+			mac_text = "the agent is not installed. Run {}".format(INSTALL_AGENT_COMMAND.format(wn=wn_command()))
 		elif not agent_running:
-			mac_text = "the agent is not running. Run wn agent start"
+			mac_text = "the agent is not running. Run {} agent start".format(wn_command())
 		elif mac_entry is None:
 			mac_text = "no state yet"
 		elif _state_of(mac_entry) == SERVING_STATE:
@@ -597,7 +599,7 @@ class ShareCommands:
 		listed = [share for share in shares if share.vm in vm_names]
 		unregistered = [share for share in shares if share.vm not in self.config.vms] if self.vm_name is None else []
 		if not listed and not unregistered and not any(windows_only.values()):
-			self._print("No shares. Add one with wn {} <dir-on-mac> <dir-on-vm>".format(SHARE_COMMAND))
+			self._print("No shares. Add one with {} {} <dir-on-mac> <dir-on-vm>".format(wn_command(), SHARE_COMMAND))
 			return
 		if listed:
 			mac_state = read_mac_state(self.paths)["shares"]
@@ -609,10 +611,10 @@ class ShareCommands:
 				self._print(self._share_line(share, mac_state, agent_installed, agent_running, guest, unknown_text))
 			for key in windows_only[vm_name]:
 				path = guest[key].get("path")
-				self._print("{} ({}): exists only in Windows{}. The Mac has no share by this name, so this folder does not work in Windows. Run wn {} {} --vm {} to remove it from Windows.".format(
-					key, vm_name, ", at {}".format(path) if path else "", REMOVE_COMMAND, shlex.quote(key), shlex.quote(vm_name)))
+				self._print("{} ({}): exists only in Windows{}. The Mac has no share by this name, so this folder does not work in Windows. Run {wn} {} {} --vm {} to remove it from Windows.".format(
+					key, vm_name, ", at {}".format(path) if path else "", REMOVE_COMMAND, shlex.quote(key), shlex.quote(vm_name), wn=wn_command()))
 		for share in unregistered:
-			self._print("{0} ({1}): VM '{1}' is not in the config, so the agent does not serve this share. Run wn {2} {0} to remove it.".format(share.name, share.vm, REMOVE_COMMAND))
+			self._print("{0} ({1}): VM '{1}' is not in the config, so the agent does not serve this share. Run {wn} {2} {0} to remove it.".format(share.name, share.vm, REMOVE_COMMAND, wn=wn_command()))
 
 	def _find_share(self, name):
 		"""Return the config entry of share ``name``, or None and the guest's status when only Windows has it."""
@@ -655,7 +657,7 @@ class ShareCommands:
 		deadline = self.clock() + REMOVE_TIMEOUT_SECONDS
 		next_progress = self.clock()
 		last_updated = None
-		command = "wn {} {}{}".format(REMOVE_COMMAND, name, vm_hint(self.config, self.current_vm, option=True) if windows_only else "")
+		command = "{} {} {}{}".format(wn_command(), REMOVE_COMMAND, name, vm_hint(self.config, self.current_vm, option=True) if windows_only else "")
 		while True:
 			guest, updated = self._read_guest_status()
 			if guest is not None and _status_key(guest, name) is None:
@@ -677,7 +679,7 @@ class ShareCommands:
 					pending = entry.get("pending")
 					detail = entry.get("detail")
 					waiting = "Waiting for Windows to upload {} {} to the Mac".format(pending, "file" if pending == 1 else "files") if isinstance(pending, int) else "Waiting for Windows to finish its uploads to the Mac" + (" ({})".format(detail) if detail else "")
-					self._print("{}. Press Ctrl+C to stop waiting. If you stop, Windows still removes the share after its uploads. Run wn {} {} again to remove it from the Mac.".format(waiting, REMOVE_COMMAND, name))
+					self._print("{}. Press Ctrl+C to stop waiting. If you stop, Windows still removes the share after its uploads. Run {wn} {} {} again to remove it from the Mac.".format(waiting, REMOVE_COMMAND, name, wn=wn_command()))
 					next_progress = self.clock() + REMOVE_PROGRESS_SECONDS
 			if self.clock() >= deadline:
 				raise ShareError("Windows did not remove the share within {} s. Windows reports: {}. Run {} again later".format(REMOVE_TIMEOUT_SECONDS, _reported(entry), command))
@@ -693,7 +695,7 @@ class ShareCommands:
 			self._remove_windows_only(_status_key(guest, name), guest, discard)
 			return
 		if discard:
-			raise ShareError("--discard only applies to a share that exists only in Windows. {} is shared from the Mac, so run wn {} {} without --discard".format(share.name, REMOVE_COMMAND, share.name))
+			raise ShareError("--discard only applies to a share that exists only in Windows. {} is shared from the Mac, so run {wn} {} {} without --discard".format(share.name, REMOVE_COMMAND, share.name, wn=wn_command()))
 		try:
 			self._check_vm(REMOVE_COMMAND, REMOVE_STOPPED_MESSAGE)
 		except UnknownVMError:
@@ -701,9 +703,10 @@ class ShareCommands:
 			self._print("VM '{}' no longer exists in UTM, so only the Mac side was removed".format(self.current_vm))
 			return
 		if not self.agent_running() and not self.agent_installed():
-			raise ShareError("the wn agent is not installed, so Windows cannot upload its last changes to the Mac. Run {}, then run wn {} {} again".format(INSTALL_AGENT_COMMAND, REMOVE_COMMAND, share.name))
+			wn = wn_command()
+			raise ShareError("the wn agent is not installed, so Windows cannot upload its last changes to the Mac. Run {}, then run {} {} {} again".format(INSTALL_AGENT_COMMAND.format(wn=wn), wn, REMOVE_COMMAND, share.name))
 		if not self.agent_running():
-			raise ShareError("the wn agent is not running, so Windows cannot upload its last changes to the Mac. Run wn agent start, then run wn {} {} again".format(REMOVE_COMMAND, share.name))
+			raise ShareError("the wn agent is not running, so Windows cannot upload its last changes to the Mac. Run {wn} agent start, then run {wn} {} {} again".format(REMOVE_COMMAND, share.name, wn=wn_command()))
 		self._ask_windows_to_remove(share.name)
 		self._run_script(TASK_SCRIPT, {"restart": False}, DEFAULT_SCRIPT_TIMEOUT_SECONDS)
 		guest = self._wait_for_removal(share.name)

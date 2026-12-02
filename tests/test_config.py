@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from fakes import pin_wn_command
 from wn.config import (
 	NO_VMS_MESSAGE,
 	REMOVE_SETTING,
@@ -28,6 +29,10 @@ from wn.shares import MAC_TO_VM, Share
 
 SHARE_PORT = 47321
 BAD_PORT = 1
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 def make_share(port=SHARE_PORT):
@@ -169,7 +174,7 @@ class ConfigTests(unittest.TestCase):
 			({"vms": {"Work-session": {}}}, "{path}: vms: the VM name 'Work-session' must not end in '-session'"),
 			({"vms": {"Win": {}, "win": {}}}, "{path}: vms: the VM name 'Win' differs from the VM 'win' only in letter case. VM names must differ in more than letter case"),
 			({"vms": {"Work": []}}, "{path}: vms.Work must be an object"),
-			({"vms": {"Work": {"cam": True}}}, "{path}: vms.Work: unknown setting 'cam'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
+			({"vms": {"Work": {"cam": True}}}, "{path}: vms.Work: unknown setting 'cam'. Known settings: camera, battery_sync, clipboard, screen_size, battery_file, qmp_socket"),
 			({"vms": {"Work": {"camera": "yes"}}}, "{path}: vms.Work: setting 'camera' has the wrong type"),
 			({"vms": {"Work": {"battery_sync": 1}}}, "{path}: vms.Work: setting 'battery_sync' has the wrong type"),
 			({"vms": {"Work": {}}, "default_vm": "Home"}, "{path}: default_vm 'Home' is not in vms"),
@@ -338,7 +343,7 @@ class ConfigTests(unittest.TestCase):
 		for name, entry, problem in (
 			("a,b", {}, "vms: the VM name 'a,b' must not start with '-' or contain a comma or a control character"),
 			("Work", [], "vms.Work must be an object"),
-			("Work", {"camara": True}, "vms.Work: unknown setting 'camara'. Known settings: camera, battery_sync, screen_size, battery_file, qmp_socket"),
+			("Work", {"camara": True}, "vms.Work: unknown setting 'camara'. Known settings: camera, battery_sync, clipboard, screen_size, battery_file, qmp_socket"),
 			("Work", {"camera": "yes"}, "vms.Work: setting 'camera' has the wrong type"),
 		):
 			with self.subTest(name=name, entry=entry):
@@ -405,9 +410,13 @@ class ResolveVMNameTests(unittest.TestCase):
 		self.assert_error("unknown VM 'Nope'. VMs: Windows, Work", two, "Nope", None, "start")
 		self.assert_error("more than one VM and no default. Name one, such as wn ip --vm Windows, or set a default with wn default NAME. VMs: Windows, Work", two, None, None, "ip")
 		self.assert_error("more than one VM and no default. Name one, such as wn ip --vm 'My VM', or set a default with wn default NAME. VMs: My VM, Work", self.config(["My VM", "Work"]), None, None, "ip")
-		self.assert_error(NO_VMS_MESSAGE, self.config([]), None, None, "start")
-		self.assert_error(NO_VMS_MESSAGE, self.config([]), "Nope", None, "start")
-		self.assertEqual(NO_VMS_MESSAGE, "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME")
+		self.assert_error(NO_VMS_MESSAGE.format(wn="wn"), self.config([]), None, None, "start")
+		self.assert_error(NO_VMS_MESSAGE.format(wn="wn"), self.config([]), "Nope", None, "start")
+		self.assertEqual(NO_VMS_MESSAGE.format(wn="wn"), "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME")
+
+	def test_no_vms_names_the_command_that_started_wn(self):
+		with mock.patch("wn.invocation._command", "python3 -m wn"):
+			self.assert_error("wn knows no VMs. Create one with python3 -m wn setup, or add a VM from UTM with python3 -m wn default NAME", self.config([]), None, None, "start")
 
 	def test_an_unregistered_name_is_allowed_when_asked(self):
 		self.assertEqual(resolve_vm_name(self.config([]), None, "Old", "delete", registered_only=False), "Old")

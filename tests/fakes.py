@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest import mock
@@ -14,6 +15,13 @@ from wn.appbundle import CLANG_PATH
 from wn.backend import Backend, VMStatus
 from wn.backends.utm import UnknownVMError, UTMCtlError
 from wn.shares import FIRST_PORT, MAC_TO_VM
+
+
+def pin_wn_command(command="wn"):
+	"""Make the hints in this test module name ``command``, whatever started the tests. Call it from setUpModule."""
+	patcher = mock.patch("wn.invocation._command", command)
+	patcher.start()
+	unittest.addModuleCleanup(patcher.stop)
 
 
 def write_config(home, values):
