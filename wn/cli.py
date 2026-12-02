@@ -504,7 +504,7 @@ def run_update_vm_args(context):
 	status = context.backend_for(vm_name).status()
 	if status.state != STOPPED_STATE:
 		hint = vm_hint(config, vm_name)
-		raise WnError("VM '{}' is {}. Run {wn} stop{}, wait for {wn} status{} to say stopped, then run update-vm-args again".format(status.name, status.state, hint, hint, wn=wn_command()))
+		raise WnError("VM '{}' is {}. Run {wn} stop{}, wait for {wn} status{} to say stopped, then run {wn} update-vm-args again".format(status.name, status.state, hint, hint, wn=wn_command()))
 	blocks = [block for block, named in (
 		(BLOCK_QMP, arguments.qmp),
 		(BLOCK_RAMFB, arguments.headless),

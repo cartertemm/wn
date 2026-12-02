@@ -1412,7 +1412,7 @@ class VMResolutionTests(CLITestCase):
 		self.two_vms()
 		self.backend.state = "stopped"
 		exit_code, _, stderr = self.run_cli("update-vm-args", "--vm", "Work", "--qmp")
-		self.assertEqual((exit_code, stderr), (1, "wn: error: VM 'Work' is running. Run wn stop Work, wait for wn status Work to say stopped, then run update-vm-args again\n"))
+		self.assertEqual((exit_code, stderr), (1, "wn: error: VM 'Work' is running. Run wn stop Work, wait for wn status Work to say stopped, then run wn update-vm-args again\n"))
 
 	def test_delete_takes_the_vm_option(self):
 		self.two_vms()
