@@ -17,6 +17,7 @@ from wn.appbundle import build_app, camera_executable_path, executable_path, rem
 from wn.backend import create_backend
 from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
+from wn.clipboard import CONNECTED_STATE as CLIPBOARD_CONNECTED_STATE, PROTOCOL_VERSION as CLIPBOARD_PROTOCOL_VERSION, ClipboardServer, read_state as read_clipboard_state
 from wn.config import agent_has_work, config_path, load_config_skipping_bad_entries
 from wn.errors import WnError
 from wn.invocation import wn_command
@@ -58,7 +59,7 @@ LOG_TAIL_BYTES = 64 * 1024
 BOOTOUT_POLL_SECONDS = 0.1
 BOOTOUT_WAIT_SECONDS = 10
 INVALID_ENTRY_LOG_PREFIX = "config: ignoring an invalid entry until it is fixed: "
-NOTHING_TO_DO_MESSAGE = "No VM in the config has battery_sync, camera, or shares, so the agent has nothing to do"
+NOTHING_TO_DO_MESSAGE = "No VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do"
 CONFIG_LOG_PREFIX = "config: "
 VM_LINE_INDENT = "  "
 
@@ -432,11 +433,13 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 	previous_handler = signal.signal(signal.SIGTERM, _stop_on_sigterm)
 	services = AgentServices(output, popen)
 	share_supervisor = SftpServerSupervisor(output, popen=popen, load=lambda path: load_serving_config(output, path))
+	clipboard_server = ClipboardServer(output, load=lambda path: load_config_skipping_bad_entries(path)[0])
 	try:
 		output.write("Running the agent in the foreground with PID {}. Press Ctrl+C to stop\n".format(os.getpid()))
 		output.flush()
 		services.start(config)
 		share_supervisor.start()
+		clipboard_server.start()
 		poll_seconds = POLL_SECONDS
 		if wait is None:
 			wait, poll_seconds = power_change_waiter(output)
@@ -444,6 +447,7 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 	except KeyboardInterrupt:
 		return EXIT_STOPPED
 	finally:
+		clipboard_server.stop()
 		share_supervisor.stop()
 		services.stop()
 		signal.signal(signal.SIGTERM, previous_handler)
@@ -541,6 +545,20 @@ def _camera_lines(vm_name, settings):
 	return lines
 
 
+def clipboard_line(settings, vm_name, running):
+	if not settings.clipboard:
+		return "Clipboard: off in the config"
+	if not running:
+		return "Clipboard: not served, the agent is not running"
+	state = read_clipboard_state()
+	entry = state["vms"].get(vm_name)
+	if state.get("protocol") != CLIPBOARD_PROTOCOL_VERSION or not isinstance(entry, dict):
+		return "Clipboard: no state yet"
+	if entry.get("state") == CLIPBOARD_CONNECTED_STATE:
+		return "Clipboard: Mac to Windows, {}".format(entry.get("detail"))
+	return "Clipboard: {}, {}".format(entry.get("state"), entry.get("detail"))
+
+
 def _share_lines(config, vm_name, running):
 	shares = shares_for_vm(config.shares, vm_name)
 	if not shares:
@@ -569,7 +587,7 @@ def _uninstall_share_warning(count):
 def _vm_status_lines(config, vm_name, running):
 	settings = config.vm(vm_name)
 	battery = _battery_file_line(battery_file_path(vm_name, settings)) if settings.battery_sync else "Battery file: off in the config"
-	return [_qmp_line(qmp_address(config, vm_name)), battery] + _camera_lines(vm_name, settings) + _share_lines(config, vm_name, running)
+	return [_qmp_line(qmp_address(config, vm_name)), battery] + _camera_lines(vm_name, settings) + [clipboard_line(settings, vm_name, running)] + _share_lines(config, vm_name, running)
 
 
 def agent_status(config, output, vm_name=None, run=None, uid=None):

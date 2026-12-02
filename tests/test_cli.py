@@ -1050,7 +1050,7 @@ class UpdateVMArgsTests(CLITestCase):
 	def test_no_battery_with_nothing_left_says_to_uninstall_the_agent(self):
 		write_one_vm_config(self.home.name, vm={"battery_sync": True})
 		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-battery")
-		self.assertIn("Set battery_sync to false in {}. No VM has battery_sync, camera, or shares".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertIn("Set battery_sync to false in {}. No VM has battery_sync, camera, clipboard, or shares".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
 
 	def test_battery_for_a_vm_not_in_the_config_warns_and_leaves_the_config(self):
 		self.add_memory_size(8192)
