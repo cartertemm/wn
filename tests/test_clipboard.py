@@ -64,11 +64,16 @@ class FakePasteboard:
 	def __init__(self, text=None):
 		self.count = 1
 		self.value = text
+		self.file = False
 		self.reads = 0
 
-	def copy(self, text):
+	def copy(self, text, file=False):
 		self.count += 1
 		self.value = text
+		self.file = file
+
+	def has_file(self):
+		return self.file
 
 	def change_count(self):
 		return self.count
@@ -221,6 +226,16 @@ class ServerTest(HomeTestCase):
 		self.pasteboard.copy("abc")
 		self.server.tick()
 		self.assertEqual((TEXT_FRAME, "abc"), self.read_frame(guest))
+
+	def test_does_not_send_a_copied_file_so_the_mac_keeps_it(self):
+		self.server.tick()
+		guest = self.connect()
+		guest.recv(len(ACCEPTED))
+		self.pasteboard.copy("report.pdf", file=True)
+		self.server.tick()
+		self.pasteboard.copy("after")
+		self.server.tick()
+		self.assertEqual((TEXT_FRAME, "after"), self.read_frame(guest))
 
 	def test_pings_every_interval(self):
 		self.server.tick()

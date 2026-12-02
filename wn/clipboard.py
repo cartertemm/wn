@@ -60,6 +60,7 @@ NETWORK_DOWN_DETAIL = "{} is not on this Mac yet. It appears while a VM with Sha
 NO_SECRET_DETAIL = "{} is missing. Run wn clipboard on again"
 CONFIG_NOT_READ = object()
 PASTEBOARD_TEXT_TYPE = b"public.utf8-plain-text"
+PASTEBOARD_FILE_TYPE = b"public.file-url"
 APPKIT_PATH = "/System/Library/Frameworks/AppKit.framework/AppKit"
 
 
@@ -186,6 +187,7 @@ class MacPasteboard:
 		self._objc = objc
 		self._send_object = message(ctypes.c_void_p)
 		self._send_integer = message(ctypes.c_long)
+		self._send_bool_object = message(ctypes.c_bool, ctypes.c_void_p)
 		self._send_utf8 = message(ctypes.c_char_p)
 		self._send_object_object = message(ctypes.c_void_p, ctypes.c_void_p)
 		self._send_object_cstring = message(ctypes.c_void_p, ctypes.c_char_p)
@@ -205,13 +207,25 @@ class MacPasteboard:
 		finally:
 			self._objc.objc_autoreleasePoolPop(pool)
 
+	def _string(self, value):
+		return self._send_object_cstring(self._objc.objc_getClass(b"NSString"), self._selector(b"stringWithUTF8String:"), value)
+
+	def has_file(self):
+		"""Return whether the pasteboard holds a file, as a Finder copy does."""
+		self._load()
+		pool = self._objc.objc_autoreleasePoolPush()
+		try:
+			types = self._send_object(self._general(), self._selector(b"types"))
+			return bool(types) and self._send_bool_object(types, self._selector(b"containsObject:"), self._string(PASTEBOARD_FILE_TYPE))
+		finally:
+			self._objc.objc_autoreleasePoolPop(pool)
+
 	def text(self):
 		"""Return the pasteboard's plain text, or None when it holds no text."""
 		self._load()
 		pool = self._objc.objc_autoreleasePoolPush()
 		try:
-			text_type = self._send_object_cstring(self._objc.objc_getClass(b"NSString"), self._selector(b"stringWithUTF8String:"), PASTEBOARD_TEXT_TYPE)
-			string = self._send_object_object(self._general(), self._selector(b"stringForType:"), text_type)
+			string = self._send_object_object(self._general(), self._selector(b"stringForType:"), self._string(PASTEBOARD_TEXT_TYPE))
 			if not string:
 				return None
 			data = self._send_utf8(string, self._selector(b"UTF8String"))
@@ -455,20 +469,21 @@ class ClipboardServer:
 			return None
 
 	def _send_new_text(self):
-		"""Send the Mac's text to Windows when the pasteboard changed. Text that UTM just copied from Windows comes back here, so skip the text that was sent last."""
+		"""Send the Mac's text to Windows when the pasteboard changed. Text that UTM just copied from Windows comes back here, so skip the text that was sent last. Skip a copied file too: UTM would copy its name back from Windows and replace the file."""
 		count = self._read_change_count()
 		if count is None or count == self.change_count:
 			return
 		self.change_count = count
 		try:
 			text = self.pasteboard.text()
+			file = self.pasteboard.has_file()
 		except (ClipboardError, OSError) as error:
 			self._write_once("cannot read the Mac pasteboard: {}".format(error))
 			return
 		if text and same_text(text, self.last_sent):
 			return
 		self.last_sent = None
-		if not text:
+		if not text or file:
 			return
 		frame = text_frame(text)
 		if len(frame) > MAX_TEXT_BYTES:
