@@ -26,7 +26,10 @@ from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DATA_DIRECTORY_NAME,
 	DEFAULT_OPTIONS,
+	FALLBACK_DISPLAY,
+	SETUP_DISPLAY,
 	UTMConfigError,
+	WINDOW_DISPLAY,
 	check_battery_file,
 	check_qmp_socket_files,
 	default_battery_file,
@@ -38,9 +41,6 @@ from wn.utm_config import (
 
 UTM_APP_PATH = "/Applications/UTM.app"
 UTM_PROCESS_NAME = "UTM"
-SETUP_DISPLAY = "virtio-ramfb"
-FINAL_DISPLAY = "virtio-gpu-pci"
-FALLBACK_DISPLAY = "ramfb"
 WINDOWS_ISO_IMAGE = "windows11-arm64.iso"
 PAYLOAD_IMAGE = "wnsetup.iso"
 DISK_IMAGE = DEFAULT_OPTIONS["disk_image"]
@@ -399,12 +399,12 @@ class Installer:
 
 	def switch_to_final_display(self):
 		"""Drop ramfb so Windows has one display, which removes the invisible second screen after viogpudo."""
-		self.finish_bundle(FINAL_DISPLAY)
+		self.finish_bundle(WINDOW_DISPLAY)
 		self.wait_for_ip()
 		if self.desktop_drawn():
-			self.report("The desktop draws on {}".format(FINAL_DISPLAY))
+			self.report("The desktop draws on {}".format(WINDOW_DISPLAY))
 			return
-		self.report("The screen stayed blank on {}. Switching to {}, which has one display at a fixed resolution".format(FINAL_DISPLAY, FALLBACK_DISPLAY))
+		self.report("The screen stayed blank on {}. Switching to {}, which has one display at a fixed resolution".format(WINDOW_DISPLAY, FALLBACK_DISPLAY))
 		self.stop_and_wait()
 		set_display_hardware(self.bundle, FALLBACK_DISPLAY)
 		self.restart_utm_and_wait()
