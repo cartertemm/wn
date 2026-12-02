@@ -187,6 +187,29 @@ class ServerTest(HomeTestCase):
 		self.server.tick()
 		self.assertEqual((TEXT_FRAME, "two"), self.read_frame(guest))
 
+	def test_sends_text_copied_again_after_a_guest_connects(self):
+		self.server.tick()
+		self.pasteboard.copy("abc")
+		self.server.tick()
+		guest = self.connect()
+		guest.recv(len(ACCEPTED))
+		self.pasteboard.copy("abc")
+		self.server.tick()
+		self.assertEqual((TEXT_FRAME, "abc"), self.read_frame(guest))
+
+	def test_sends_the_last_text_again_after_the_pasteboard_held_no_text(self):
+		self.server.tick()
+		guest = self.connect()
+		guest.recv(len(ACCEPTED))
+		self.pasteboard.copy("abc")
+		self.server.tick()
+		self.read_frame(guest)
+		self.pasteboard.copy(None)
+		self.server.tick()
+		self.pasteboard.copy("abc")
+		self.server.tick()
+		self.assertEqual((TEXT_FRAME, "abc"), self.read_frame(guest))
+
 	def test_pings_every_interval(self):
 		self.server.tick()
 		guest = self.connect()

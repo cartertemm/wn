@@ -379,6 +379,7 @@ class ClipboardServer:
 				return
 			client.accepted = True
 			client.buffer = b""
+			self.last_sent = None
 			return
 		self._write_once("{}: refused a connection with a wrong greeting or token".format(endpoint.vm_name))
 		self._close_client(endpoint, client)
@@ -429,12 +430,16 @@ class ClipboardServer:
 					self._close_client(endpoint, client)
 
 	def _send(self, frame):
+		"""Send ``frame`` to every accepted client and return how many got it."""
+		sent = 0
 		for endpoint in self.endpoints.values():
 			for client in [client for client in endpoint.clients if client.accepted]:
 				try:
 					client.sock.sendall(frame)
+					sent += 1
 				except OSError:
 					self._close_client(endpoint, client)
+		return sent
 
 	def _read_change_count(self):
 		try:
@@ -454,14 +459,17 @@ class ClipboardServer:
 		except (ClipboardError, OSError) as error:
 			self._write_once("cannot read the Mac pasteboard: {}".format(error))
 			return
-		if not text or same_text(text, self.last_sent):
+		if text and same_text(text, self.last_sent):
+			return
+		self.last_sent = None
+		if not text:
 			return
 		frame = text_frame(text)
 		if len(frame) > MAX_TEXT_BYTES:
 			self._write_once("skipped a copied text longer than {} bytes".format(MAX_TEXT_BYTES))
 			return
-		self.last_sent = text
-		self._send(frame)
+		if self._send(frame):
+			self.last_sent = text
 
 	def _update_states(self):
 		for endpoint in self.endpoints.values():
