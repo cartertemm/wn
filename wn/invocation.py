@@ -22,9 +22,11 @@ def python_command(executable, which):
 
 
 def detect_wn_command(argv0, which, executable):
-	"""Return the Python that ran wn followed by -m wn when ``argv0`` is wn's __main__.py, wn when ``which`` finds the script that ran, else the script's quoted full path."""
+	"""Return the Python that ran wn followed by -m wn when ``argv0`` is wn's __main__.py, wn when ``which`` finds the script that ran or ``argv0`` is not a file, else the script's quoted full path."""
 	if os.path.basename(argv0) == "__main__.py":
 		return python_command(executable, which) + " -m wn"
+	if not os.path.isfile(argv0):
+		return SCRIPT_NAME
 	path = os.path.abspath(argv0)
 	found = which(SCRIPT_NAME)
 	if found is not None and os.path.realpath(found) == os.path.realpath(path):

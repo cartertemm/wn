@@ -58,12 +58,20 @@ class DetectTests(unittest.TestCase):
 		self.assertEqual(detect_wn_command("wn", lambda name: None, PYTHON), shlex.quote(os.path.abspath("wn")))
 
 	def test_a_path_with_a_space_is_quoted(self):
-		self.assertEqual(detect_wn_command("/My Tools/wn", lambda name: None, PYTHON), "'/My Tools/wn'")
+		script = os.path.join(self.directory.name, "My Tools wn")
+		open(script, "w").close()
+		self.assertEqual(detect_wn_command(script, lambda name: None, PYTHON), shlex.quote(script))
+
+	def test_python_c_is_wn(self):
+		self.assertEqual(detect_wn_command("-c", lambda name: None, PYTHON), SCRIPT_NAME)
+
+	def test_an_empty_argv0_is_wn(self):
+		self.assertEqual(detect_wn_command("", lambda name: None, PYTHON), SCRIPT_NAME)
 
 
 class CacheTests(unittest.TestCase):
 	def test_works_it_out_once(self):
-		with mock.patch.object(invocation, "_command", None), mock.patch("sys.argv", ["/bin/wn"]), mock.patch("shutil.which", return_value="/bin/wn") as which:
+		with mock.patch.object(invocation, "_command", None), mock.patch("sys.argv", ["/bin/wn"]), mock.patch("os.path.isfile", return_value=True), mock.patch("shutil.which", return_value="/bin/wn") as which:
 			self.assertEqual(wn_command(), SCRIPT_NAME)
 			self.assertEqual(wn_command(), SCRIPT_NAME)
 		self.assertEqual(which.call_count, 1)
