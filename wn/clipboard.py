@@ -30,6 +30,7 @@ CLIPBOARD_COMMAND = "clipboard"
 FIRST_PORT = 47421
 LAST_PORT = 47520
 DIRECTORY_NAME = "clipboard"
+SECRETS_DIRECTORY_NAME = "secrets"
 STATE_FILE_NAME = "state.json"
 SECRET_SUFFIX = ".json"
 PROTOCOL_VERSION = 1
@@ -76,8 +77,12 @@ def clipboard_directory():
 	return os.path.expanduser(os.path.join(SUPPORT_DIRECTORY, DIRECTORY_NAME))
 
 
+def secrets_directory():
+	return os.path.join(clipboard_directory(), SECRETS_DIRECTORY_NAME)
+
+
 def secret_path(vm_name):
-	return os.path.join(clipboard_directory(), vm_name + SECRET_SUFFIX)
+	return os.path.join(secrets_directory(), vm_name + SECRET_SUFFIX)
 
 
 def state_path():
@@ -101,7 +106,7 @@ def _used_ports(directory):
 	except FileNotFoundError:
 		return ports
 	for name in names:
-		if name.endswith(SECRET_SUFFIX) and name != STATE_FILE_NAME:
+		if name.endswith(SECRET_SUFFIX):
 			secret = read_secret(name[:-len(SECRET_SUFFIX)])
 			if secret is not None:
 				ports.add(secret.port)
@@ -113,7 +118,8 @@ def ensure_secret(vm_name, can_bind=can_bind, new_token=secrets.token_hex):
 	secret = read_secret(vm_name)
 	if secret is not None:
 		return secret
-	directory = clipboard_directory()
+	directory = secrets_directory()
+	os.makedirs(clipboard_directory(), mode=0o700, exist_ok=True)
 	os.makedirs(directory, mode=0o700, exist_ok=True)
 	used = _used_ports(directory)
 	for port in range(FIRST_PORT, LAST_PORT + 1):

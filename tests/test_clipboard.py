@@ -26,6 +26,7 @@ from wn.clipboard import (
 	WAITING_STATE,
 	ClipboardError,
 	ClipboardServer,
+	clipboard_directory,
 	Secret,
 	ensure_secret,
 	read_secret,
@@ -79,6 +80,8 @@ class SecretTest(HomeTestCase):
 		secret = ensure_secret("Windows", can_bind=lambda port: True, new_token=lambda size: TOKEN)
 		self.assertEqual(Secret(FIRST_PORT, TOKEN), secret)
 		self.assertEqual(0o600, os.stat(secret_path("Windows")).st_mode & 0o777)
+		self.assertEqual(0o700, os.stat(clipboard_directory()).st_mode & 0o777)
+		self.assertEqual(0o700, os.stat(os.path.dirname(secret_path("Windows"))).st_mode & 0o777)
 		self.assertEqual(secret, ensure_secret("Windows", can_bind=lambda port: False))
 
 	def test_skips_ports_of_other_vms_and_ports_in_use(self):
@@ -86,13 +89,19 @@ class SecretTest(HomeTestCase):
 		secret = ensure_secret("Two", can_bind=lambda port: port != FIRST_PORT + 1, new_token=lambda size: TOKEN)
 		self.assertEqual(FIRST_PORT + 2, secret.port)
 
+	def test_a_vm_named_state_keeps_its_secret_apart_from_the_state_file(self):
+		for name in ("state", "State"):
+			ensure_secret(name, can_bind=lambda port: True, new_token=lambda size: TOKEN)
+			self.assertNotEqual(os.path.normcase(state_path()), os.path.normcase(secret_path(name)))
+			self.assertNotEqual(os.path.dirname(state_path()), os.path.dirname(secret_path(name)))
+
 	def test_fails_when_no_port_is_free(self):
 		with self.assertRaisesRegex(ClipboardError, "no free port"):
 			ensure_secret("Windows", can_bind=lambda port: False)
 
 	def test_damaged_or_missing_secret_reads_as_none_and_remove_is_quiet(self):
 		self.assertIsNone(read_secret("Windows"))
-		os.makedirs(os.path.dirname(secret_path("Windows")))
+		os.makedirs(os.path.dirname(secret_path("Windows")), exist_ok=True)
 		with open(secret_path("Windows"), "w") as handle:
 			handle.write("{not json")
 		self.assertIsNone(read_secret("Windows"))
