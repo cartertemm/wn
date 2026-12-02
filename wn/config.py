@@ -10,12 +10,13 @@ from typing import Dict, Optional, Tuple
 
 from wn.backends.utm import DEFAULT_UTMCTL_PATH
 from wn.errors import WnError
+from wn.invocation import wn_command
 from wn.shares import CONFIG_DIRECTORY, Share, split_shares
 from wn.text_input import DEFAULT_KEY_DELAY_MS
 from wn.utm_config import QMP_SESSION_SUFFIX
 
 CONFIG_RELATIVE_PATH = os.path.join(CONFIG_DIRECTORY, "config.json")
-NO_VMS_MESSAGE = "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME"
+NO_VMS_MESSAGE = "wn knows no VMs. Create one with {wn} setup, or add a VM from UTM with {wn} default NAME"
 
 
 class ConfigError(WnError):
@@ -310,12 +311,12 @@ def resolve_vm_name(config, vm_option, vm_argument, command, registered_only=Tru
 		check_vm_name(name)
 		if registered_only and name not in config.vms:
 			if not config.vms:
-				raise VMResolutionError(NO_VMS_MESSAGE)
+				raise VMResolutionError(NO_VMS_MESSAGE.format(wn=wn_command()))
 			raise VMResolutionError("unknown VM '{}'. VMs: {}".format(name, vm_names(config)))
 		return name
 	bare = _bare_vm(config)
 	if bare is not None:
 		return bare
 	if not config.vms:
-		raise VMResolutionError(NO_VMS_MESSAGE)
-	raise VMResolutionError("more than one VM and no default. Name one, such as wn {} --vm {}, or set a default with wn default NAME. VMs: {}".format(command, shlex.quote(next(iter(config.vms))), vm_names(config)))
+		raise VMResolutionError(NO_VMS_MESSAGE.format(wn=wn_command()))
+	raise VMResolutionError("more than one VM and no default. Name one, such as {wn} {} --vm {}, or set a default with {wn} default NAME. VMs: {}".format(command, shlex.quote(next(iter(config.vms))), vm_names(config), wn=wn_command()))

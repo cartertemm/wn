@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from fakes import pin_wn_command
 from wn.config import (
 	NO_VMS_MESSAGE,
 	REMOVE_SETTING,
@@ -28,6 +29,10 @@ from wn.shares import MAC_TO_VM, Share
 
 SHARE_PORT = 47321
 BAD_PORT = 1
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 def make_share(port=SHARE_PORT):
@@ -405,9 +410,13 @@ class ResolveVMNameTests(unittest.TestCase):
 		self.assert_error("unknown VM 'Nope'. VMs: Windows, Work", two, "Nope", None, "start")
 		self.assert_error("more than one VM and no default. Name one, such as wn ip --vm Windows, or set a default with wn default NAME. VMs: Windows, Work", two, None, None, "ip")
 		self.assert_error("more than one VM and no default. Name one, such as wn ip --vm 'My VM', or set a default with wn default NAME. VMs: My VM, Work", self.config(["My VM", "Work"]), None, None, "ip")
-		self.assert_error(NO_VMS_MESSAGE, self.config([]), None, None, "start")
-		self.assert_error(NO_VMS_MESSAGE, self.config([]), "Nope", None, "start")
-		self.assertEqual(NO_VMS_MESSAGE, "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME")
+		self.assert_error(NO_VMS_MESSAGE.format(wn="wn"), self.config([]), None, None, "start")
+		self.assert_error(NO_VMS_MESSAGE.format(wn="wn"), self.config([]), "Nope", None, "start")
+		self.assertEqual(NO_VMS_MESSAGE.format(wn="wn"), "wn knows no VMs. Create one with wn setup, or add a VM from UTM with wn default NAME")
+
+	def test_no_vms_names_the_command_that_started_wn(self):
+		with mock.patch("wn.invocation._command", "python3 -m wn"):
+			self.assert_error("wn knows no VMs. Create one with python3 -m wn setup, or add a VM from UTM with python3 -m wn default NAME", self.config([]), None, None, "start")
 
 	def test_an_unregistered_name_is_allowed_when_asked(self):
 		self.assertEqual(resolve_vm_name(self.config([]), None, "Old", "delete", registered_only=False), "Old")

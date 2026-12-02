@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest import mock
 
-from fakes import FakeBackend, share_item, short_temporary_directory, write_config, write_one_vm_config
+from fakes import FakeBackend, pin_wn_command, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import LOG_PATH, camera_pid_file_path, launch_agent_path
 from wn.config import config_path, load_config
 from wn.share_sftp import share_paths
@@ -20,6 +20,10 @@ def touch(path):
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	with open(path, "w"):
 		pass
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 class DeleteTestCase(unittest.TestCase):
