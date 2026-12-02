@@ -1155,6 +1155,7 @@ class ListTests(SavedShareTestCase):
 		self.assertIn("Mac: the agent is not installed. Run wn agent --install. Windows: mounted.", self.list_lines(agent_installed=lambda: False, agent_running=lambda: False)[0])
 
 	def test_list_names_the_command_that_started_wn(self):
+		self.save(self.share())
 		with mock.patch("wn.invocation._command", "python3 -m wn"):
 			line = self.list_lines(agent_installed=lambda: False, agent_running=lambda: False)[0]
 		self.assertIn("Mac: the agent is not installed. Run python3 -m wn agent --install.", line)
