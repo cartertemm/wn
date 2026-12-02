@@ -37,6 +37,7 @@ from wn.utm_config import (
 	DEFAULT_BUNDLE_DIRECTORY,
 	DEFAULT_OPTIONS,
 	DISPLAY_HARDWARE_CHOICES,
+	FALLBACK_DISPLAY,
 	WINDOW_DISPLAY,
 	_bundle_vm_name,
 	argument_units,
@@ -227,7 +228,7 @@ def _add_display_parser(subcommands, vm_option):
 		description="With no state, show whether the VM opens a display window in UTM or runs headless. on gives the VM a display window. off makes it headless: UTM opens no window, and Windows draws on a ramfb screen that wn screenshot still captures. Stop the VM before you change it.")
 	display.add_argument("state", nargs="?", choices=(DISPLAY_ON, DISPLAY_OFF), help="on for a display window, off for headless")
 	display.add_argument("vm_argument", nargs="?", metavar="NAME", help="the VM to act on, the same as --vm")
-	display.add_argument("--hardware", choices=DISPLAY_HARDWARE_CHOICES, help="with on, the emulated display device (default: the current one, else {}). Use ramfb if the screen stays blank".format(WINDOW_DISPLAY))
+	display.add_argument("--hardware", choices=DISPLAY_HARDWARE_CHOICES, help="with on, the emulated display device (default: the current one, else {}). Use {} if the screen stays blank".format(WINDOW_DISPLAY, FALLBACK_DISPLAY))
 	display.set_defaults(display_parser=display)
 
 
@@ -537,7 +538,7 @@ def run_display(context):
 		context.print("{}: headless. UTM opens no window. Use wn grab to type into Windows".format(vm_name))
 	context.print("Next: quit UTM and open it again so it reads the change, then run wn start{}".format(hint))
 	if turning_on:
-		context.print("If the window stays blank, stop the VM and run wn display on{} --hardware ramfb".format(hint))
+		context.print("If the window stays blank, stop the VM and run wn display on{} --hardware {}".format(hint, FALLBACK_DISPLAY))
 
 
 def run_update_vm_args(context):

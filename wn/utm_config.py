@@ -24,8 +24,10 @@ BATTERY_DEVICE_ID = "wnbatterynv"
 BATTERY_FILE_FORBIDDEN = (",", " ", "\t", "\n")
 BATTERY_MACHINE_ARGUMENTS = ("-machine", "nvdimm=on")
 RAMFB_ARGUMENTS = ("-device", "ramfb")
+SETUP_DISPLAY = "virtio-ramfb"
 WINDOW_DISPLAY = "virtio-gpu-pci"
-DISPLAY_HARDWARE_CHOICES = ("virtio-gpu-pci", "virtio-ramfb", "ramfb")
+FALLBACK_DISPLAY = "ramfb"
+DISPLAY_HARDWARE_CHOICES = (WINDOW_DISPLAY, SETUP_DISPLAY, FALLBACK_DISPLAY)
 AUDIO_DEVICES = ("intel-hda", "ich9-intel-hda", "hda-output", "hda-duplex", "hda-micro")
 BLOCK_QMP = "qmp"
 BLOCK_RAMFB = "ramfb"
@@ -64,7 +66,7 @@ DEFAULT_OPTIONS = {
 	"disk_image": "disk.qcow2",
 	"iso_image": None,
 	"driver_iso_image": None,
-	"display": "virtio-ramfb",
+	"display": SETUP_DISPLAY,
 	"machine_properties": "kernel-irqchip=off",
 	"headless": False,
 	"audio_args": None,

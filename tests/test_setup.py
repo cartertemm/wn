@@ -16,7 +16,6 @@ from wn.authenticode import file_authenticode_sha256
 from wn.payload import BATTERY_DRIVER
 from wn.qmp import QMPConnectionError
 from wn.setup import (
-	FINAL_DISPLAY,
 	INSTALL_TIMEOUT_SECONDS,
 	PAYLOAD_IMAGE,
 	WINDOWS_ISO_IMAGE,
@@ -27,7 +26,7 @@ from wn.setup import (
 	restart_utm,
 )
 from wn.unattend import SETUP_DONE_MARKER
-from wn.utm_config import DEFAULT_AUDIO_ARGUMENTS, UTMConfigError
+from wn.utm_config import DEFAULT_AUDIO_ARGUMENTS, WINDOW_DISPLAY, UTMConfigError
 
 
 class ScriptedBackend:
@@ -197,7 +196,7 @@ class RunTests(InstallerTestCase):
 	def test_final_bundle(self):
 		self.installer().run()
 		config = self.bundle_config()
-		self.assertEqual([display["Hardware"] for display in config["Display"]], [FINAL_DISPLAY])
+		self.assertEqual([display["Hardware"] for display in config["Display"]], [WINDOW_DISPLAY])
 		self.assertEqual([drive["ImageType"] for drive in config["Drive"]], ["Disk"])
 		data = os.listdir(os.path.join(self.bundle_dir, "Windows.utm", "Data"))
 		self.assertEqual(sorted(data), ["disk.qcow2", "efi_vars.fd"])
