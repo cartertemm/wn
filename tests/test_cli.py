@@ -1077,6 +1077,84 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertEqual(self.read_plist()["QEMU"]["AdditionalArguments"], OLD_ARGUMENTS)
 
 
+class DisplayCommandTests(CLITestCase):
+	def setUp(self):
+		super().setUp()
+		directory = os.path.join(self.home.name, "Library", "Containers", "com.utmapp.UTM", "Data", "Documents")
+		os.makedirs(directory)
+		self.bundle = os.path.join(directory, "Windows.utm")
+		os.makedirs(self.bundle)
+		self.plist_path = os.path.join(self.bundle, "config.plist")
+		self.write_plist([], ["-device", "ramfb", "-device", "virtio-keyboard-pci,id=vkbd"])
+		self.backend.state = "stopped"
+
+	def write_plist(self, displays, arguments):
+		with open(self.plist_path, "wb") as plist_file:
+			plistlib.dump({"Information": {"Name": "Windows"}, "Display": displays, "QEMU": {"AdditionalArguments": arguments}}, plist_file)
+
+	def read_plist(self):
+		with open(self.plist_path, "rb") as plist_file:
+			return plistlib.load(plist_file)
+
+	def test_show_headless(self):
+		self.backend.state = "running"
+		exit_code, stdout, stderr = self.run_cli("display")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Windows: headless", stdout)
+		self.assertIn("wn display on", stdout)
+
+	def test_on_then_off(self):
+		exit_code, stdout, stderr = self.run_cli("display", "on")
+		self.assertEqual(exit_code, 0, stderr)
+		config = self.read_plist()
+		self.assertEqual(config["Display"][0]["Hardware"], "virtio-gpu-pci")
+		self.assertEqual(config["QEMU"]["AdditionalArguments"], ["-device", "virtio-keyboard-pci,id=vkbd"])
+		self.assertIn("display window on (virtio-gpu-pci)", stdout)
+		self.assertIn("quit UTM and open it again", stdout)
+		_, stdout, _ = self.run_cli("display")
+		self.assertIn("display window on (virtio-gpu-pci)", stdout)
+		exit_code, stdout, stderr = self.run_cli("display", "off")
+		self.assertEqual(exit_code, 0, stderr)
+		config = self.read_plist()
+		self.assertEqual(config["Display"], [])
+		self.assertEqual(config["QEMU"]["AdditionalArguments"], ["-device", "ramfb", "-device", "virtio-keyboard-pci,id=vkbd"])
+		self.assertIn("Windows: headless", stdout)
+
+	def test_on_with_hardware(self):
+		self.assertEqual(self.run_cli("display", "on", "--hardware", "ramfb")[0], 0)
+		self.assertEqual(self.read_plist()["Display"][0]["Hardware"], "ramfb")
+
+	def test_hardware_needs_on(self):
+		with self.assertRaises(SystemExit):
+			with mock.patch("sys.stderr", io.StringIO()):
+				self.run_cli("display", "off", "--hardware", "ramfb")
+
+	def test_already_headless(self):
+		exit_code, stdout, _ = self.run_cli("display", "off")
+		self.assertEqual(exit_code, 0)
+		self.assertIn("already headless. Nothing changed", stdout)
+		self.assertNotIn("quit UTM", stdout)
+
+	def test_running_vm_is_refused(self):
+		self.backend.state = "running"
+		exit_code, _, stderr = self.run_cli("display", "on")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("VM 'Windows' is running. Run wn stop", stderr)
+		self.assertEqual(self.read_plist()["Display"], [])
+
+	def test_missing_bundle(self):
+		os.remove(self.plist_path)
+		exit_code, _, stderr = self.run_cli("display")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("cannot find the UTM bundle of VM 'Windows'", stderr)
+
+	def test_named_vm(self):
+		write_config(self.home.name, {"default_vm": "Work", "vms": {"Work": {}, "Windows": {}}})
+		exit_code, stdout, stderr = self.run_cli("display", "on", "Windows")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("wn start Windows", stdout)
+
+
 class DeleteCommandTests(CLITestCase):
 	def setUp(self):
 		super().setUp()

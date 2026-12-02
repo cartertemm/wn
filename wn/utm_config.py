@@ -24,6 +24,8 @@ BATTERY_DEVICE_ID = "wnbatterynv"
 BATTERY_FILE_FORBIDDEN = (",", " ", "\t", "\n")
 BATTERY_MACHINE_ARGUMENTS = ("-machine", "nvdimm=on")
 RAMFB_ARGUMENTS = ("-device", "ramfb")
+WINDOW_DISPLAY = "virtio-gpu-pci"
+DISPLAY_HARDWARE_CHOICES = ("virtio-gpu-pci", "virtio-ramfb", "ramfb")
 AUDIO_DEVICES = ("intel-hda", "ich9-intel-hda", "hda-output", "hda-duplex", "hda-micro")
 BLOCK_QMP = "qmp"
 BLOCK_RAMFB = "ramfb"
@@ -474,6 +476,50 @@ def set_display_hardware(bundle_path, hardware):
 			display["Hardware"] = hardware
 
 	_edit_config(bundle_path, replace_hardware)
+
+
+def display_hardware(bundle_path):
+	"""Return the emulated device of the bundle's display window, or None when the VM is headless (it has no display)."""
+	result = {}
+
+	def read_hardware(config):
+		displays = config.get("Display") or []
+		result["hardware"] = displays[0].get("Hardware") if displays else None
+		return False
+
+	_edit_config(bundle_path, read_hardware)
+	return result["hardware"]
+
+
+def set_headless(bundle_path, headless, hardware=None):
+	"""Make an existing bundle headless, or give it a display window that uses ``hardware``.
+
+	A headless VM has no display and adds ramfb in AdditionalArguments, so Windows still has a screen to draw
+	on. A VM with a display window has one display and no extra ramfb, the same as ``wn setup`` makes them.
+	``hardware`` defaults to the current display's device, else WINDOW_DISPLAY. Nothing is written when the
+	bundle is already that way. Return True when config.plist changed.
+	"""
+	result = {}
+
+	def replace_display(config):
+		current = config.get("Display") or []
+		if headless:
+			displays = []
+		else:
+			chosen = hardware or (current[0].get("Hardware") if current else None) or WINDOW_DISPLAY
+			displays = _displays({"headless": False, "display": chosen})
+			if current:
+				displays = [dict(current[0], Hardware=chosen)]
+		before = list(config["QEMU"].get("AdditionalArguments", []))
+		after = merge_argument_blocks(before, {BLOCK_RAMFB: list(RAMFB_ARGUMENTS) if headless else []})
+		changed = displays != current or after != before
+		config["Display"] = displays
+		config["QEMU"]["AdditionalArguments"] = after
+		result["changed"] = changed
+		return changed
+
+	_edit_config(bundle_path, replace_display)
+	return result["changed"]
 
 
 def detach_drives(bundle_path, image_names):

@@ -36,10 +36,14 @@ from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DEFAULT_BUNDLE_DIRECTORY,
 	DEFAULT_OPTIONS,
+	DISPLAY_HARDWARE_CHOICES,
+	WINDOW_DISPLAY,
 	_bundle_vm_name,
 	argument_units,
 	battery_file_for_bundle,
 	default_battery_file,
+	display_hardware,
+	set_headless,
 	update_additional_arguments,
 )
 
@@ -51,6 +55,8 @@ STOP_POLL_SECONDS = 2
 FORCE_STOP_TIMEOUT_SECONDS = 10
 WAKE_DISPLAY_KEY = "shift"
 WAKE_DISPLAY_SECONDS = 2
+DISPLAY_ON = "on"
+DISPLAY_OFF = "off"
 NO_SOFTWARE_ANSWERS = ("0", "none")
 YES_ANSWERS = ("y", "yes")
 NO_ANSWERS = ("n", "no")
@@ -122,6 +128,7 @@ def build_parser():
 	grab.add_argument("--start-released", action="store_true", help="start with the keyboard released, not grabbed")
 	grab.add_argument("--release-hotkey", default=keygrab.DEFAULT_RELEASE_HOTKEY, metavar="MODIFIERS", help="comma separated modifiers that release and grab the keyboard (default: %(default)s)")
 	grab.add_argument("--dry-run", action="store_true", help="print the QMP commands as JSON instead of sending them")
+	_add_display_parser(subcommands, vm_option)
 	_add_update_vm_args_parser(subcommands, vm_option)
 	_add_setup_parser(subcommands)
 	_add_agent_parser(subcommands, vm_filter)
@@ -215,12 +222,21 @@ def _add_mouse_parser(subcommands, vm_option):
 	scroll.add_argument("count", type=int, nargs="?", default=DEFAULT_SCROLL_COUNT, help="number of wheel notches (default: %(default)s)")
 
 
+def _add_display_parser(subcommands, vm_option):
+	display = subcommands.add_parser("display", parents=[vm_option], help="show whether the VM has a display window, or turn the window on or off. Stop the VM first",
+		description="With no state, show whether the VM opens a display window in UTM or runs headless. on gives the VM a display window. off makes it headless: UTM opens no window, and Windows draws on a ramfb screen that wn screenshot still captures. Stop the VM before you change it.")
+	display.add_argument("state", nargs="?", choices=(DISPLAY_ON, DISPLAY_OFF), help="on for a display window, off for headless")
+	display.add_argument("vm_argument", nargs="?", metavar="NAME", help="the VM to act on, the same as --vm")
+	display.add_argument("--hardware", choices=DISPLAY_HARDWARE_CHOICES, help="with on, the emulated display device (default: the current one, else {}). Use ramfb if the screen stays blank".format(WINDOW_DISPLAY))
+	display.set_defaults(display_parser=display)
+
+
 def _add_update_vm_args_parser(subcommands, vm_option):
 	update = subcommands.add_parser("update-vm-args", parents=[vm_option], help="change parts of the QEMU additional arguments of an existing UTM bundle. Stop the VM first",
 		description="Each flag replaces one part of the AdditionalArguments. Every argument that no flag names stays as it is.")
 	update.add_argument("--bundle", metavar="PATH", help="the .utm bundle (default: NAME.utm in UTM's documents folder, where NAME is the --vm VM or the default VM)")
 	update.add_argument("--qmp", action="store_true", help="write the QMP servers again, as Unix sockets in the UTM group container")
-	update.add_argument("--headless", action="store_true", help="add the ramfb display that a VM with no display window needs")
+	update.add_argument("--headless", action="store_true", help="add the ramfb display that a VM with no display window needs. To switch a VM between a display window and headless, use wn display instead")
 	battery = update.add_mutually_exclusive_group()
 	battery.add_argument("--battery", action="store_true", help="map the battery file into the guest as an NVDIMM, for the wn-acpi firmware driver")
 	battery.add_argument("--no-battery", action="store_true", help="remove the battery NVDIMM")
@@ -488,6 +504,42 @@ def run_grab(context):
 		_grab_with(context, client)
 
 
+def _vm_bundle(vm_name):
+	return os.path.join(os.path.expanduser(DEFAULT_BUNDLE_DIRECTORY), vm_name + BUNDLE_SUFFIX)
+
+
+def run_display(context):
+	arguments = context.arguments
+	if arguments.hardware and arguments.state != DISPLAY_ON:
+		arguments.display_parser.error("--hardware needs on, such as wn display on --hardware {}".format(arguments.hardware))
+	vm_name = context.vm_name
+	hint = vm_hint(context.config, vm_name)
+	bundle = _vm_bundle(vm_name)
+	if not os.path.exists(os.path.join(bundle, "config.plist")):
+		raise WnError("cannot find the UTM bundle of VM '{}' at {}".format(vm_name, bundle))
+	if arguments.state is None:
+		hardware = display_hardware(bundle)
+		if hardware is None:
+			context.print("{}: headless, with no display window. Run wn display on{} to add one".format(vm_name, hint))
+		else:
+			context.print("{}: display window on ({}). Run wn display off{} to make it headless".format(vm_name, hardware, hint))
+		return
+	status = context.backend.status()
+	if status.state != STOPPED_STATE:
+		raise WnError("VM '{}' is {}. Run wn stop{}, wait for wn status{} to say stopped, then run wn display {}{} again".format(status.name, status.state, hint, hint, arguments.state, hint))
+	turning_on = arguments.state == DISPLAY_ON
+	if not set_headless(bundle, not turning_on, arguments.hardware):
+		context.print("{}: already {}. Nothing changed".format(vm_name, "has a display window ({})".format(display_hardware(bundle)) if turning_on else "headless"))
+		return
+	if turning_on:
+		context.print("{}: display window on ({})".format(vm_name, display_hardware(bundle)))
+	else:
+		context.print("{}: headless. UTM opens no window. Use wn grab to type into Windows".format(vm_name))
+	context.print("Next: quit UTM and open it again so it reads the change, then run wn start{}".format(hint))
+	if turning_on:
+		context.print("If the window stays blank, stop the VM and run wn display on{} --hardware ramfb".format(hint))
+
+
 def run_update_vm_args(context):
 	arguments = context.arguments
 	config = context.config
@@ -498,7 +550,7 @@ def run_update_vm_args(context):
 		bundle = arguments.bundle
 	else:
 		vm_name = resolve_vm_name(config, arguments.vm, None, "update-vm-args")
-		bundle = os.path.join(os.path.expanduser(DEFAULT_BUNDLE_DIRECTORY), vm_name + BUNDLE_SUFFIX)
+		bundle = _vm_bundle(vm_name)
 	settings = config.vm(vm_name)
 	status = context.backend_for(vm_name).status()
 	if status.state != STOPPED_STATE:
@@ -832,6 +884,7 @@ COMMANDS = {
 	"mouse": run_mouse,
 	"screenshot": run_screenshot,
 	"grab": run_grab,
+	"display": run_display,
 	"update-vm-args": run_update_vm_args,
 	"setup": run_setup,
 	"agent": run_agent,
@@ -849,7 +902,7 @@ def _load_command_config(arguments):
 	return load_config()
 
 
-RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "battery", SHARE_COMMAND)
+RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "display", "battery", SHARE_COMMAND)
 OPTIONAL_VM_COMMANDS = ("status", LIST_COMMAND, REMOVE_COMMAND, "agent")
 
 

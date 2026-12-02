@@ -73,7 +73,8 @@ wn setup --yes --name Windows --software nvda
 
 The camera and native battery are enabled by default. Use `--no-camera` or
 `--no-battery` to leave either one out. Use `--headless` to create a VM without
-a display window. Run `wn setup --help` for all available settings.
+a display window. You can change this later with `wn display on` or
+`wn display off`. Run `wn setup --help` for all available settings.
 
 ## Use the VM
 
@@ -87,6 +88,7 @@ a display window. Run `wn setup --help` for all available settings.
 | `wn type 'Get-ComputerInfo'` | Types text into Windows. |
 | `wn mouse move 640 400 --screen 1280x800` | Moves, clicks, or scrolls the mouse. |
 | `wn screenshot screen.png` | Saves the Windows screen as a PNG. |
+| `wn display off` | Makes the VM headless, so UTM opens no window. `wn display on` brings the window back, and `wn display` shows which one the VM uses. Stop the VM first, then quit and reopen UTM. |
 | `wn grab` | Sends every Mac key press to Windows. The first run builds the key helper, which needs the Xcode Command Line Tools (`xcode-select --install`). |
 | `wn delete` | Deletes the default VM, its disk, and everything wn made for it on the Mac. Stop the VM first. Name another VM with `wn delete NAME`. Deleting the last VM in the config also removes the wn agent. Use `--all` instead of a name to delete every VM in the config, the wn agent, the download cache, the share files, wn-agent.app, and the config file. Use `--cache` instead to delete only the download cache. |
 

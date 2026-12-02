@@ -27,9 +27,11 @@ from wn.utm_config import (
 	default_battery_file,
 	config_plist_bytes,
 	detach_drives,
+	display_hardware,
 	merge_argument_blocks,
 	qmp_socket_file,
 	set_display_hardware,
+	set_headless,
 	update_additional_arguments,
 	write_bundle,
 )
@@ -462,6 +464,66 @@ class EditBundleTests(unittest.TestCase):
 	def test_edit_missing_bundle(self):
 		with self.assertRaises(UTMConfigError):
 			set_display_hardware(os.path.join(self.bundle, "missing.utm"), "virtio-gpu-pci")
+
+
+class SetHeadlessTests(unittest.TestCase):
+	def setUp(self):
+		self.directory = tempfile.TemporaryDirectory()
+		self.addCleanup(self.directory.cleanup)
+
+	def bundle(self, headless):
+		return write_bundle(self.directory.name, options(headless=headless, extra_args="-device virtio-keyboard-pci,id=vkbd"))
+
+	def read_config(self, bundle):
+		with open(os.path.join(bundle, "config.plist"), "rb") as plist_file:
+			return plistlib.load(plist_file)
+
+	def test_off_removes_the_display_and_adds_ramfb(self):
+		bundle = self.bundle(headless=False)
+		self.assertTrue(set_headless(bundle, True))
+		config = self.read_config(bundle)
+		self.assertEqual(config["Display"], [])
+		self.assertTrue(contains_sequence(arguments_of(config), ["-device", "ramfb"]))
+		self.assertTrue(contains_sequence(arguments_of(config), ["-device", "virtio-keyboard-pci,id=vkbd"]))
+		self.assertIsNone(display_hardware(bundle))
+
+	def test_on_adds_a_display_and_removes_ramfb(self):
+		bundle = self.bundle(headless=True)
+		self.assertTrue(set_headless(bundle, False))
+		config = self.read_config(bundle)
+		self.assertEqual(len(config["Display"]), 1)
+		self.assertEqual(sorted(config["Display"][0]), sorted(REQUIRED_DISPLAY))
+		self.assertEqual(display_hardware(bundle), "virtio-gpu-pci")
+		self.assertFalse(contains_sequence(arguments_of(config), ["-device", "ramfb"]))
+		self.assertTrue(contains_sequence(arguments_of(config), ["-device", "virtio-keyboard-pci,id=vkbd"]))
+
+	def test_on_with_hardware(self):
+		bundle = self.bundle(headless=True)
+		set_headless(bundle, False, "ramfb")
+		self.assertEqual(display_hardware(bundle), "ramfb")
+
+	def test_on_keeps_the_current_display(self):
+		bundle = self.bundle(headless=False)
+		set_display_hardware(bundle, "ramfb")
+		self.assertFalse(set_headless(bundle, False))
+		self.assertEqual(display_hardware(bundle), "ramfb")
+		self.assertTrue(set_headless(bundle, False, "virtio-gpu-pci"))
+		self.assertEqual(display_hardware(bundle), "virtio-gpu-pci")
+
+	def test_no_change_leaves_the_file_alone(self):
+		bundle = self.bundle(headless=True)
+		path = os.path.join(bundle, "config.plist")
+		os.utime(path, (0, 0))
+		self.assertFalse(set_headless(bundle, True))
+		self.assertEqual(os.stat(path).st_mtime, 0)
+
+	def test_round_trip(self):
+		bundle = self.bundle(headless=False)
+		set_headless(bundle, True)
+		set_headless(bundle, False)
+		headless_again = self.read_config(bundle)
+		self.assertEqual(headless_again["Display"][0]["Hardware"], "virtio-gpu-pci")
+		self.assertFalse(contains_sequence(arguments_of(headless_again), ["-device", "ramfb"]))
 
 
 class UpdateAdditionalArgumentsTests(unittest.TestCase):
