@@ -10,7 +10,7 @@ from test_efivars import secure_flash
 from wn.backend import VMStatus
 from wn.backends.utm import UTMCtlError
 from wn.config import REMOVE_SETTING, ConfigError, update_config_file, update_vm_settings
-from wn.downloads import Downloads
+from wn.downloads import BYTES_PER_GB, Downloads
 from wn.efivars import EFI_IMAGE_SECURITY_DATABASE_GUID, find, parse_signature_lists, qcow2_image, read_flash
 from wn.authenticode import file_authenticode_sha256
 from wn.payload import BATTERY_DRIVER
@@ -403,6 +403,23 @@ class RunTests(InstallerTestCase):
 		self.assertIn("Default VM: none. Set one with python3 -m wn default NAME\n", output)
 		self.assertIn("  python3 -m wn start Windows\n", output)
 		self.assertIn("  python3 -m wn key --vm Windows win+r\n", output)
+
+	def test_summary_names_the_cache_and_how_to_delete_it(self):
+		with mock.patch("wn.setup.DEFAULT_DOWNLOADS_DIR", "/dl"):
+			self.installer().run()
+		self.assertIn("The download cache /dl keeps the Windows ISO for the next wn setup (0.0 GB). To free the space, run python3 -m wn delete --cache\n", self.output.getvalue())
+
+	def test_summary_for_another_downloads_folder_says_to_delete_it(self):
+		self.installer().run()
+		self.assertIn("The downloads in /dl stay there for the next wn setup (0.0 GB). To free the space, delete the files wn downloaded there\n", self.output.getvalue())
+
+	def test_summary_shows_the_cache_size(self):
+		downloads_dir = os.path.join(self.directory.name, "downloads")
+		os.makedirs(downloads_dir)
+		with open(os.path.join(downloads_dir, "win.iso"), "wb") as cached:
+			cached.truncate(2 * BYTES_PER_GB)
+		self.installer(downloads_dir=downloads_dir).run()
+		self.assertIn("(2.0 GB)", self.output.getvalue())
 
 
 class FailureTests(InstallerTestCase):
