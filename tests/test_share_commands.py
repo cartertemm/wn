@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from fakes import FakeBackend, FakeClock, write_one_vm_config
+from fakes import FakeBackend, FakeClock, pin_wn_command, write_one_vm_config
 from wn.backends.utm import UnknownVMError, UTMCtlError
 from wn.config import REMOVE_SETTING, ConfigError, VMResolutionError, agent_has_work, load_config, update_config_file, update_vm_settings
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, ShareTools
@@ -39,6 +39,10 @@ SHARE_NAME = "Projects"
 VM_PATH = "C:\\Users\\c\\Projects"
 FOLDER = "C:\\ProgramData\\wn\\shares\\Projects"
 TOOLS = ShareTools("/downloads/rclone-mac.zip", "/downloads/rclone-windows.zip", "/downloads/winfsp.msi")
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 def prepare_result(**changes):
@@ -342,7 +346,7 @@ class AgentTests(ShareCommandTestCase):
 			"Installed the wn agent and started it: /agents/com.wn.agent.plist",
 			"It runs the Mac side of your shared folders.",
 			"Log: {}".format(os.path.join(self.home.name, "Library", "Logs", "wn-agent.log")),
-			"To remove it: python3 -m wn agent --uninstall",
+			"To remove it: wn agent --uninstall",
 		])
 
 	def test_a_stopped_agent_is_started_once_the_share_is_in_the_config(self):
@@ -405,7 +409,7 @@ class AgentTests(ShareCommandTestCase):
 				fetch = mock.Mock()
 				with self.assertRaises(ShareError) as caught:
 					self.add_with_stopped_agent(start, agent_running=running, fetch_tools=fetch)
-				self.assertEqual(str(caught.exception), "the wn agent did not start and stay running, so wn share changed nothing in Windows. See {} for the cause. If you updated wn or moved its folder, run python3 -m wn agent --install. Then run wn share again".format(os.path.join(self.home.name, "Library", "Logs", "wn-agent.log")))
+				self.assertEqual(str(caught.exception), "the wn agent did not start and stay running, so wn share changed nothing in Windows. See {} for the cause. If you updated wn or moved its folder, run wn agent --install. Then run wn share again".format(os.path.join(self.home.name, "Library", "Logs", "wn-agent.log")))
 				fetch.assert_not_called()
 				self.assert_nothing_changed(before)
 
@@ -887,7 +891,7 @@ class RollbackTests(ShareCommandTestCase):
 		self.write_agent_state({})
 		with self.assertRaises(ShareError) as caught:
 			self.add()
-		self.assertEqual(str(caught.exception), "the wn agent did not pick up the share within 30 s. Check wn agent status. If you updated wn, run python3 -m wn agent --install so the agent runs the new code")
+		self.assertEqual(str(caught.exception), "the wn agent did not pick up the share within 30 s. Check wn agent status. If you updated wn, run wn agent --install so the agent runs the new code")
 		self.assertNotIn(TASK_SCRIPT, self.runs())
 		self.assert_rolled_back()
 
@@ -1148,7 +1152,12 @@ class ListTests(SavedShareTestCase):
 
 	def test_agent_not_installed(self):
 		self.save(self.share())
-		self.assertIn("Mac: the agent is not installed. Run python3 -m wn agent --install. Windows: mounted.", self.list_lines(agent_installed=lambda: False, agent_running=lambda: False)[0])
+		self.assertIn("Mac: the agent is not installed. Run wn agent --install. Windows: mounted.", self.list_lines(agent_installed=lambda: False, agent_running=lambda: False)[0])
+
+	def test_list_names_the_command_that_started_wn(self):
+		with mock.patch("wn.invocation._command", "python3 -m wn"):
+			line = self.list_lines(agent_installed=lambda: False, agent_running=lambda: False)[0]
+		self.assertIn("Mac: the agent is not installed. Run python3 -m wn agent --install.", line)
 
 	def test_serving_and_mounted(self):
 		self.save(self.share(mac_path="/Users/carter/Projects", vm_path="C:\\Users\\carter\\Projects"))
@@ -1460,7 +1469,7 @@ class RemoveTests(SavedShareTestCase):
 		before = self.config_text()
 		with self.assertRaises(ShareError) as caught:
 			self.remove(agent_installed=lambda: False, agent_running=lambda: False)
-		self.assertEqual(str(caught.exception), "the wn agent is not installed, so Windows cannot upload its last changes to the Mac. Run python3 -m wn agent --install, then run wn unshare Projects again")
+		self.assertEqual(str(caught.exception), "the wn agent is not installed, so Windows cannot upload its last changes to the Mac. Run wn agent --install, then run wn unshare Projects again")
 		self.assertEqual(self.config_text(), before)
 		self.assertEqual(self.runner.calls, [])
 
