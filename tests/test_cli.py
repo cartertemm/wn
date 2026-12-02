@@ -11,7 +11,7 @@ from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, share_item, short_temporary_directory, write_config, write_one_vm_config
+from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, pin_wn_command, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import launch_agent_path, pid_file_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
@@ -23,6 +23,10 @@ from wn.unattend import GENERIC_PRODUCT_KEYS
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
 
 EDITIONS = list(GENERIC_PRODUCT_KEYS)
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 def install_agent_file():
@@ -837,6 +841,12 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertEqual(self.read_plist()["QEMU"]["AdditionalArguments"], TUNED_ARGUMENTS)
 		self.assertIn("--machine nvdimm=on", stdout)
 
+	def test_hints_name_the_command_that_started_wn(self):
+		with mock.patch("wn.invocation._command", "python3 -m wn"):
+			exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("python3 -m wn agent --install", stdout)
+
 	def test_camera_adds_the_usb_webcam_and_turns_it_on_in_the_config(self):
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
 		self.assertEqual(exit_code, 0, stderr)
@@ -848,7 +858,7 @@ class UpdateVMArgsTests(CLITestCase):
 		])
 		with open(os.path.join(self.home.name, ".config", "wn", "config.json")) as config_file:
 			self.assertTrue(json.load(config_file)["vms"]["Windows"]["camera"])
-		self.assertIn("python3 -m wn agent --install", stdout)
+		self.assertIn("wn agent --install", stdout)
 
 	def test_no_camera_removes_the_usb_webcam(self):
 		self.assertEqual(self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")[0], 0)
@@ -860,14 +870,14 @@ class UpdateVMArgsTests(CLITestCase):
 
 	def test_no_camera_with_battery_sync_on_says_to_install_the_agent_again(self):
 		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
-		self.assertIn("python3 -m wn agent --install", stdout)
+		self.assertIn("wn agent --install", stdout)
 		self.assertNotIn("--uninstall", stdout)
 
 	def test_no_camera_with_battery_sync_off_says_to_uninstall_the_agent(self):
 		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
-		self.assertIn("python3 -m wn agent --uninstall", stdout)
+		self.assertIn("wn agent --uninstall", stdout)
 		self.assertNotIn("--install", stdout)
 
 	def test_no_camera_with_battery_sync_off_and_shares_keeps_the_agent(self):
@@ -875,7 +885,7 @@ class UpdateVMArgsTests(CLITestCase):
 		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False}, shares=[share])
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
-		self.assertIn("python3 -m wn agent --install", stdout)
+		self.assertIn("wn agent --install", stdout)
 		self.assertNotIn("--uninstall", stdout)
 
 	def read_config(self):
@@ -1028,7 +1038,7 @@ class UpdateVMArgsTests(CLITestCase):
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True})
-		self.assertIn("Set battery_sync to true in {}. Run python3 -m wn agent --install so the agent starts".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertIn("Set battery_sync to true in {}. Run wn agent --install so the agent starts".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
 
 	def test_no_battery_turns_battery_sync_off(self):
 		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": True})
