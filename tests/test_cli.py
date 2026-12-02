@@ -1154,6 +1154,24 @@ class DisplayCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertIn("wn start Windows", stdout)
 
+	def test_lone_name_shows_that_vm(self):
+		write_config(self.home.name, {"default_vm": "Work", "vms": {"Work": {}, "Windows": {}}})
+		exit_code, stdout, stderr = self.run_cli("display", "Windows")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Windows: headless", stdout)
+
+	def test_bad_state_with_name(self):
+		with self.assertRaises(SystemExit):
+			with mock.patch("sys.stderr", io.StringIO()) as stderr:
+				self.run_cli("display", "Work", "Windows")
+		self.assertIn("invalid choice: 'Work'", stderr.getvalue())
+
+	def test_lone_on_is_the_state_even_with_a_vm_named_on(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"on": {}, "Windows": {}}})
+		exit_code, stdout, stderr = self.run_cli("display", "on")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Windows: display window on", stdout)
+
 
 class DeleteCommandTests(CLITestCase):
 	def setUp(self):

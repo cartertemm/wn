@@ -226,7 +226,7 @@ def _add_mouse_parser(subcommands, vm_option):
 def _add_display_parser(subcommands, vm_option):
 	display = subcommands.add_parser("display", parents=[vm_option], help="show whether the VM has a display window, or turn the window on or off. Stop the VM first",
 		description="With no state, show whether the VM opens a display window in UTM or runs headless. on gives the VM a display window. off makes it headless: UTM opens no window, and Windows draws on a ramfb screen that wn screenshot still captures. Stop the VM before you change it.")
-	display.add_argument("state", nargs="?", choices=(DISPLAY_ON, DISPLAY_OFF), help="on for a display window, off for headless")
+	display.add_argument("state", nargs="?", metavar="{{{},{}}}".format(DISPLAY_ON, DISPLAY_OFF), help="on for a display window, off for headless. A lone on or off is always the state, so to show a VM named on or off, use --vm")
 	display.add_argument("vm_argument", nargs="?", metavar="NAME", help="the VM to act on, the same as --vm")
 	display.add_argument("--hardware", choices=DISPLAY_HARDWARE_CHOICES, help="with on, the emulated display device (default: the current one, else {}). Use {} if the screen stays blank".format(WINDOW_DISPLAY, FALLBACK_DISPLAY))
 	display.set_defaults(display_parser=display)
@@ -507,6 +507,16 @@ def run_grab(context):
 
 def _vm_bundle(vm_name):
 	return os.path.join(os.path.expanduser(DEFAULT_BUNDLE_DIRECTORY), vm_name + BUNDLE_SUFFIX)
+
+
+def _split_display_state(arguments):
+	"""Read the lone word of ``wn display NAME`` as the VM name when it is not on or off."""
+	if arguments.state in (None, DISPLAY_ON, DISPLAY_OFF):
+		return
+	if arguments.vm_argument is not None:
+		arguments.display_parser.error("argument state: invalid choice: '{}' (choose from {}, {})".format(arguments.state, DISPLAY_ON, DISPLAY_OFF))
+	arguments.vm_argument = arguments.state
+	arguments.state = None
 
 
 def run_display(context):
@@ -920,6 +930,8 @@ def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_clien
 	stdout = stdout or sys.stdout
 	stderr = stderr or sys.stderr
 	arguments = build_parser().parse_args(argv)
+	if arguments.command == "display":
+		_split_display_state(arguments)
 	try:
 		config = _load_command_config(arguments)
 		context = CommandContext(arguments, config, backend_factory, qmp_client_factory, stdout, stdin or sys.stdin, stderr, vm_name=_command_vm_name(arguments, config))
