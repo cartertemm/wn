@@ -12,6 +12,7 @@ from wn.clipboard import secret_path
 from wn.config import config_path, remove_vm_settings
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
+from wn.invocation import wn_command
 from wn.share_sftp import remove_file, remove_host_key, share_paths
 from wn.shares import SUPPORT_DIRECTORY, shares_for_vm
 from wn.utm_config import camera_socket_file, qmp_socket_file
@@ -118,7 +119,7 @@ def run_delete(items, output, errors):
 			continue
 		output.write("Removed {}\n".format(item.label))
 	if failed:
-		errors.write("wn: error: some items were not removed. Fix the errors above, then run wn delete again\n")
+		errors.write("wn: error: some items were not removed. Fix the errors above, then run {} delete again\n".format(wn_command()))
 		return EXIT_FAILURE
 	return EXIT_SUCCESS
 

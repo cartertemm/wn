@@ -5,7 +5,7 @@ import plistlib
 import unittest
 from unittest import mock
 
-from fakes import FakeClock, share_item, short_temporary_directory
+from fakes import FakeClock, pin_wn_command, share_item, short_temporary_directory
 from test_efivars import secure_flash
 from wn.backend import VMStatus
 from wn.backends.utm import UTMCtlError
@@ -16,7 +16,6 @@ from wn.authenticode import file_authenticode_sha256
 from wn.payload import BATTERY_DRIVER
 from wn.qmp import QMPConnectionError
 from wn.setup import (
-	FINAL_DISPLAY,
 	INSTALL_TIMEOUT_SECONDS,
 	PAYLOAD_IMAGE,
 	WINDOWS_ISO_IMAGE,
@@ -27,7 +26,11 @@ from wn.setup import (
 	restart_utm,
 )
 from wn.unattend import SETUP_DONE_MARKER
-from wn.utm_config import DEFAULT_AUDIO_ARGUMENTS, UTMConfigError
+from wn.utm_config import DEFAULT_AUDIO_ARGUMENTS, WINDOW_DISPLAY, UTMConfigError
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 class ScriptedBackend:
@@ -197,7 +200,7 @@ class RunTests(InstallerTestCase):
 	def test_final_bundle(self):
 		self.installer().run()
 		config = self.bundle_config()
-		self.assertEqual([display["Hardware"] for display in config["Display"]], [FINAL_DISPLAY])
+		self.assertEqual([display["Hardware"] for display in config["Display"]], [WINDOW_DISPLAY])
 		self.assertEqual([drive["ImageType"] for drive in config["Drive"]], ["Disk"])
 		data = os.listdir(os.path.join(self.bundle_dir, "Windows.utm", "Data"))
 		self.assertEqual(sorted(data), ["disk.qcow2", "efi_vars.fd"])
@@ -239,7 +242,7 @@ class RunTests(InstallerTestCase):
 		self.assertEqual(len(self.agent_installs), 1)
 		output = self.output.getvalue()
 		self.assertIn("com.wn.agent.plist", output)
-		self.assertIn("python3 -m wn agent --uninstall", output)
+		self.assertIn("wn agent --uninstall", output)
 		self.assertIn(os.path.join(self.group_container, "wn-battery-Windows.bin"), output)
 		self.assertNotIn("Warning", output)
 
@@ -291,7 +294,7 @@ class RunTests(InstallerTestCase):
 		os.makedirs(os.path.dirname(agent_path))
 		open(agent_path, "w").close()
 		self.installer(battery=False, camera=False).run()
-		self.assertIn("If you no longer want the wn agent, run python3 -m wn agent --uninstall", self.output.getvalue())
+		self.assertIn("If you no longer want the wn agent, run wn agent --uninstall", self.output.getvalue())
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
 			self.assertEqual(json.load(config_file), {"default_vm": "Windows", "vms": {"Windows": {"camera": False, "battery_sync": False}}})
 
@@ -375,24 +378,31 @@ class RunTests(InstallerTestCase):
 		self.installer().run()
 		output = self.output.getvalue()
 		self.assertIn("Default VM: Windows\n", output)
-		self.assertIn("  python3 -m wn status\n", output)
+		self.assertIn("  wn status\n", output)
 		self.assertNotIn("--vm", output)
+
+	def test_summary_names_the_command_that_started_wn(self):
+		with mock.patch("wn.invocation._command", "python3 -m wn"), mock.patch("wn.setup.DEFAULT_DOWNLOADS_DIR", "/dl"):
+			self.installer().run()
+		output = self.output.getvalue()
+		self.assertIn("  python3 -m wn status\n", output)
+		self.assertIn("To free the space, run python3 -m wn delete --cache", output)
 
 	def test_summary_for_a_second_vm_names_it(self):
 		update_vm_settings("Home", {})
 		self.installer().run()
 		output = self.output.getvalue()
 		self.assertIn("Default VM: Home\n", output)
-		self.assertIn("  python3 -m wn status Windows\n", output)
-		self.assertIn("  python3 -m wn key --vm Windows win+r\n", output)
+		self.assertIn("  wn status Windows\n", output)
+		self.assertIn("  wn key --vm Windows win+r\n", output)
 
 	def test_summary_quotes_a_name_with_a_space(self):
 		update_vm_settings("Home", {})
 		self.installer(name="My VM", battery=False).run()
 		output = self.output.getvalue()
 		self.assertIn("VM name: My VM\n", output)
-		self.assertIn("  python3 -m wn status 'My VM'\n", output)
-		self.assertIn("  python3 -m wn type --vm 'My VM' notepad\n", output)
+		self.assertIn("  wn status 'My VM'\n", output)
+		self.assertIn("  wn type --vm 'My VM' notepad\n", output)
 
 	def test_summary_with_no_default_vm_names_the_vm(self):
 		update_vm_settings("Home", {})
@@ -400,14 +410,14 @@ class RunTests(InstallerTestCase):
 		update_config_file({"default_vm": REMOVE_SETTING})
 		self.installer().run()
 		output = self.output.getvalue()
-		self.assertIn("Default VM: none. Set one with python3 -m wn default NAME\n", output)
-		self.assertIn("  python3 -m wn start Windows\n", output)
-		self.assertIn("  python3 -m wn key --vm Windows win+r\n", output)
+		self.assertIn("Default VM: none. Set one with wn default NAME\n", output)
+		self.assertIn("  wn start Windows\n", output)
+		self.assertIn("  wn key --vm Windows win+r\n", output)
 
 	def test_summary_names_the_cache_and_how_to_delete_it(self):
 		with mock.patch("wn.setup.DEFAULT_DOWNLOADS_DIR", "/dl"):
 			self.installer().run()
-		self.assertIn("The download cache /dl keeps the Windows ISO for the next wn setup (0.0 GB). To free the space, run python3 -m wn delete --cache\n", self.output.getvalue())
+		self.assertIn("The download cache /dl keeps the Windows ISO for the next wn setup (0.0 GB). To free the space, run wn delete --cache\n", self.output.getvalue())
 
 	def test_summary_for_another_downloads_folder_says_to_delete_it(self):
 		self.installer().run()

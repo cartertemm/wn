@@ -15,7 +15,7 @@ from unittest import mock
 
 import fakes
 from fake_qmp_server import TCPFakeQMPServer, reply
-from fakes import unused_port, write_config, write_one_vm_config
+from fakes import pin_wn_command, unused_port, write_config, write_one_vm_config
 from wn import agent
 from wn.agent import (
 	BOOTOUT_POLL_SECONDS,
@@ -41,6 +41,11 @@ from wn.battery_sync import BLOCK_SIZE, decode_block
 from wn.cli import main
 from wn.config import Config, VMSettings, config_path, load_config
 from wn.utm_config import default_battery_file
+
+
+def setUpModule():
+	pin_wn_command()
+
 
 UPDATED = "2026-11-11T12:00:00Z"
 CHARGING_NO_ESTIMATE = (

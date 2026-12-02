@@ -11,7 +11,7 @@ from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, share_item, short_temporary_directory, write_config, write_one_vm_config
+from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, pin_wn_command, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import launch_agent_path, pid_file_path
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
@@ -23,6 +23,10 @@ from wn.unattend import GENERIC_PRODUCT_KEYS
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
 
 EDITIONS = list(GENERIC_PRODUCT_KEYS)
+
+
+def setUpModule():
+	pin_wn_command()
 
 
 def install_agent_file():
@@ -837,6 +841,12 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertEqual(self.read_plist()["QEMU"]["AdditionalArguments"], TUNED_ARGUMENTS)
 		self.assertIn("--machine nvdimm=on", stdout)
 
+	def test_hints_name_the_command_that_started_wn(self):
+		with mock.patch("wn.invocation._command", "python3 -m wn"):
+			exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("python3 -m wn agent --install", stdout)
+
 	def test_camera_adds_the_usb_webcam_and_turns_it_on_in_the_config(self):
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")
 		self.assertEqual(exit_code, 0, stderr)
@@ -848,7 +858,7 @@ class UpdateVMArgsTests(CLITestCase):
 		])
 		with open(os.path.join(self.home.name, ".config", "wn", "config.json")) as config_file:
 			self.assertTrue(json.load(config_file)["vms"]["Windows"]["camera"])
-		self.assertIn("python3 -m wn agent --install", stdout)
+		self.assertIn("wn agent --install", stdout)
 
 	def test_no_camera_removes_the_usb_webcam(self):
 		self.assertEqual(self.run_cli("update-vm-args", "--bundle", self.bundle, "--camera")[0], 0)
@@ -860,14 +870,14 @@ class UpdateVMArgsTests(CLITestCase):
 
 	def test_no_camera_with_battery_sync_on_says_to_install_the_agent_again(self):
 		_, stdout, _ = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
-		self.assertIn("python3 -m wn agent --install", stdout)
+		self.assertIn("wn agent --install", stdout)
 		self.assertNotIn("--uninstall", stdout)
 
 	def test_no_camera_with_battery_sync_off_says_to_uninstall_the_agent(self):
 		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False})
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
-		self.assertIn("python3 -m wn agent --uninstall", stdout)
+		self.assertIn("wn agent --uninstall", stdout)
 		self.assertNotIn("--install", stdout)
 
 	def test_no_camera_with_battery_sync_off_and_shares_keeps_the_agent(self):
@@ -875,7 +885,7 @@ class UpdateVMArgsTests(CLITestCase):
 		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False}, shares=[share])
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--no-camera")
 		self.assertEqual(exit_code, 0, stderr)
-		self.assertIn("python3 -m wn agent --install", stdout)
+		self.assertIn("wn agent --install", stdout)
 		self.assertNotIn("--uninstall", stdout)
 
 	def read_config(self):
@@ -1028,7 +1038,7 @@ class UpdateVMArgsTests(CLITestCase):
 		exit_code, stdout, stderr = self.run_cli("update-vm-args", "--bundle", self.bundle, "--battery")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(self.read_config()["vms"]["Windows"], {"battery_sync": True})
-		self.assertIn("Set battery_sync to true in {}. Run python3 -m wn agent --install so the agent starts".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
+		self.assertIn("Set battery_sync to true in {}. Run wn agent --install so the agent starts".format(os.path.join(self.home.name, ".config", "wn", "config.json")), stdout)
 
 	def test_no_battery_turns_battery_sync_off(self):
 		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": True})
@@ -1075,6 +1085,102 @@ class UpdateVMArgsTests(CLITestCase):
 		self.assertEqual(exit_code, 1)
 		self.assertIn("stop", stderr)
 		self.assertEqual(self.read_plist()["QEMU"]["AdditionalArguments"], OLD_ARGUMENTS)
+
+
+class DisplayCommandTests(CLITestCase):
+	def setUp(self):
+		super().setUp()
+		directory = os.path.join(self.home.name, "Library", "Containers", "com.utmapp.UTM", "Data", "Documents")
+		os.makedirs(directory)
+		self.bundle = os.path.join(directory, "Windows.utm")
+		os.makedirs(self.bundle)
+		self.plist_path = os.path.join(self.bundle, "config.plist")
+		self.write_plist([], ["-device", "ramfb", "-device", "virtio-keyboard-pci,id=vkbd"])
+		self.backend.state = "stopped"
+
+	def write_plist(self, displays, arguments):
+		with open(self.plist_path, "wb") as plist_file:
+			plistlib.dump({"Information": {"Name": "Windows"}, "Display": displays, "QEMU": {"AdditionalArguments": arguments}}, plist_file)
+
+	def read_plist(self):
+		with open(self.plist_path, "rb") as plist_file:
+			return plistlib.load(plist_file)
+
+	def test_show_headless(self):
+		self.backend.state = "running"
+		exit_code, stdout, stderr = self.run_cli("display")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Windows: headless", stdout)
+		self.assertIn("wn display on", stdout)
+
+	def test_on_then_off(self):
+		exit_code, stdout, stderr = self.run_cli("display", "on")
+		self.assertEqual(exit_code, 0, stderr)
+		config = self.read_plist()
+		self.assertEqual(config["Display"][0]["Hardware"], "virtio-gpu-pci")
+		self.assertEqual(config["QEMU"]["AdditionalArguments"], ["-device", "virtio-keyboard-pci,id=vkbd"])
+		self.assertIn("display window on (virtio-gpu-pci)", stdout)
+		self.assertIn("quit UTM and open it again", stdout)
+		_, stdout, _ = self.run_cli("display")
+		self.assertIn("display window on (virtio-gpu-pci)", stdout)
+		exit_code, stdout, stderr = self.run_cli("display", "off")
+		self.assertEqual(exit_code, 0, stderr)
+		config = self.read_plist()
+		self.assertEqual(config["Display"], [])
+		self.assertEqual(config["QEMU"]["AdditionalArguments"], ["-device", "ramfb", "-device", "virtio-keyboard-pci,id=vkbd"])
+		self.assertIn("Windows: headless", stdout)
+
+	def test_on_with_hardware(self):
+		self.assertEqual(self.run_cli("display", "on", "--hardware", "ramfb")[0], 0)
+		self.assertEqual(self.read_plist()["Display"][0]["Hardware"], "ramfb")
+
+	def test_hardware_needs_on(self):
+		with self.assertRaises(SystemExit):
+			with mock.patch("sys.stderr", io.StringIO()):
+				self.run_cli("display", "off", "--hardware", "ramfb")
+
+	def test_already_headless(self):
+		exit_code, stdout, _ = self.run_cli("display", "off")
+		self.assertEqual(exit_code, 0)
+		self.assertIn("already headless. Nothing changed", stdout)
+		self.assertNotIn("quit UTM", stdout)
+
+	def test_running_vm_is_refused(self):
+		self.backend.state = "running"
+		exit_code, _, stderr = self.run_cli("display", "on")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("VM 'Windows' is running. Run wn stop", stderr)
+		self.assertEqual(self.read_plist()["Display"], [])
+
+	def test_missing_bundle(self):
+		os.remove(self.plist_path)
+		exit_code, _, stderr = self.run_cli("display")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("cannot find the UTM bundle of VM 'Windows'", stderr)
+
+	def test_named_vm(self):
+		write_config(self.home.name, {"default_vm": "Work", "vms": {"Work": {}, "Windows": {}}})
+		exit_code, stdout, stderr = self.run_cli("display", "on", "Windows")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("wn start Windows", stdout)
+
+	def test_lone_name_shows_that_vm(self):
+		write_config(self.home.name, {"default_vm": "Work", "vms": {"Work": {}, "Windows": {}}})
+		exit_code, stdout, stderr = self.run_cli("display", "Windows")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Windows: headless", stdout)
+
+	def test_bad_state_with_name(self):
+		with self.assertRaises(SystemExit):
+			with mock.patch("sys.stderr", io.StringIO()) as stderr:
+				self.run_cli("display", "Work", "Windows")
+		self.assertIn("invalid choice: 'Work'", stderr.getvalue())
+
+	def test_lone_on_is_the_state_even_with_a_vm_named_on(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"on": {}, "Windows": {}}})
+		exit_code, stdout, stderr = self.run_cli("display", "on")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Windows: display window on", stdout)
 
 
 class DeleteCommandTests(CLITestCase):
@@ -1402,7 +1508,7 @@ class VMResolutionTests(CLITestCase):
 		self.two_vms()
 		self.backend.state = "stopped"
 		exit_code, _, stderr = self.run_cli("update-vm-args", "--vm", "Work", "--qmp")
-		self.assertEqual((exit_code, stderr), (1, "wn: error: VM 'Work' is running. Run wn stop Work, wait for wn status Work to say stopped, then run update-vm-args again\n"))
+		self.assertEqual((exit_code, stderr), (1, "wn: error: VM 'Work' is running. Run wn stop Work, wait for wn status Work to say stopped, then run wn update-vm-args again\n"))
 
 	def test_delete_takes_the_vm_option(self):
 		self.two_vms()

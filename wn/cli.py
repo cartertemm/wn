@@ -19,6 +19,7 @@ from wn.clipboard_commands import ClipboardCommands
 from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, load_config_skipping_bad_entries, resolve_vm_name, set_default_vm, update_vm_settings, vm_hint, vm_names
 from wn.downloads import DEFAULT_DOWNLOADS_DIR
 from wn.errors import WnError
+from wn.invocation import wn_command
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
@@ -38,10 +39,15 @@ from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DEFAULT_BUNDLE_DIRECTORY,
 	DEFAULT_OPTIONS,
+	DISPLAY_HARDWARE_CHOICES,
+	FALLBACK_DISPLAY,
+	WINDOW_DISPLAY,
 	_bundle_vm_name,
 	argument_units,
 	battery_file_for_bundle,
 	default_battery_file,
+	display_hardware,
+	set_headless,
 	update_additional_arguments,
 )
 
@@ -53,16 +59,18 @@ STOP_POLL_SECONDS = 2
 FORCE_STOP_TIMEOUT_SECONDS = 10
 WAKE_DISPLAY_KEY = "shift"
 WAKE_DISPLAY_SECONDS = 2
+DISPLAY_ON = "on"
+DISPLAY_OFF = "off"
 NO_SOFTWARE_ANSWERS = ("0", "none")
 YES_ANSWERS = ("y", "yes")
 NO_ANSWERS = ("n", "no")
 SHARE_DESCRIPTION = """Show a folder on the Mac as a live folder in Windows. dir-on-mac is the Mac folder. dir-on-vm is the Windows folder where it appears. Put a Windows path in single quotes so the Mac shell keeps the backslashes, for example:
 
-  wn {share} ~/Projects 'C:\\Users\\you\\Projects'
+  {wn} {share} ~/Projects 'C:\\Users\\you\\Projects'
 
 Forward slashes also work, such as C:/Users/you/Projects. The folder that holds it must exist in Windows.
 
-Run wn {list} to see the shares and their state, and wn {remove} NAME to stop sharing a folder.""".format(share=SHARE_COMMAND, list=LIST_COMMAND, remove=REMOVE_COMMAND)
+Run {wn} {list} to see the shares and their state, and {wn} {remove} NAME to stop sharing a folder."""
 SHARE_EPILOG = """Limits:
   Windows writes reach the Mac about 5 s after a file is closed. Mac changes reach Windows in under a second.
   Windows apps that watch folders do not see Mac changes, so some apps need a manual refresh.
@@ -124,6 +132,7 @@ def build_parser():
 	grab.add_argument("--start-released", action="store_true", help="start with the keyboard released, not grabbed")
 	grab.add_argument("--release-hotkey", default=keygrab.DEFAULT_RELEASE_HOTKEY, metavar="MODIFIERS", help="comma separated modifiers that release and grab the keyboard (default: %(default)s)")
 	grab.add_argument("--dry-run", action="store_true", help="print the QMP commands as JSON instead of sending them")
+	_add_display_parser(subcommands, vm_option)
 	_add_update_vm_args_parser(subcommands, vm_option)
 	_add_setup_parser(subcommands)
 	_add_agent_parser(subcommands, vm_filter)
@@ -181,7 +190,7 @@ def _add_battery_parser(subcommands, vm_option):
 
 def _add_share_parsers(subcommands, vm_option, vm_filter):
 	share = subcommands.add_parser(SHARE_COMMAND, parents=[vm_option], help="show a Mac folder in Windows as a live folder",
-		description=SHARE_DESCRIPTION, epilog=SHARE_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+		description=SHARE_DESCRIPTION.format(wn=wn_command(), share=SHARE_COMMAND, list=LIST_COMMAND, remove=REMOVE_COMMAND), epilog=SHARE_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
 	share.add_argument("mac_dir", metavar="dir-on-mac", help="the Mac folder to share. It must exist")
 	share.add_argument("vm_dir", metavar="dir-on-vm", help="the Windows folder where the share appears, such as 'C:\\Users\\you\\Mac'. It must be missing or empty. A drive alone, such as 'C:\\', is not allowed")
 	share.add_argument("--read-only", action="store_true", help="Windows can read the files but not change them")
@@ -189,7 +198,7 @@ def _add_share_parsers(subcommands, vm_option, vm_filter):
 	subcommands.add_parser(LIST_COMMAND, parents=[vm_filter], help="list the shared folders and their state", description="List the shared folders and their state on the Mac and in Windows.")
 	remove = subcommands.add_parser(REMOVE_COMMAND, help="stop sharing a folder and remove it from Windows",
 		description="Stop sharing a folder and remove it from Windows. The files stay on the Mac.")
-	remove.add_argument("share", help="name of the share, as wn {} shows it".format(LIST_COMMAND))
+	remove.add_argument("share", help="name of the share, as {} {} shows it".format(wn_command(), LIST_COMMAND))
 	remove.add_argument("--vm", metavar="NAME", help="the VM of the share. Needed only for a share that exists only in Windows (default: the VM in the share's entry in the config)")
 	remove.add_argument("--discard", action="store_true", help="only for a share that exists only in Windows: remove it even when its Windows cache holds files that never reached the Mac, and delete those files")
 
@@ -229,12 +238,21 @@ def _add_mouse_parser(subcommands, vm_option):
 	scroll.add_argument("count", type=int, nargs="?", default=DEFAULT_SCROLL_COUNT, help="number of wheel notches (default: %(default)s)")
 
 
+def _add_display_parser(subcommands, vm_option):
+	display = subcommands.add_parser("display", parents=[vm_option], help="show whether the VM has a display window, or turn the window on or off. Stop the VM first",
+		description="With no state, show whether the VM opens a display window in UTM or runs headless. on gives the VM a display window. off makes it headless: UTM opens no window, and Windows draws on a ramfb screen that wn screenshot still captures. Stop the VM before you change it.")
+	display.add_argument("state", nargs="?", metavar="{{{},{}}}".format(DISPLAY_ON, DISPLAY_OFF), help="on for a display window, off for headless. A lone on or off is always the state, so to show a VM named on or off, use --vm")
+	display.add_argument("vm_argument", nargs="?", metavar="NAME", help="the VM to act on, the same as --vm")
+	display.add_argument("--hardware", choices=DISPLAY_HARDWARE_CHOICES, help="with on, the emulated display device (default: the current one, else {}). Use {} if the screen stays blank".format(WINDOW_DISPLAY, FALLBACK_DISPLAY))
+	display.set_defaults(display_parser=display)
+
+
 def _add_update_vm_args_parser(subcommands, vm_option):
 	update = subcommands.add_parser("update-vm-args", parents=[vm_option], help="change parts of the QEMU additional arguments of an existing UTM bundle. Stop the VM first",
 		description="Each flag replaces one part of the AdditionalArguments. Every argument that no flag names stays as it is.")
 	update.add_argument("--bundle", metavar="PATH", help="the .utm bundle (default: NAME.utm in UTM's documents folder, where NAME is the --vm VM or the default VM)")
 	update.add_argument("--qmp", action="store_true", help="write the QMP servers again, as Unix sockets in the UTM group container")
-	update.add_argument("--headless", action="store_true", help="add the ramfb display that a VM with no display window needs")
+	update.add_argument("--headless", action="store_true", help="add the ramfb display that a VM with no display window needs. To switch a VM between a display window and headless, use wn display instead")
 	battery = update.add_mutually_exclusive_group()
 	battery.add_argument("--battery", action="store_true", help="map the battery file into the guest as an NVDIMM, for the wn-acpi firmware driver")
 	battery.add_argument("--no-battery", action="store_true", help="remove the battery NVDIMM")
@@ -314,7 +332,7 @@ def run_stop(context):
 		context.print("{}: stopped".format(status.name))
 		return
 	if not arguments.force_after_timeout:
-		context.stderr.write("wn: error: {0} is still {1} {2} s after the shutdown request. Windows may be busy or showing a dialog. Check the screen, run wn stop{3} --force to power off now, or use wn stop{3} --force-after-timeout next time\n".format(status.name, status.state, timeout, vm_hint(context.config, context.vm_name)))
+		context.stderr.write("wn: error: {0} is still {1} {2} s after the shutdown request. Windows may be busy or showing a dialog. Check the screen, run {wn} stop{3} --force to power off now, or use {wn} stop{3} --force-after-timeout next time\n".format(status.name, status.state, timeout, vm_hint(context.config, context.vm_name), wn=wn_command()))
 		return EXIT_FAILURE
 	context.backend.stop(force=True)
 	context.print("{}: still {} after {} s, powered off".format(status.name, status.state, timeout))
@@ -376,7 +394,7 @@ def run_status(context):
 		context.print("{}: {}".format(status.name, status.state))
 		return
 	if not context.config.vms:
-		raise WnError(NO_VMS_MESSAGE)
+		raise WnError(NO_VMS_MESSAGE.format(wn=wn_command()))
 	for name in context.config.vms:
 		context.print("{}: {}".format(name, _state_text(context.backend_for(name))))
 
@@ -384,7 +402,7 @@ def run_status(context):
 def run_list(context):
 	config = context.config
 	if not config.vms:
-		context.print("No VMs. Create one with wn setup")
+		context.print("No VMs. Create one with {} setup".format(wn_command()))
 		return
 	for name in config.vms:
 		context.print("{}: {}{}".format(name, _state_text(context.backend_for(name)), ", default" if name == config.default_vm else ""))
@@ -395,7 +413,7 @@ def run_default(context):
 	config = context.config
 	if name is None:
 		if config.default_vm is None:
-			context.print("No default VM is set. Set one with wn default NAME")
+			context.print("No default VM is set. Set one with {} default NAME".format(wn_command()))
 			return EXIT_FAILURE
 		context.print(config.default_vm)
 		return
@@ -502,6 +520,52 @@ def run_grab(context):
 		_grab_with(context, client)
 
 
+def _vm_bundle(vm_name):
+	return os.path.join(os.path.expanduser(DEFAULT_BUNDLE_DIRECTORY), vm_name + BUNDLE_SUFFIX)
+
+
+def _split_display_state(arguments):
+	"""Read the lone word of ``wn display NAME`` as the VM name when it is not on or off."""
+	if arguments.state in (None, DISPLAY_ON, DISPLAY_OFF):
+		return
+	if arguments.vm_argument is not None:
+		arguments.display_parser.error("argument state: invalid choice: '{}' (choose from {}, {})".format(arguments.state, DISPLAY_ON, DISPLAY_OFF))
+	arguments.vm_argument = arguments.state
+	arguments.state = None
+
+
+def run_display(context):
+	arguments = context.arguments
+	if arguments.hardware and arguments.state != DISPLAY_ON:
+		arguments.display_parser.error("--hardware needs on, such as wn display on --hardware {}".format(arguments.hardware))
+	vm_name = context.vm_name
+	hint = vm_hint(context.config, vm_name)
+	bundle = _vm_bundle(vm_name)
+	if not os.path.exists(os.path.join(bundle, "config.plist")):
+		raise WnError("cannot find the UTM bundle of VM '{}' at {}".format(vm_name, bundle))
+	if arguments.state is None:
+		hardware = display_hardware(bundle)
+		if hardware is None:
+			context.print("{}: headless, with no display window. Run wn display on{} to add one".format(vm_name, hint))
+		else:
+			context.print("{}: display window on ({}). Run wn display off{} to make it headless".format(vm_name, hardware, hint))
+		return
+	status = context.backend.status()
+	if status.state != STOPPED_STATE:
+		raise WnError("VM '{}' is {}. Run wn stop{}, wait for wn status{} to say stopped, then run wn display {}{} again".format(status.name, status.state, hint, hint, arguments.state, hint))
+	turning_on = arguments.state == DISPLAY_ON
+	if not set_headless(bundle, not turning_on, arguments.hardware):
+		context.print("{}: already {}. Nothing changed".format(vm_name, "has a display window ({})".format(display_hardware(bundle)) if turning_on else "headless"))
+		return
+	if turning_on:
+		context.print("{}: display window on ({})".format(vm_name, display_hardware(bundle)))
+	else:
+		context.print("{}: headless. UTM opens no window. Use wn grab to type into Windows".format(vm_name))
+	context.print("Next: quit UTM and open it again so it reads the change, then run wn start{}".format(hint))
+	if turning_on:
+		context.print("If the window stays blank, stop the VM and run wn display on{} --hardware {}".format(hint, FALLBACK_DISPLAY))
+
+
 def run_update_vm_args(context):
 	arguments = context.arguments
 	config = context.config
@@ -512,12 +576,12 @@ def run_update_vm_args(context):
 		bundle = arguments.bundle
 	else:
 		vm_name = resolve_vm_name(config, arguments.vm, None, "update-vm-args")
-		bundle = os.path.join(os.path.expanduser(DEFAULT_BUNDLE_DIRECTORY), vm_name + BUNDLE_SUFFIX)
+		bundle = _vm_bundle(vm_name)
 	settings = config.vm(vm_name)
 	status = context.backend_for(vm_name).status()
 	if status.state != STOPPED_STATE:
 		hint = vm_hint(config, vm_name)
-		raise WnError("VM '{}' is {}. Run wn stop{}, wait for wn status{} to say stopped, then run update-vm-args again".format(status.name, status.state, hint, hint))
+		raise WnError("VM '{}' is {}. Run {wn} stop{}, wait for {wn} status{} to say stopped, then run {wn} update-vm-args again".format(status.name, status.state, hint, hint, wn=wn_command()))
 	blocks = [block for block, named in (
 		(BLOCK_QMP, arguments.qmp),
 		(BLOCK_RAMFB, arguments.headless),
@@ -552,28 +616,28 @@ def run_update_vm_args(context):
 		context.print("Updated {}".format(os.path.join(bundle, "config.plist")))
 		for line in difflib.unified_diff(_argument_lines(before), _argument_lines(after), "AdditionalArguments before", "AdditionalArguments after", lineterm=""):
 			context.print(line)
-		context.print("Next: quit UTM and open it again so it reads the new arguments, then run wn start{}".format(vm_hint(config, vm_name)))
+		context.print("Next: quit UTM and open it again so it reads the new arguments, then run {} start{}".format(wn_command(), vm_hint(config, vm_name)))
 	if turned_on and agent_has_work(load_config()):
 		try:
 			agent.start_stopped_agent(context.stdout)
 		except agent.AgentError as error:
-			context.stderr.write("wn: warning: the settings are saved, but the agent did not start: {}. Run wn agent start\n".format(error))
+			context.stderr.write("wn: warning: the settings are saved, but the agent did not start: {}. Run {} agent start\n".format(error, wn_command()))
 
 
 def _update_vm_setting(context, bundle, key, value):
 	"""Save the setting and say what happens next. Return True when the saved value is true."""
 	vm_name = _bundle_vm_name(bundle)
 	if vm_name not in context.config.vms:
-		context.print("Warning: VM '{}' is not in vms in {}, so update-vm-args did not set {} for it. Run wn default {} to add it".format(vm_name, config_path(), key, shlex.quote(vm_name)))
+		context.print("Warning: VM '{}' is not in vms in {}, so update-vm-args did not set {} for it. Run {wn} default {} to add it".format(vm_name, config_path(), key, shlex.quote(vm_name), wn=wn_command()))
 		return False
 	update_vm_settings(vm_name, {key: value})
 	changed = "Set {} to {} in {}".format(key, "true" if value else "false", config_path())
 	if not agent_has_work(load_config()):
-		context.print("{}. No VM has battery_sync, camera, clipboard, or shares, so the agent has nothing to do. Run python3 -m wn agent --uninstall to remove it".format(changed))
+		context.print("{}. No VM has battery_sync, camera, clipboard, or shares, so the agent has nothing to do. Run {wn} agent --uninstall to remove it".format(changed, wn=wn_command()))
 	elif os.path.exists(agent.launch_agent_path()):
 		context.print("{}. The wn agent picks up the change within {} s".format(changed, agent.NOTIFIED_POLL_SECONDS))
 	else:
-		context.print("{}. Run python3 -m wn agent --install so the agent starts".format(changed))
+		context.print("{}. Run {wn} agent --install so the agent starts".format(changed, wn=wn_command()))
 	return value
 
 
@@ -763,7 +827,7 @@ def _run_share_action(context, action, stopped_message):
 def run_share(context):
 	arguments = context.arguments
 	return _run_share_action(context, lambda commands: commands.add_share(arguments.mac_dir, arguments.vm_dir, arguments.read_only, arguments.name),
-		lambda: "\nwn: stopped. Run wn {} to see whether the share exists\n".format(LIST_COMMAND))
+		lambda: "\nwn: stopped. Run {} {} to see whether the share exists\n".format(wn_command(), LIST_COMMAND))
 
 
 def run_list_shares(context):
@@ -772,7 +836,7 @@ def run_list_shares(context):
 
 def _remove_stopped_message(name):
 	if any(share.name.casefold() == name.casefold() for share in load_config().shares):
-		return "\nwn: stopped. {name} is still shared on the Mac, and Windows may still remove it after its uploads. Run wn {remove} {name} again to finish\n".format(name=name, remove=REMOVE_COMMAND)
+		return "\nwn: stopped. {name} is still shared on the Mac, and Windows may still remove it after its uploads. Run {wn} {remove} {name} again to finish\n".format(name=name, remove=REMOVE_COMMAND, wn=wn_command())
 	return "\nwn: stopped. {} is removed from the Mac, but wn may not have finished removing its files from Windows\n".format(name)
 
 
@@ -808,7 +872,7 @@ def run_delete(context):
 	backend = context.backend_for(name)
 	in_utm = backend.exists()
 	if in_utm and backend.status().state != STOPPED_STATE:
-		raise WnError("{} is running. Stop it first with wn stop{}".format(name, vm_hint(context.config, name)))
+		raise WnError("{} is running. Stop it first with {} stop{}".format(name, wn_command(), vm_hint(context.config, name)))
 	if not in_utm:
 		context.print("UTM has no VM named {}".format(name))
 	return _confirm_and_delete(context, vm_delete.plan_delete(name, context.config, backend, in_utm), name)
@@ -825,7 +889,7 @@ def _delete_all(context):
 			running.append(name)
 		machines[name] = (backend, in_utm)
 	if running:
-		raise WnError("these VMs are running: {}. Stop each with wn stop NAME, then run wn delete --all again".format(", ".join(running)))
+		raise WnError("these VMs are running: {}. Stop each with {wn} stop NAME, then run {wn} delete --all again".format(", ".join(running), wn=wn_command()))
 	if config.vms:
 		context.print("VMs: {}".format(vm_names(config)))
 	return _confirm_and_delete(context, vm_delete.plan_delete_all(config, machines), "every VM")
@@ -857,6 +921,7 @@ COMMANDS = {
 	"mouse": run_mouse,
 	"screenshot": run_screenshot,
 	"grab": run_grab,
+	"display": run_display,
 	"update-vm-args": run_update_vm_args,
 	"setup": run_setup,
 	"agent": run_agent,
@@ -875,7 +940,7 @@ def _load_command_config(arguments):
 	return load_config()
 
 
-RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "battery", SHARE_COMMAND, CLIPBOARD_COMMAND)
+RESOLVED_COMMANDS = ("start", "stop", "ip", "key", "type", "mouse", "screenshot", "grab", "display", "battery", SHARE_COMMAND, CLIPBOARD_COMMAND)
 OPTIONAL_VM_COMMANDS = ("status", LIST_COMMAND, REMOVE_COMMAND, "agent")
 
 
@@ -892,6 +957,8 @@ def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_clien
 	stdout = stdout or sys.stdout
 	stderr = stderr or sys.stderr
 	arguments = build_parser().parse_args(argv)
+	if arguments.command == "display":
+		_split_display_state(arguments)
 	try:
 		config = _load_command_config(arguments)
 		context = CommandContext(arguments, config, backend_factory, qmp_client_factory, stdout, stdin or sys.stdin, stderr, vm_name=_command_vm_name(arguments, config))

@@ -16,6 +16,7 @@ from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_vm_settings, vm_hint
 from wn.downloads import BYTES_PER_GB, DEFAULT_DOWNLOADS_DIR, fetch_all
 from wn.errors import WnError
+from wn.invocation import wn_command
 from wn.payload import BATTERY_DRIVER, build_payload_iso
 from wn.qcow2 import create_empty_qcow2
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
@@ -25,7 +26,10 @@ from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DATA_DIRECTORY_NAME,
 	DEFAULT_OPTIONS,
+	FALLBACK_DISPLAY,
+	SETUP_DISPLAY,
 	UTMConfigError,
+	WINDOW_DISPLAY,
 	check_battery_file,
 	check_qmp_socket_files,
 	default_battery_file,
@@ -37,9 +41,6 @@ from wn.utm_config import (
 
 UTM_APP_PATH = "/Applications/UTM.app"
 UTM_PROCESS_NAME = "UTM"
-SETUP_DISPLAY = "virtio-ramfb"
-FINAL_DISPLAY = "virtio-gpu-pci"
-FALLBACK_DISPLAY = "ramfb"
 WINDOWS_ISO_IMAGE = "windows11-arm64.iso"
 PAYLOAD_IMAGE = "wnsetup.iso"
 DISK_IMAGE = DEFAULT_OPTIONS["disk_image"]
@@ -119,7 +120,7 @@ def running_vm_names(backend):
 def check_no_running_vms(backend):
 	running = running_vm_names(backend)
 	if running:
-		raise SetupError("wn setup restarts UTM, which stops every running VM. Stop all VMs first, then run wn setup again. Running: {}".format(", ".join(running)))
+		raise SetupError("wn setup restarts UTM, which stops every running VM. Stop all VMs first, then run {} setup again. Running: {}".format(wn_command(), ", ".join(running)))
 
 
 def check_new_vm_name(name, battery_file=None):
@@ -129,7 +130,7 @@ def check_new_vm_name(name, battery_file=None):
 	vms = load_config().vms
 	check_vm_name_case(name, vms)
 	if name in vms:
-		raise SetupError("the config already has a VM named '{}'. Pick another name, or run wn delete {} first".format(name, shlex.quote(name)))
+		raise SetupError("the config already has a VM named '{}'. Pick another name, or run {} delete {} first".format(name, wn_command(), shlex.quote(name)))
 	if battery_file is not None:
 		try:
 			check_battery_file(battery_file)
@@ -149,7 +150,7 @@ def restart_utm(run=subprocess.run, sleep=time.sleep, clock=time.monotonic):
 		deadline = clock() + UTM_QUIT_TIMEOUT_SECONDS
 		while run(["kill", "-0", pid], capture_output=True).returncode == 0:
 			if clock() > deadline:
-				raise SetupError("UTM (PID {}) did not quit within {} s. Quit it and run wn setup again".format(pid, UTM_QUIT_TIMEOUT_SECONDS))
+				raise SetupError("UTM (PID {}) did not quit within {} s. Quit it and run {} setup again".format(pid, UTM_QUIT_TIMEOUT_SECONDS, wn_command()))
 			sleep(SHORT_POLL_SECONDS / 4)
 	run(["open", "-g", UTM_APP_PATH], check=True)
 
@@ -269,7 +270,7 @@ class Installer:
 	def restart_utm_and_wait(self):
 		running = running_vm_names(self.backend)
 		if running:
-			raise SetupError("wn setup restarts UTM, which stops every running VM. Running: {}. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run wn setup again".format(", ".join(running), self.bundle))
+			raise SetupError("wn setup restarts UTM, which stops every running VM. Running: {}. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run {} setup again".format(", ".join(running), self.bundle, wn_command()))
 		self.restart()
 		deadline = self.clock() + UTM_REGISTER_TIMEOUT_SECONDS
 		while True:
@@ -398,12 +399,12 @@ class Installer:
 
 	def switch_to_final_display(self):
 		"""Drop ramfb so Windows has one display, which removes the invisible second screen after viogpudo."""
-		self.finish_bundle(FINAL_DISPLAY)
+		self.finish_bundle(WINDOW_DISPLAY)
 		self.wait_for_ip()
 		if self.desktop_drawn():
-			self.report("The desktop draws on {}".format(FINAL_DISPLAY))
+			self.report("The desktop draws on {}".format(WINDOW_DISPLAY))
 			return
-		self.report("The screen stayed blank on {}. Switching to {}, which has one display at a fixed resolution".format(FINAL_DISPLAY, FALLBACK_DISPLAY))
+		self.report("The screen stayed blank on {}. Switching to {}, which has one display at a fixed resolution".format(WINDOW_DISPLAY, FALLBACK_DISPLAY))
 		self.stop_and_wait()
 		set_display_hardware(self.bundle, FALLBACK_DISPLAY)
 		self.restart_utm_and_wait()
@@ -417,7 +418,7 @@ class Installer:
 		if self.options.battery or self.options.camera:
 			self.start_agent()
 		elif os.path.exists(launch_agent_path()) and not agent_has_work(load_config()):
-			self.output.write("If you no longer want the wn agent, run python3 -m wn agent --uninstall\n")
+			self.output.write("If you no longer want the wn agent, run {} agent --uninstall\n".format(wn_command()))
 
 	def start_agent(self):
 		"""Install and start the launch agent that writes the Mac's battery to the battery file and runs wn-camera."""
@@ -429,7 +430,7 @@ class Installer:
 			lines.append(CAMERA_PROMPT_TEXT)
 		lines += [
 			"Log: {}".format(os.path.expanduser(LOG_PATH)),
-			"To remove it: python3 -m wn agent --uninstall",
+			"To remove it: {} agent --uninstall".format(wn_command()),
 		]
 		for line in lines:
 			self.output.write(line + "\n")
@@ -437,6 +438,7 @@ class Installer:
 	def print_summary(self, address):
 		self.report("Done")
 		name = self.options.name
+		wn = wn_command()
 		config = load_config()
 		default_vm = config.default_vm
 		named = vm_hint(config, name)
@@ -446,14 +448,14 @@ class Installer:
 			"VM name: {}".format(name),
 			"IP address: {}".format(address),
 			"User: {}".format(self.options.username),
-			"Default VM: {}".format(default_vm or "none. Set one with python3 -m wn default NAME"),
+			"Default VM: {}".format(default_vm or "none. Set one with {} default NAME".format(wn)),
 			"",
 			"Use it with wn:",
-			"  python3 -m wn status{}".format(named),
-			"  python3 -m wn stop{}".format(named),
-			"  python3 -m wn start{}".format(named),
-			"  python3 -m wn key{} win+r".format(option),
-			"  python3 -m wn type{} notepad".format(option),
+			"  {} status{}".format(wn, named),
+			"  {} stop{}".format(wn, named),
+			"  {} start{}".format(wn, named),
+			"  {} key{} win+r".format(wn, option),
+			"  {} type{} notepad".format(wn, option),
 			"The UTM window shows the screen. Command acts as the Windows key there.",
 			"",
 			self.cache_hint(),
@@ -465,5 +467,5 @@ class Installer:
 		path = os.path.abspath(os.path.expanduser(downloads_dir))
 		size = directory_file_bytes(path) / BYTES_PER_GB
 		if path == os.path.expanduser(DEFAULT_DOWNLOADS_DIR):
-			return "The download cache {} keeps the Windows ISO for the next wn setup ({:.1f} GB). To free the space, run python3 -m wn delete --cache".format(downloads_dir, size)
+			return "The download cache {} keeps the Windows ISO for the next wn setup ({:.1f} GB). To free the space, run {} delete --cache".format(downloads_dir, size, wn_command())
 		return "The downloads in {} stay there for the next wn setup ({:.1f} GB). To free the space, delete the files wn downloaded there".format(downloads_dir, size)

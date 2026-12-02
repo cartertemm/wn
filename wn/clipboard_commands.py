@@ -18,6 +18,7 @@ from wn.clipboard import (
 )
 from wn.config import load_config, remove_vm_setting, update_vm_settings, vm_hint
 from wn.guest_runner import GuestRunner
+from wn.invocation import wn_command
 from wn.setup import install_agent
 from wn.share_commands import GUEST_AGENT_DOWN_MESSAGE, RUNNING_STATE, agent_is_installed, agent_is_running
 from wn.share_sftp import host_address_present, seconds_since
@@ -32,7 +33,6 @@ CONNECT_TIMEOUT_SECONDS = 30
 AGENT_CHECK_SECONDS = 5
 AGENT_STATE_MAX_AGE_SECONDS = 3 * STATE_REFRESH_SECONDS
 POLL_SECONDS = 1
-UNINSTALL_AGENT_COMMAND = "python3 -m wn agent --uninstall"
 WINDOWS_LOG = "%TEMP%\\wn-clipboard.log"
 STOPPED_MESSAGE = "VM '{}' is {}. Run wn start{}, wait until Windows has started, then run wn {} {} again"
 NO_HOST_ADDRESS_MESSAGE = "{} is not on this Mac. Clipboard sharing needs the VM's network set to Shared Network in UTM. Change it in the VM's Network settings, restart the VM, then run wn {} on again"
@@ -101,7 +101,7 @@ class ClipboardCommands:
 		if not self.agent_installed():
 			path = self.install_agent()
 			self._print("Installed the wn agent and started it: {}".format(path))
-			self._print("Log: {}. To remove it: {}".format(os.path.expanduser(LOG_PATH), UNINSTALL_AGENT_COMMAND))
+			self._print("Log: {}. To remove it: {} agent --uninstall".format(os.path.expanduser(LOG_PATH), wn_command()))
 			return
 		if self.agent_running() and not self._serves_clipboard(self._wait_for_state(self._serves_clipboard, AGENT_CHECK_SECONDS)):
 			path = self.install_agent()
