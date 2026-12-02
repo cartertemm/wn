@@ -45,6 +45,7 @@ HANDSHAKE_TIMEOUT_SECONDS = 10
 PING_SECONDS = 15
 SEND_TIMEOUT_SECONDS = 5
 TICK_SECONDS = 0.25
+IDLE_TICK_SECONDS = 2
 STATE_REFRESH_SECONDS = 10
 WAKE_GAP_SECONDS = 30
 LISTEN_BACKLOG = 4
@@ -506,7 +507,7 @@ class ClipboardServer:
 	def run(self):
 		while not self.stopping.is_set():
 			try:
-				self.tick(TICK_SECONDS)
+				self.tick(TICK_SECONDS if self.endpoints else IDLE_TICK_SECONDS)
 			except Exception as error:
 				self._write_once("unexpected error, trying again: {}".format(error))
 				self.stopping.wait(1)

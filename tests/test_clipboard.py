@@ -16,11 +16,13 @@ from wn.clipboard import (
 	CONNECTED_STATE,
 	ERROR_STATE,
 	FIRST_PORT,
+	IDLE_TICK_SECONDS,
 	LISTENING_STATE,
 	PING_FRAME,
 	PING_SECONDS,
 	PROTOCOL_VERSION,
 	TEXT_FRAME,
+	TICK_SECONDS,
 	WAITING_STATE,
 	ClipboardError,
 	ClipboardServer,
@@ -144,6 +146,21 @@ class ServerTest(HomeTestCase):
 		while len(data) < count:
 			data += guest.recv(count - len(data))
 		return data
+
+	def run_once(self):
+		timeouts = []
+		def tick(timeout):
+			timeouts.append(timeout)
+			self.server.stopping.set()
+		with mock.patch.object(self.server, "tick", side_effect=tick):
+			self.server.run()
+		self.server.stopping.clear()
+		return timeouts
+
+	def test_waits_longer_between_ticks_while_no_vm_shares_the_clipboard(self):
+		self.assertEqual([IDLE_TICK_SECONDS], self.run_once())
+		self.server.tick()
+		self.assertEqual([TICK_SECONDS], self.run_once())
 
 	def test_sends_new_mac_text_to_an_accepted_guest_but_not_the_text_it_held_at_start(self):
 		self.server.tick()
