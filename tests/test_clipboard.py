@@ -41,6 +41,7 @@ from wn.clipboard import (
 )
 from wn.clipboard_commands import HELPER_SOURCE, INSTALL_SCRIPT, REMOVE_SCRIPT, ClipboardCommands, guest_file
 from wn.config import ConfigError, agent_has_work, load_config, remove_vm_setting, update_vm_settings
+from wn.guest_runner import GuestError
 from wn.share_sftp import utc_now
 
 TOKEN = "a" * 64
@@ -401,6 +402,25 @@ class CommandsTest(HomeTestCase):
 		self.assertEqual([], self.runner.scripts)
 		self.assertFalse(load_config().vm("Windows").clipboard)
 		self.assertIn("Run wn clipboard off while the VM runs", self.output.getvalue())
+
+
+	def test_off_while_windows_starts_says_it_is_off_and_how_to_remove_the_helper(self):
+		update_vm_settings("Windows", {"clipboard": True})
+		ensure_secret("Windows", can_bind=lambda port: True)
+		self.backend.ip_address = None
+		with self.assertRaisesRegex(ClipboardError, "Clipboard sharing is off for Windows, but wn could not remove wn-clipboard from Windows: Windows is still starting.*Run wn clipboard off again"):
+			self.commands().turn_off()
+		self.assertFalse(load_config().vm("Windows").clipboard)
+		self.assertIsNone(read_secret("Windows"))
+		self.assertEqual([], self.runner.scripts)
+
+	def test_off_when_the_remove_script_fails_says_it_is_off(self):
+		update_vm_settings("Windows", {"clipboard": True})
+		failure = GuestError("the clipboard remove script failed in Windows with exit code 1")
+		with mock.patch.object(FakeRunner, "run_json", side_effect=failure):
+			with self.assertRaisesRegex(ClipboardError, "Clipboard sharing is off for Windows, but wn could not remove wn-clipboard from Windows: the clipboard remove script failed"):
+				self.commands().turn_off()
+		self.assertFalse(load_config().vm("Windows").clipboard)
 
 
 class ConfigAndAgentTest(HomeTestCase):

@@ -17,7 +17,7 @@ from wn.clipboard import (
 	remove_secret,
 )
 from wn.config import load_config, remove_vm_setting, update_vm_settings, vm_hint
-from wn.guest_runner import GuestRunner
+from wn.guest_runner import GuestError, GuestRunner
 from wn.invocation import wn_command
 from wn.setup import install_agent
 from wn.share_commands import GUEST_AGENT_DOWN_MESSAGE, RUNNING_STATE, agent_is_installed, agent_is_running
@@ -140,14 +140,18 @@ class ClipboardCommands:
 		remove_secret(self.vm_name)
 		try:
 			state = self._windows_ready()
+			if state is None:
+				self.runner.run_json(guest_file(REMOVE_SCRIPT).decode("utf-8"), {}, label="the clipboard remove script")
 		except UnknownVMError:
 			self._print("Clipboard sharing is off for {}. The VM is no longer in UTM.".format(self.vm_name))
 			return
+		except (ClipboardError, GuestError) as error:
+			raise ClipboardError("Clipboard sharing is off for {}, but wn could not remove wn-clipboard from Windows: {}. It can no longer connect. Run wn {} off{} again to remove it".format(
+				self.vm_name, error, CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True)))
 		if state is not None:
 			self._print("Clipboard sharing is off for {}. The VM is {}, so wn-clipboard stays in Windows, where it can no longer connect. Run wn {} off{} while the VM runs to remove it.".format(
 				self.vm_name, state, CLIPBOARD_COMMAND, vm_hint(self.config, self.vm_name, option=True)))
 			return
-		self.runner.run_json(guest_file(REMOVE_SCRIPT).decode("utf-8"), {}, label="the clipboard remove script")
 		self._print("Clipboard sharing is off for {}, and wn-clipboard is removed from Windows.".format(self.vm_name))
 
 	def status(self):
