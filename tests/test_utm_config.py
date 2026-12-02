@@ -498,13 +498,33 @@ class SetHeadlessTests(unittest.TestCase):
 		self.assertFalse(contains_sequence(arguments_of(config), ["-device", "ramfb"]))
 		self.assertTrue(contains_sequence(arguments_of(config), ["-device", "virtio-keyboard-pci,id=vkbd"]))
 
+	def write_config(self, bundle, config):
+		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
+			plistlib.dump(config, plist_file)
+
 	def test_display_with_no_hardware_key_is_not_headless(self):
 		bundle = self.bundle(headless=False)
 		config = self.read_config(bundle)
 		del config["Display"][0]["Hardware"]
-		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
-			plistlib.dump(config, plist_file)
+		self.write_config(bundle, config)
 		self.assertEqual(display_hardware(bundle), UNKNOWN_DISPLAY)
+
+	def two_display_bundle(self):
+		bundle = self.bundle(headless=False)
+		config = self.read_config(bundle)
+		config["Display"].append(dict(config["Display"][0], Hardware="ramfb"))
+		self.write_config(bundle, config)
+		return bundle, config["Display"]
+
+	def test_on_keeps_every_display(self):
+		bundle, displays = self.two_display_bundle()
+		self.assertFalse(set_headless(bundle, False))
+		self.assertEqual(self.read_config(bundle)["Display"], displays)
+
+	def test_on_with_hardware_sets_every_display(self):
+		bundle, _ = self.two_display_bundle()
+		self.assertTrue(set_headless(bundle, False, "virtio-ramfb"))
+		self.assertEqual([display["Hardware"] for display in self.read_config(bundle)["Display"]], ["virtio-ramfb", "virtio-ramfb"])
 
 	def test_on_with_hardware(self):
 		bundle = self.bundle(headless=True)

@@ -498,9 +498,10 @@ def set_headless(bundle_path, headless, hardware=None):
 	"""Make an existing bundle headless, or give it a display window that uses ``hardware``.
 
 	A headless VM has no display and adds ramfb in AdditionalArguments, so Windows still has a screen to draw
-	on. A VM with a display window has one display and no extra ramfb, the same as ``wn setup`` makes them.
-	``hardware`` defaults to the current display's device, else WINDOW_DISPLAY. Nothing is written when the
-	bundle is already that way. Return True when config.plist changed.
+	on. A VM with a display window has no extra ramfb. A headless VM gets one display that uses ``hardware``,
+	else WINDOW_DISPLAY, the same as ``wn setup`` makes them. A VM that already has displays keeps all of them,
+	and ``hardware`` replaces the device of each one. Nothing is written when the bundle is already that way.
+	Return True when config.plist changed.
 	"""
 	result = {}
 
@@ -509,10 +510,12 @@ def set_headless(bundle_path, headless, hardware=None):
 		if headless:
 			displays = []
 		else:
-			chosen = hardware or (current[0].get("Hardware") if current else None) or WINDOW_DISPLAY
-			displays = _displays({"headless": False, "display": chosen})
-			if current:
-				displays = [dict(current[0], Hardware=chosen)]
+			if not current:
+				displays = _displays({"headless": False, "display": hardware or WINDOW_DISPLAY})
+			elif hardware:
+				displays = [dict(display, Hardware=hardware) for display in current]
+			else:
+				displays = current
 		before = list(config["QEMU"].get("AdditionalArguments", []))
 		after = merge_argument_blocks(before, {BLOCK_RAMFB: list(RAMFB_ARGUMENTS) if headless else []})
 		changed = displays != current or after != before
