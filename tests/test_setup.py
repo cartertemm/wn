@@ -411,7 +411,7 @@ class RunTests(InstallerTestCase):
 
 	def test_summary_for_another_downloads_folder_says_to_delete_it(self):
 		self.installer().run()
-		self.assertIn("The downloads in /dl stay there for the next wn setup (0.0 GB). To free the space, delete that folder\n", self.output.getvalue())
+		self.assertIn("The downloads in /dl stay there for the next wn setup (0.0 GB). To free the space, delete the files wn downloaded there\n", self.output.getvalue())
 
 	def test_summary_shows_the_cache_size(self):
 		downloads_dir = os.path.join(self.directory.name, "downloads")

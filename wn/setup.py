@@ -466,4 +466,4 @@ class Installer:
 		size = directory_file_bytes(path) / BYTES_PER_GB
 		if path == os.path.expanduser(DEFAULT_DOWNLOADS_DIR):
 			return "The download cache {} keeps the Windows ISO for the next wn setup ({:.1f} GB). To free the space, run python3 -m wn delete --cache".format(downloads_dir, size)
-		return "The downloads in {} stay there for the next wn setup ({:.1f} GB). To free the space, delete that folder".format(downloads_dir, size)
+		return "The downloads in {} stay there for the next wn setup ({:.1f} GB). To free the space, delete the files wn downloaded there".format(downloads_dir, size)
