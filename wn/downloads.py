@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from typing import Optional
+from typing import Optional, Tuple
 
 from wn.errors import WnError
 
@@ -95,11 +95,38 @@ class DownloadError(WnError):
 	"""Raised when a file cannot be looked up, downloaded, or verified."""
 
 
+class DiskWriteError(DownloadError):
+	"""Raised when a download cannot be written to disk. Another mirror would fail the same way."""
+
+
 @dataclasses.dataclass(frozen=True)
 class _Source:
 	url: str
 	file_name: str
 	sha256: str
+	size: Optional[int] = None
+
+
+@dataclasses.dataclass(frozen=True)
+class PinnedIso:
+	"""A Windows ISO that Microsoft does not offer for download, fetched from mirrors and checked against a pinned SHA256 and size."""
+	role: str
+	urls: Tuple[str, ...]
+	file_name: str
+	sha256: str
+	size: int
+
+
+IOT_ENTERPRISE_LTSC_ISO = PinnedIso(
+	role="windows_iot_enterprise_ltsc_2024_iso",
+	urls=(
+		"https://archive.org/download/windows-11-enterprise-ltsc-24h2-arm64-ingles/en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso",
+		"https://archive.org/download/windows-10-enterprise-ltsc-full-collection/en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso",
+	),
+	file_name="en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso",
+	sha256="f8f068cdc90c894a55d8c8530db7c193234ba57bb11d33b71383839ac41246b4",
+	size=5121449984,
+)
 
 
 RCLONE_MAC_LABEL = "rclone for macOS"
@@ -419,12 +446,19 @@ def _nvda_source(http):
 	return _Source(NVDA_INSTALLER_URL.format(version=version), file_name, asset_sha256)
 
 
-def _sha256_of_file(path):
+def sha256_of_file(path):
 	digest = hashlib.sha256()
 	with open(path, "rb") as file:
 		for chunk in iter(lambda: file.read(CHUNK_SIZE), b""):
 			digest.update(chunk)
 	return digest.hexdigest()
+
+
+def _disk_write(label, path, operation, *arguments):
+	try:
+		return operation(*arguments)
+	except OSError as error:
+		raise DiskWriteError("{}: cannot write {}: {}".format(label, path, error.strerror)) from None
 
 
 def _remove_if_present(path):
@@ -434,21 +468,28 @@ def _remove_if_present(path):
 		pass
 
 
+def _load_cache(cache_path):
+	try:
+		with open(cache_path, encoding="utf-8") as file:
+			cache = json.load(file)
+	except (OSError, ValueError):
+		return {}
+	return cache if isinstance(cache, dict) else {}
+
+
+def verified_roles(directory):
+	"""Return the role that the verified cache records for each file name in ``directory``."""
+	cache = _load_cache(os.path.join(directory, CACHE_FILE_NAME))
+	return {name: entry.get("role") for name, entry in cache.items() if isinstance(entry, dict)}
+
+
 class _Fetcher:
 	def __init__(self, directory, http, report):
 		self._directory = directory
 		self._http = http
 		self._report = report
 		self._cache_path = os.path.join(directory, CACHE_FILE_NAME)
-		self._cache = self._load_cache()
-
-	def _load_cache(self):
-		try:
-			with open(self._cache_path, encoding="utf-8") as file:
-				cache = json.load(file)
-		except (OSError, ValueError):
-			return {}
-		return cache if isinstance(cache, dict) else {}
+		self._cache = _load_cache(self._cache_path)
 
 	def _save_cache(self):
 		temporary_path = self._cache_path + PART_SUFFIX
@@ -482,7 +523,7 @@ class _Fetcher:
 		if self._cached_sha256(path) == sha256:
 			return True
 		self._report("{}: checking the SHA256 of the existing {}".format(label, os.path.basename(path)))
-		if _sha256_of_file(path) != sha256:
+		if sha256_of_file(path) != sha256:
 			return False
 		self._record_verified(role, path, sha256)
 		return True
@@ -503,21 +544,25 @@ class _Fetcher:
 		part_path = path + PART_SUFFIX
 		digest = hashlib.sha256()
 		try:
-			with self._http.open(source.url) as response, open(part_path, "wb") as part_file:
+			with self._http.open(source.url) as response, _disk_write(label, part_path, open, part_path, "wb") as part_file:
 				length = response.headers.get("Content-Length")
 				progress = Progress(label, int(length) if length and length.isdigit() else None, self._report)
 				done_bytes = 0
 				for chunk in iter(lambda: response.read(CHUNK_SIZE), b""):
-					part_file.write(chunk)
+					_disk_write(label, part_path, part_file.write, chunk)
 					digest.update(chunk)
 					done_bytes += len(chunk)
 					progress.update(done_bytes)
+				_disk_write(label, part_path, part_file.flush)
 		except (OSError, http.client.HTTPException) as error:
 			_remove_if_present(part_path)
 			raise DownloadError("{}: download of {} failed: {}".format(label, source.file_name, error)) from None
 		except BaseException:
 			_remove_if_present(part_path)
 			raise
+		if source.size is not None and done_bytes != source.size:
+			_remove_if_present(part_path)
+			raise DownloadError("{}: the downloaded {} is {} bytes but the pinned size is {} bytes. The file was deleted.".format(label, source.file_name, done_bytes, source.size))
 		actual = digest.hexdigest()
 		if actual != source.sha256:
 			_remove_if_present(part_path)
@@ -540,14 +585,35 @@ class _Fetcher:
 			return cached_path
 		return self.ensure(WINDOWS_ROLE, WINDOWS_LABEL, source)
 
+	def pinned_windows_iso(self, pinned_iso):
+		urls = list(pinned_iso.urls)
+		while True:
+			source = _Source(urls.pop(0), pinned_iso.file_name, pinned_iso.sha256, pinned_iso.size)
+			try:
+				return self.ensure(pinned_iso.role, WINDOWS_LABEL, source)
+			except DiskWriteError:
+				raise
+			except DownloadError as error:
+				if not urls:
+					raise
+				self._report("{}: trying the next mirror after this error: {}".format(WINDOWS_LABEL, error))
 
-def fetch_all(downloads_dir, include_nvda=True, report=print, opener=None):
-	"""Download and verify everything a Windows 11 ARM64 UTM install needs into ``downloads_dir``."""
+
+def fetch_all(downloads_dir, include_nvda=True, report=print, opener=None, pinned_iso=None, local_iso=None):
+	"""Download and verify everything a Windows 11 ARM64 UTM install needs into ``downloads_dir``.
+
+	The Windows ISO is ``local_iso`` when given, else ``pinned_iso`` from its mirrors, else the multi-edition ISO from Microsoft's download page.
+	"""
 	directory = os.path.abspath(os.path.expanduser(downloads_dir))
 	os.makedirs(directory, exist_ok=True)
 	http = _Http(opener or _default_opener())
 	fetcher = _Fetcher(directory, http, report)
-	windows_iso = fetcher.windows_iso()
+	if local_iso is not None:
+		windows_iso = local_iso
+	elif pinned_iso is not None:
+		windows_iso = fetcher.pinned_windows_iso(pinned_iso)
+	else:
+		windows_iso = fetcher.windows_iso()
 	virtio_iso = fetcher.ensure(VIRTIO_ROLE, VIRTIO_LABEL, _virtio_source(http))
 	guest_tools_iso = fetcher.ensure(GUEST_TOOLS_ROLE, GUEST_TOOLS_LABEL, _guest_tools_source(http))
 	nvda_installer = fetcher.ensure(NVDA_ROLE, NVDA_LABEL, _nvda_source(http)) if include_nvda else None
@@ -569,7 +635,7 @@ def fetch_share_tools(downloads_dir=DEFAULT_DOWNLOADS_DIR, report=print, opener=
 
 def extract_verified_member(zip_path, member, destination, mode):
 	"""Extract only ``member.name`` from ``zip_path`` to ``destination`` and check its pinned SHA256."""
-	if os.path.exists(destination) and _sha256_of_file(destination) == member.sha256:
+	if os.path.exists(destination) and sha256_of_file(destination) == member.sha256:
 		os.chmod(destination, mode)
 		return destination
 	os.makedirs(os.path.dirname(destination), exist_ok=True)

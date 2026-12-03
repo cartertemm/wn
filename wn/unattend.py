@@ -4,8 +4,9 @@ import dataclasses
 import os
 import re
 import xml.etree.ElementTree as ET
-from typing import Tuple
+from typing import Optional, Tuple
 
+from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, PinnedIso
 from wn.errors import WnError
 from wn.windows_timezones import IANA_TO_WINDOWS
 
@@ -20,18 +21,6 @@ COMPONENT_ATTRIBUTES = {
 DEFAULT_LOCALE = "en-US"
 DEFAULT_EDITION = "Pro"
 DEFAULT_TIME_ZONE = "UTC"
-EDITION_IMAGE_NAME = "Windows 11 {}"
-GENERIC_PRODUCT_KEYS = {
-	"Home": "YTMG3-N6DKC-DKB77-7M9GH-8HVX7",
-	"Home N": "4CPRK-NM3K3-X6XXQ-RXX86-WXCHW",
-	"Home Single Language": "BT79Q-G7N6G-PGBYW-4YWX6-6F4BT",
-	"Pro": "VK7JG-NPHTM-C97JM-9MPGT-3V66T",
-	"Pro N": "2B87N-8KFHP-DKV6R-Y2C8J-PKCKT",
-	"Pro Education": "8PTT6-RNW4C-6V7J2-C2D3X-MHBPB",
-	"Pro for Workstations": "DXG7C-N36C4-C4HTG-X4T3X-2YV77",
-	"Education": "YNMGQ-8RYV3-4PGQ3-C8XTP-7CFBY",
-	"Education N": "84NGF-MHBT6-FXBX8-QWJK7-DRR8H",
-}
 EFI_PARTITION_MIB = 100
 MSR_PARTITION_MIB = 16
 INSTALL_DISK_ID = 0
@@ -79,6 +68,28 @@ POWER_SETTINGS = (
 	"/change monitor-timeout-ac {}".format(DISPLAY_NEVER_OFF),
 	"/change monitor-timeout-dc {}".format(DISPLAY_NEVER_OFF),
 )
+
+
+@dataclasses.dataclass(frozen=True)
+class Edition:
+	"""An edition wn can install. ``pinned_iso`` is None for the multi-edition ISO from Microsoft's download page."""
+	image_name: str
+	product_key: str
+	pinned_iso: Optional[PinnedIso] = None
+
+
+EDITIONS = {
+	"Home": Edition("Windows 11 Home", "YTMG3-N6DKC-DKB77-7M9GH-8HVX7"),
+	"Home N": Edition("Windows 11 Home N", "4CPRK-NM3K3-X6XXQ-RXX86-WXCHW"),
+	"Home Single Language": Edition("Windows 11 Home Single Language", "BT79Q-G7N6G-PGBYW-4YWX6-6F4BT"),
+	"Pro": Edition("Windows 11 Pro", "VK7JG-NPHTM-C97JM-9MPGT-3V66T"),
+	"Pro N": Edition("Windows 11 Pro N", "2B87N-8KFHP-DKV6R-Y2C8J-PKCKT"),
+	"Pro Education": Edition("Windows 11 Pro Education", "8PTT6-RNW4C-6V7J2-C2D3X-MHBPB"),
+	"Pro for Workstations": Edition("Windows 11 Pro for Workstations", "DXG7C-N36C4-C4HTG-X4T3X-2YV77"),
+	"Education": Edition("Windows 11 Education", "YNMGQ-8RYV3-4PGQ3-C8XTP-7CFBY"),
+	"Education N": Edition("Windows 11 Education N", "84NGF-MHBT6-FXBX8-QWJK7-DRR8H"),
+	"IoT Enterprise LTSC": Edition("Windows 11 IoT Enterprise LTSC 2024", "KBN8V-HFGQ4-MGXVD-347P6-PDQGT", IOT_ENTERPRISE_LTSC_ISO),
+}
 
 
 class UnattendError(WnError):
@@ -150,8 +161,8 @@ def setup_commands(guest_tools_name, nvda_installer_name=None, battery=True):
 
 
 def _validate(options):
-	if options.edition not in GENERIC_PRODUCT_KEYS:
-		raise UnattendError("unknown edition '{}'. Known editions: {}".format(options.edition, ", ".join(GENERIC_PRODUCT_KEYS)))
+	if options.edition not in EDITIONS:
+		raise UnattendError("unknown edition '{}'. Known editions: {}".format(options.edition, ", ".join(EDITIONS)))
 	name = options.computer_name
 	if not name or len(name) > COMPUTER_NAME_MAX_LENGTH or not COMPUTER_NAME_PATTERN.match(name) or name.isdigit():
 		raise UnattendError("computer name '{}' must be 1 to {} letters, digits, or hyphens, and not only digits".format(name, COMPUTER_NAME_MAX_LENGTH))
@@ -226,12 +237,13 @@ def _windows_pe(root, options):
 	image = _add(_add(setup, "ImageInstall"), "OSImage")
 	install_from = _add(image, "InstallFrom")
 	metadata = _add(install_from, "MetaData", list_item=True)
-	_add_values(metadata, [("Key", "/IMAGE/NAME"), ("Value", EDITION_IMAGE_NAME.format(options.edition))])
+	edition = EDITIONS[options.edition]
+	_add_values(metadata, [("Key", "/IMAGE/NAME"), ("Value", edition.image_name)])
 	_add_values(_add(image, "InstallTo"), [("DiskID", INSTALL_DISK_ID), ("PartitionID", WINDOWS_PARTITION_ID)])
 	user_data = _add(setup, "UserData")
 	_add(user_data, "AcceptEula", True)
 	product_key = _add(user_data, "ProductKey")
-	_add_values(product_key, [("Key", GENERIC_PRODUCT_KEYS[options.edition]), ("WillShowUI", "OnError")])
+	_add_values(product_key, [("Key", edition.product_key), ("WillShowUI", "OnError")])
 
 
 def _specialize(root, options):

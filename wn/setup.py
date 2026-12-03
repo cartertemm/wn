@@ -14,14 +14,14 @@ from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launc
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_vm_settings, vm_hint
-from wn.downloads import BYTES_PER_GB, DEFAULT_DOWNLOADS_DIR, fetch_all
+from wn.downloads import BYTES_PER_GB, CACHE_FILE_NAME, DEFAULT_DOWNLOADS_DIR, WINDOWS_ROLE, fetch_all, verified_roles
 from wn.errors import WnError
 from wn.invocation import wn_command
 from wn.payload import BATTERY_DRIVER, build_payload_iso
 from wn.qcow2 import create_empty_qcow2
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import looks_drawn, take_screendump
-from wn.unattend import DEFAULT_EDITION, SETUP_DONE_MARKER, SETUP_DONE_TEXT, SETUP_REBOOTING_TEXT, UnattendOptions, computer_name_for, mac_time_zone
+from wn.unattend import DEFAULT_EDITION, EDITIONS, SETUP_DONE_MARKER, SETUP_DONE_TEXT, SETUP_REBOOTING_TEXT, UnattendOptions, computer_name_for, mac_time_zone
 from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DATA_DIRECTORY_NAME,
@@ -48,9 +48,10 @@ SOFTWARE_NVDA = "nvda"
 SOFTWARE_CHOICES = ((SOFTWARE_NVDA, "NVDA screen reader"),)
 STOPPED_STATE = "stopped"
 DEFAULT_DISK_GIB = 64
-# Measured peak near 40 GB: an 8.1 GB download cache, the 8.5 GB ISO copy, and the disk image during install.
-DOWNLOAD_SPACE_BYTES = 9 * BYTES_PER_GB
-BUNDLE_SPACE_BYTES = 41 * BYTES_PER_GB
+# Measured peak near 40 GB with Microsoft's ISO: an 8.1 GB download cache, the 8.5 GB ISO copy, and the disk image during install.
+MICROSOFT_ISO_SPACE_BYTES = 8 * BYTES_PER_GB
+OTHER_DOWNLOADS_SPACE_BYTES = 1 * BYTES_PER_GB
+BUNDLE_SPACE_WITHOUT_ISO_BYTES = 33 * BYTES_PER_GB
 
 UTM_QUIT_TIMEOUT_SECONDS = 30
 UTM_REGISTER_TIMEOUT_SECONDS = 60
@@ -74,6 +75,11 @@ class SetupError(WnError):
 	"""Raised when wn setup cannot create or install the VM."""
 
 
+class IsoReadError(SetupError):
+	def __init__(self, path, error):
+		super().__init__("cannot read the ISO {}: {}".format(path, error.strerror))
+
+
 @dataclasses.dataclass(frozen=True)
 class SetupOptions:
 	name: str
@@ -91,6 +97,7 @@ class SetupOptions:
 	battery: bool = True
 	battery_file: Optional[str] = None
 	camera: bool = True
+	iso: Optional[str] = None
 
 
 def nearest_existing_directory(path):
@@ -100,11 +107,11 @@ def nearest_existing_directory(path):
 	return path
 
 
-def directory_file_bytes(path):
+def directory_file_bytes(path, skip_names=frozenset()):
 	if not os.path.isdir(path):
 		return 0
 	with os.scandir(path) as entries:
-		return sum(entry.stat().st_size for entry in entries if entry.is_file())
+		return sum(entry.stat().st_size for entry in entries if entry.is_file() and entry.name not in skip_names)
 
 
 def clone_file(source, destination, run=subprocess.run):
@@ -181,7 +188,8 @@ class Installer:
 
 	def run(self):
 		self.check_ready()
-		downloads = self.fetch(self.options.downloads_dir, include_nvda=SOFTWARE_NVDA in self.options.software, report=self.report)
+		downloads = self.fetch(self.options.downloads_dir, include_nvda=SOFTWARE_NVDA in self.options.software, report=self.report,
+			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso)
 		self.create_bundle(downloads)
 		self.report("Restarting UTM so it finds the new VM")
 		self.restart_utm_and_wait()
@@ -210,15 +218,35 @@ class Installer:
 		check_no_running_vms(self.backend)
 		self.check_free_space()
 
+	def reusable_download_bytes(self):
+		"""Bytes in the downloads folder that this run can reuse. A cached Windows ISO for another edition, or any cached Windows ISO with --iso, is never reused."""
+		downloads_dir = os.path.abspath(os.path.expanduser(self.options.downloads_dir))
+		pinned_iso = EDITIONS[self.options.edition].pinned_iso
+		windows_roles = {WINDOWS_ROLE} | {edition.pinned_iso.role for edition in EDITIONS.values() if edition.pinned_iso is not None}
+		if not self.options.iso:
+			windows_roles.discard(pinned_iso.role if pinned_iso else WINDOWS_ROLE)
+		unused = {name for name, role in verified_roles(downloads_dir).items() if role in windows_roles}
+		return directory_file_bytes(downloads_dir, unused | {CACHE_FILE_NAME})
+
 	def check_free_space(self):
 		downloads = nearest_existing_directory(self.options.downloads_dir)
 		bundles = nearest_existing_directory(self.options.bundle_dir)
-		cached = directory_file_bytes(os.path.abspath(os.path.expanduser(self.options.downloads_dir)))
-		needed = {downloads: max(0, DOWNLOAD_SPACE_BYTES - cached)}
-		if os.stat(downloads).st_dev == os.stat(bundles).st_dev:
-			needed[downloads] += BUNDLE_SPACE_BYTES
+		cached = self.reusable_download_bytes()
+		pinned_iso = EDITIONS[self.options.edition].pinned_iso
+		if self.options.iso:
+			try:
+				iso_bytes = os.path.getsize(self.options.iso)
+			except OSError as error:
+				raise IsoReadError(self.options.iso, error) from None
 		else:
-			needed[bundles] = BUNDLE_SPACE_BYTES
+			iso_bytes = pinned_iso.size if pinned_iso else MICROSOFT_ISO_SPACE_BYTES
+		download_bytes = OTHER_DOWNLOADS_SPACE_BYTES + (0 if self.options.iso else iso_bytes)
+		bundle_bytes = BUNDLE_SPACE_WITHOUT_ISO_BYTES + iso_bytes
+		needed = {downloads: max(0, download_bytes - cached)}
+		if os.stat(downloads).st_dev == os.stat(bundles).st_dev:
+			needed[downloads] += bundle_bytes
+		else:
+			needed[bundles] = bundle_bytes
 		for path, needed_bytes in needed.items():
 			free = shutil.disk_usage(path).free
 			if free < needed_bytes:

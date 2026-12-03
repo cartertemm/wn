@@ -1,3 +1,4 @@
+import dataclasses
 import io
 import json
 import os
@@ -10,7 +11,7 @@ from test_efivars import secure_flash
 from wn.backend import VMStatus
 from wn.backends.utm import UTMCtlError
 from wn.config import REMOVE_SETTING, ConfigError, update_config_file, update_vm_settings
-from wn.downloads import BYTES_PER_GB, Downloads
+from wn.downloads import BYTES_PER_GB, IOT_ENTERPRISE_LTSC_ISO, Downloads
 from wn.efivars import EFI_IMAGE_SECURITY_DATABASE_GUID, find, parse_signature_lists, qcow2_image, read_flash
 from wn.authenticode import file_authenticode_sha256
 from wn.payload import BATTERY_DRIVER
@@ -25,7 +26,7 @@ from wn.setup import (
 	clone_file,
 	restart_utm,
 )
-from wn.unattend import SETUP_DONE_MARKER
+from wn.unattend import EDITIONS, SETUP_DONE_MARKER
 from wn.utm_config import DEFAULT_AUDIO_ARGUMENTS, WINDOW_DISPLAY, UTMConfigError
 
 
@@ -132,6 +133,7 @@ class InstallerTestCase(unittest.TestCase):
 		self.restarts = []
 		self.payload_calls = []
 		self.fetch_calls = []
+		self.fetch_windows_isos = []
 		self.agent_installs = []
 		self.output = io.StringIO()
 		self.group_container = os.path.join(root, "Library", "Group Containers", "WDNLXAD4W8.com.utmapp.UTM")
@@ -153,9 +155,10 @@ class InstallerTestCase(unittest.TestCase):
 		self.disk_usage = usage_patch.start()
 		self.addCleanup(usage_patch.stop)
 
-	def fetch(self, downloads_dir, include_nvda=True, report=None):
+	def fetch(self, downloads_dir, include_nvda=True, report=None, pinned_iso=None, local_iso=None):
 		self.fetch_calls.append((downloads_dir, include_nvda))
-		return Downloads(windows_iso=self.windows_iso, virtio_iso="virtio.iso", guest_tools_iso="tools.iso", nvda_installer="nvda.exe" if include_nvda else None)
+		self.fetch_windows_isos.append((pinned_iso, local_iso))
+		return Downloads(windows_iso=local_iso or self.windows_iso, virtio_iso="virtio.iso", guest_tools_iso="tools.iso", nvda_installer="nvda.exe" if include_nvda else None)
 
 	def build_payload(self, image_path, unattend_options, virtio_iso, guest_tools_iso, nvda_installer, battery=True):
 		self.payload_calls.append((unattend_options, virtio_iso, guest_tools_iso, nvda_installer, battery))
@@ -196,6 +199,39 @@ class RunTests(InstallerTestCase):
 		self.assertIn("stop", self.backend.calls)
 		self.assertEqual(len(self.restarts), 2)
 		self.assertIn(("pull", SETUP_DONE_MARKER), self.backend.calls)
+
+	def test_consumer_edition_fetches_microsoft_iso(self):
+		self.installer().run()
+		self.assertEqual(self.fetch_windows_isos, [(None, None)])
+
+	def test_iot_enterprise_ltsc_fetches_its_pinned_iso(self):
+		self.installer(edition="IoT Enterprise LTSC").run()
+		self.assertEqual(self.fetch_windows_isos, [(IOT_ENTERPRISE_LTSC_ISO, None)])
+		self.assertEqual(self.payload_calls[0][0].edition, "IoT Enterprise LTSC")
+
+	def assert_iso_option_clones_the_given_iso(self, edition):
+		user_iso = os.path.join(self.directory.name, "my windows.iso")
+		with open(user_iso, "wb") as iso:
+			iso.write(b"my own windows")
+		cloned = []
+		original_build_payload = self.build_payload
+
+		def build_payload(image_path, *arguments, **keywords):
+			with open(os.path.join(os.path.dirname(image_path), WINDOWS_ISO_IMAGE), "rb") as iso:
+				cloned.append(iso.read())
+			original_build_payload(image_path, *arguments, **keywords)
+		self.build_payload = build_payload
+		self.installer(edition=edition, iso=user_iso).run()
+		self.assertEqual(self.fetch_windows_isos, [(EDITIONS[edition].pinned_iso, user_iso)])
+		self.assertEqual(cloned, [b"my own windows"])
+		with open(user_iso, "rb") as iso:
+			self.assertEqual(iso.read(), b"my own windows")
+
+	def test_iso_option_for_a_consumer_edition(self):
+		self.assert_iso_option_clones_the_given_iso("Pro")
+
+	def test_iso_option_for_iot_enterprise_ltsc(self):
+		self.assert_iso_option_clones_the_given_iso("IoT Enterprise LTSC")
 
 	def test_final_bundle(self):
 		self.installer().run()
@@ -529,12 +565,82 @@ class FailureTests(InstallerTestCase):
 		os.makedirs(downloads_dir)
 		with open(os.path.join(downloads_dir, "win.iso"), "wb") as cached:
 			cached.write(b"x" * 60)
-		with mock.patch("wn.setup.DOWNLOAD_SPACE_BYTES", 100), mock.patch("wn.setup.BUNDLE_SPACE_BYTES", 1000):
+		with self.space_constants():
 			self.free_bytes = 1040
 			self.installer(downloads_dir=downloads_dir).check_free_space()
 			self.free_bytes = 1039
 			with self.assertRaises(SetupError):
 				self.installer(downloads_dir=downloads_dir).check_free_space()
+
+	def space_constants(self):
+		return mock.patch.multiple("wn.setup", MICROSOFT_ISO_SPACE_BYTES=60, OTHER_DOWNLOADS_SPACE_BYTES=40, BUNDLE_SPACE_WITHOUT_ISO_BYTES=940)
+
+	def assert_space_needed(self, needed_bytes, **overrides):
+		self.free_bytes = needed_bytes
+		self.installer(**overrides).check_free_space()
+		self.free_bytes = needed_bytes - 1
+		with self.assertRaises(SetupError):
+			self.installer(**overrides).check_free_space()
+
+	def test_space_fits_the_microsoft_iso(self):
+		with self.space_constants():
+			self.assert_space_needed(60 + 40 + 940 + 60)
+
+	def test_space_fits_the_pinned_iso(self):
+		small_iso = dataclasses.replace(EDITIONS["IoT Enterprise LTSC"], pinned_iso=dataclasses.replace(IOT_ENTERPRISE_LTSC_ISO, size=30))
+		with self.space_constants(), mock.patch.dict("wn.setup.EDITIONS", {"IoT Enterprise LTSC": small_iso}):
+			self.assert_space_needed(30 + 40 + 940 + 30, edition="IoT Enterprise LTSC")
+
+	def test_space_with_iso_option_leaves_out_the_iso_download_and_counts_its_size(self):
+		with self.space_constants():
+			self.assert_space_needed(40 + 940 + len(b"windows"), iso=self.windows_iso)
+
+	def test_space_with_a_missing_iso_gives_an_error(self):
+		missing = os.path.join(self.directory.name, "missing.iso")
+		with self.assertRaises(SetupError) as context:
+			self.installer(iso=missing).check_free_space()
+		self.assertEqual(str(context.exception), "cannot read the ISO {}: No such file or directory".format(missing))
+
+	def write_verified_download(self, name, role, size):
+		downloads_dir = os.path.join(self.directory.name, "downloads")
+		os.makedirs(downloads_dir, exist_ok=True)
+		path = os.path.join(downloads_dir, name)
+		with open(path, "wb") as cached:
+			cached.write(b"x" * size)
+		cache_path = os.path.join(downloads_dir, "verified.json")
+		cache = {}
+		if os.path.exists(cache_path):
+			with open(cache_path, encoding="utf-8") as file:
+				cache = json.load(file)
+		cache[name] = {"role": role, "path": path, "size": size, "mtime_ns": 0, "sha256": "0" * 64}
+		with open(cache_path, "w", encoding="utf-8") as file:
+			json.dump(cache, file)
+		return downloads_dir
+
+	def small_ltsc_iso(self):
+		small_iso = dataclasses.replace(EDITIONS["IoT Enterprise LTSC"], pinned_iso=dataclasses.replace(IOT_ENTERPRISE_LTSC_ISO, size=30))
+		return mock.patch.dict("wn.setup.EDITIONS", {"IoT Enterprise LTSC": small_iso})
+
+	def test_cached_microsoft_iso_does_not_count_for_the_pinned_iso(self):
+		downloads_dir = self.write_verified_download("Win11_Arm64.iso", "windows_iso", 50)
+		with self.space_constants(), self.small_ltsc_iso():
+			self.assert_space_needed(30 + 40 + 940 + 30, edition="IoT Enterprise LTSC", downloads_dir=downloads_dir)
+
+	def test_cached_pinned_iso_does_not_count_for_the_microsoft_iso(self):
+		downloads_dir = self.write_verified_download("ltsc.iso", IOT_ENTERPRISE_LTSC_ISO.role, 50)
+		with self.space_constants():
+			self.assert_space_needed(60 + 40 + 940 + 60, downloads_dir=downloads_dir)
+
+	def test_cached_pinned_iso_counts_for_its_own_edition(self):
+		downloads_dir = self.write_verified_download("ltsc.iso", IOT_ENTERPRISE_LTSC_ISO.role, 30)
+		with self.space_constants(), self.small_ltsc_iso():
+			self.assert_space_needed(40 + 940 + 30, edition="IoT Enterprise LTSC", downloads_dir=downloads_dir)
+
+	def test_cached_windows_isos_do_not_count_with_iso_option(self):
+		self.write_verified_download("Win11_Arm64.iso", "windows_iso", 50)
+		downloads_dir = self.write_verified_download("guest-tools.iso", "guest_tools_iso", 10)
+		with self.space_constants():
+			self.assert_space_needed(40 - 10 + 940 + len(b"windows"), iso=self.windows_iso, downloads_dir=downloads_dir)
 
 	def test_existing_bundle(self):
 		os.makedirs(os.path.join(self.bundle_dir, "Windows.utm"))

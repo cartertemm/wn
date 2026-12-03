@@ -3,7 +3,9 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
+from wn.downloads import IOT_ENTERPRISE_LTSC_ISO
 from wn.unattend import (
+	EDITIONS,
 	PAYLOAD_TAG,
 	SETUP_DRIVERS,
 	UnattendError,
@@ -132,6 +134,32 @@ class WindowsPETests(unittest.TestCase):
 		self.assertEqual(text(self.setup, "u:UserData/u:AcceptEula"), "true")
 		self.assertEqual(text(self.setup, "u:UserData/u:ProductKey/u:Key"), "VK7JG-NPHTM-C97JM-9MPGT-3V66T")
 		self.assertEqual(text(self.setup, "u:UserData/u:ProductKey/u:WillShowUI"), "OnError")
+
+	def test_consumer_editions_keep_their_image_names_and_generic_keys(self):
+		keys = {
+			"Home": "YTMG3-N6DKC-DKB77-7M9GH-8HVX7",
+			"Home N": "4CPRK-NM3K3-X6XXQ-RXX86-WXCHW",
+			"Home Single Language": "BT79Q-G7N6G-PGBYW-4YWX6-6F4BT",
+			"Pro": "VK7JG-NPHTM-C97JM-9MPGT-3V66T",
+			"Pro N": "2B87N-8KFHP-DKV6R-Y2C8J-PKCKT",
+			"Pro Education": "8PTT6-RNW4C-6V7J2-C2D3X-MHBPB",
+			"Pro for Workstations": "DXG7C-N36C4-C4HTG-X4T3X-2YV77",
+			"Education": "YNMGQ-8RYV3-4PGQ3-C8XTP-7CFBY",
+			"Education N": "84NGF-MHBT6-FXBX8-QWJK7-DRR8H",
+		}
+		for edition, key in keys.items():
+			with self.subTest(edition=edition):
+				setup = component(parse(options(edition=edition)), "windowsPE", "Microsoft-Windows-Setup")
+				self.assertEqual(text(setup, "u:ImageInstall/u:OSImage/u:InstallFrom/u:MetaData/u:Value"), "Windows 11 " + edition)
+				self.assertEqual(text(setup, "u:UserData/u:ProductKey/u:Key"), key)
+				self.assertIsNone(EDITIONS[edition].pinned_iso)
+
+	def test_iot_enterprise_ltsc_has_its_image_name_and_product_key(self):
+		setup = component(parse(options(edition="IoT Enterprise LTSC")), "windowsPE", "Microsoft-Windows-Setup")
+		self.assertEqual(text(setup, "u:ImageInstall/u:OSImage/u:InstallFrom/u:MetaData/u:Value"), "Windows 11 IoT Enterprise LTSC 2024")
+		self.assertEqual(text(setup, "u:UserData/u:ProductKey/u:Key"), "KBN8V-HFGQ4-MGXVD-347P6-PDQGT")
+		self.assertEqual(text(setup, "u:UserData/u:ProductKey/u:WillShowUI"), "OnError")
+		self.assertEqual(EDITIONS["IoT Enterprise LTSC"].pinned_iso, IOT_ENTERPRISE_LTSC_ISO)
 
 	def test_unknown_edition(self):
 		with self.assertRaises(UnattendError) as context:
