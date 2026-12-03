@@ -70,6 +70,11 @@ GITHUB_RELEASE_BY_TAG_URL = "https://api.github.com/repos/{owner}/{repo}/release
 GITHUB_RELEASE_DOWNLOAD_PATTERN = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/([^/?#]+)$")
 GITHUB_DIGEST_PREFIX = "sha256:"
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
+WINGET_CONTENTS_URL = "https://api.github.com/repos/microsoft/winget-pkgs/contents/{folder}"
+WINGET_MANIFEST_URL = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/{folder}/{version}/{package_id}.installer.yaml"
+WINGET_VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+WINGET_KEY_PATTERN = re.compile(r"^\s*(?:-\s+)?(Architecture|InstallerUrl|InstallerSha256):\s*(\S+)\s*$")
+WINGET_ARCHITECTURE = "arm64"
 VIRTIO_RELEASE_API_URL = "https://api.github.com/repos/qemus/virtiso-arm/releases/latest"
 VIRTIO_VERSIONED_ISO_PATTERN = re.compile(r"^virtio-win-[0-9.]+\.iso$")
 ISO_SUFFIX = ".iso"
@@ -471,6 +476,51 @@ class GitHubAsset:
 		release = http.read_json(GITHUB_LATEST_RELEASE_URL.format(owner=self.owner, repo=self.repo), GITHUB_API_HEADERS)
 		asset = _release_asset(release, self.asset)
 		return _Source(asset["browser_download_url"], _safe_file_name(asset["name"]), parse_github_digest(asset))
+
+
+def _winget_folder(package_id):
+	return "manifests/{}/{}".format(package_id[0].lower(), package_id.replace(".", "/"))
+
+
+def _latest_winget_version(listing, package_id):
+	versions = [entry.get("name", "") for entry in listing if WINGET_VERSION_PATTERN.match(entry.get("name", ""))]
+	if not versions:
+		raise DownloadError("winget-pkgs lists no versions of {}".format(package_id))
+	return max(versions, key=lambda version: tuple(int(part) for part in version.split(".")))
+
+
+def _winget_installer(manifest, package_id):
+	"""Return the arm64 installer URL and lowercase SHA256 from a winget installer manifest. wn has no YAML library, so this reads only the three keys it needs."""
+	installers = {}
+	current = None
+	for line in manifest.splitlines():
+		match = WINGET_KEY_PATTERN.match(line)
+		if match is None:
+			continue
+		key, value = match.groups()
+		if key == "Architecture":
+			current = installers.setdefault(value, {})
+		elif current is not None:
+			current[key] = value
+	installer = installers.get(WINGET_ARCHITECTURE, {})
+	url = installer.get("InstallerUrl")
+	sha256 = installer.get("InstallerSha256", "")
+	if url is None or not SHA256_PATTERN.match(sha256):
+		raise DownloadError("the winget manifest of {} has no {} installer with a SHA256".format(package_id, WINGET_ARCHITECTURE))
+	return url, sha256.lower()
+
+
+@dataclasses.dataclass(frozen=True)
+class WingetPackage:
+	"""The arm64 installer of the newest version of a winget package, checked against the manifest's SHA256."""
+	package_id: str
+
+	def resolve(self, http):
+		folder = _winget_folder(self.package_id)
+		version = _latest_winget_version(http.read_json(WINGET_CONTENTS_URL.format(folder=folder), GITHUB_API_HEADERS), self.package_id)
+		manifest = http.read(WINGET_MANIFEST_URL.format(folder=folder, version=version, package_id=self.package_id)).decode("utf-8", "replace")
+		url, sha256 = _winget_installer(manifest, self.package_id)
+		return _Source(url, _url_file_name(url), sha256)
 
 
 @dataclasses.dataclass(frozen=True)

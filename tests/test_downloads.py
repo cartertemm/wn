@@ -24,6 +24,7 @@ from wn.downloads import (
 	PinnedIso,
 	ShareTools,
 	Url,
+	WingetPackage,
 	ZipMember,
 	extract_verified_member,
 	fetch_all,
@@ -249,6 +250,35 @@ def tool_release(tool_asset=None):
 	}
 
 
+WINGET_PACKAGE = "Example.Reader.2026"
+WINGET_FOLDER = "manifests/e/Example/Reader/2026"
+WINGET_LISTING_URL = "https://api.github.com/repos/microsoft/winget-pkgs/contents/" + WINGET_FOLDER
+WINGET_VERSION = "2026.2511.4"
+READER_URL = "https://downloads.example.invalid/reader/Reader2026.2511.4-arm64.exe"
+READER_X64_URL = "https://downloads.example.invalid/reader/Reader2026.2511.4-x64.exe"
+READER_DATA = b"reader" * 1000
+WINGET_LISTING = [
+	{"name": ".validation", "type": "file"},
+	{"name": "2026.2510.9", "type": "dir"},
+	{"name": WINGET_VERSION, "type": "dir"},
+	{"name": "2026.999.1", "type": "dir"},
+]
+
+
+def winget_manifest_url(version):
+	return "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/" + WINGET_FOLDER + "/" + version + "/" + WINGET_PACKAGE + ".installer.yaml"
+
+
+def winget_manifest(architectures=("x64", "arm64")):
+	installers = {"x64": (READER_X64_URL, sha256_of(b"x64")), "arm64": (READER_URL, sha256_of(READER_DATA))}
+	lines = ["# Created with WinGet Releaser", "PackageIdentifier: " + WINGET_PACKAGE, "PackageVersion: " + WINGET_VERSION, "InstallerType: burn", "Installers:"]
+	for architecture in architectures:
+		url, sha256 = installers[architecture]
+		lines += ["- Architecture: " + architecture, "  InstallerUrl: " + url, "  InstallerSha256: " + sha256.upper()]
+	lines += ["ManifestType: installer", "ManifestVersion: 1.10.0"]
+	return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 FIXED_URL = "https://downloads.example.invalid/tools/fixed_1.0.zip"
 FIXED_NAME = "fixed_1.0.zip"
 FIXED_DATA = b"fixed" * 1000
@@ -259,6 +289,8 @@ class SourceTests(unittest.TestCase):
 	def setUp(self):
 		self.opener = FakeOpener()
 		self.http = downloads._Http(self.opener)
+		self.opener.set_json(WINGET_LISTING_URL, WINGET_LISTING)
+		self.opener.routes[winget_manifest_url(WINGET_VERSION)] = winget_manifest()
 
 	def test_url_source_takes_the_file_name_from_the_link(self):
 		source = Url(FIXED_URL, sha256_of(FIXED_DATA)).resolve(self.http)
@@ -289,6 +321,26 @@ class SourceTests(unittest.TestCase):
 	def test_nvda_release_resolves_the_nv_access_installer(self):
 		source = NvdaRelease().resolve(self.http)
 		self.assertEqual(source, downloads._Source(NVDA_URL, NVDA_NAME, sha256_of(NVDA_DATA)))
+
+	def test_winget_folder_splits_the_package_id_on_dots(self):
+		self.assertEqual(downloads._winget_folder("FreedomScientific.JAWS.2026"), "manifests/f/FreedomScientific/JAWS/2026")
+
+	def test_winget_package_takes_the_arm64_installer_of_the_newest_version(self):
+		source = WingetPackage(WINGET_PACKAGE).resolve(self.http)
+		self.assertEqual(source, downloads._Source(READER_URL, "Reader2026.2511.4-arm64.exe", sha256_of(READER_DATA)))
+		self.assertEqual(self.opener.requested(winget_manifest_url("2026.999.1")), [])
+
+	def test_winget_listing_without_versions_raises(self):
+		self.opener.set_json(WINGET_LISTING_URL, [{"name": ".validation", "type": "file"}])
+		with self.assertRaises(DownloadError) as caught:
+			WingetPackage(WINGET_PACKAGE).resolve(self.http)
+		self.assertIn(WINGET_PACKAGE, str(caught.exception))
+
+	def test_winget_manifest_without_arm64_raises(self):
+		self.opener.routes[winget_manifest_url(WINGET_VERSION)] = winget_manifest(("x64",))
+		with self.assertRaises(DownloadError) as caught:
+			WingetPackage(WINGET_PACKAGE).resolve(self.http)
+		self.assertIn("arm64", str(caught.exception))
 
 
 class FetchTestCase(unittest.TestCase):
