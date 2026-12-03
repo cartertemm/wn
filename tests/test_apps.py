@@ -1,0 +1,60 @@
+import string
+import unittest
+
+from wn.apps import APP_NAMES, APPS, apps_named, screen_readers
+from wn.downloads import GitHubAsset, Url
+
+COMMAND_FIELDS = {"dir", "file"}
+ZIP_SUFFIX = ".zip"
+
+
+def fields(command):
+	return {field for _, field, _, _ in string.Formatter().parse(command) if field is not None}
+
+
+def downloads_a_zip(app):
+	if isinstance(app.source, GitHubAsset):
+		return app.source.asset.endswith(ZIP_SUFFIX)
+	return isinstance(app.source, Url) and app.source.url.endswith(ZIP_SUFFIX)
+
+
+def every_command(app):
+	return app.commands + app.start_commands
+
+
+class CatalogTests(unittest.TestCase):
+	def test_names_are_unique(self):
+		self.assertEqual(len(set(APP_NAMES)), len(APPS))
+
+	def test_commands_use_only_dir_and_file(self):
+		for app in APPS:
+			for command in every_command(app):
+				with self.subTest(app=app.name, command=command):
+					self.assertLessEqual(fields(command), COMMAND_FIELDS)
+
+	def test_zip_commands_name_files_inside_the_zip(self):
+		for app in (app for app in APPS if downloads_a_zip(app)):
+			for command in app.commands:
+				with self.subTest(app=app.name, command=command):
+					self.assertNotIn("file", fields(command))
+
+	def test_commands_off_the_setup_disc_run_in_cmd(self):
+		for app in APPS:
+			for command in every_command(app):
+				if not fields(command):
+					with self.subTest(app=app.name, command=command):
+						self.assertTrue(command.startswith("cmd /c "), command)
+
+	def test_screen_readers_are_the_apps_with_start_commands(self):
+		self.assertEqual(screen_readers(APP_NAMES), ("nvda", "jaws"))
+
+	def test_screen_readers_come_in_catalog_order(self):
+		self.assertEqual(screen_readers(("scoop", "jaws", "nvda")), ("nvda", "jaws"))
+		self.assertEqual(screen_readers(("scoop",)), ())
+
+	def test_apps_named_keeps_catalog_order(self):
+		self.assertEqual([app.name for app in apps_named(("debloat", "nvda"))], ["nvda", "debloat"])
+
+
+if __name__ == "__main__":
+	unittest.main()
