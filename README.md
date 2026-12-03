@@ -29,6 +29,10 @@ for your Windows desktop. `wn` downloads Windows, builds the VM, installs the
 drivers and guest tools, and finishes the configuration. The installation takes
 about ten minutes on an M4 Pro after the downloads are complete.
 
+**Your apps, installed for you.** Setup can install apps such as NVDA, JAWS,
+Winget, and Scoop while it builds the VM, so they are ready when you first sign
+in.
+
 **Ready for coding agents.** Start Codex or Claude Code in the cloned
 repository. It can discover the CLI and control the VM without an integration
 or additional instructions.
@@ -51,9 +55,9 @@ that folder, then run `uv tool upgrade wn` to install any new packages it
 needs. If `wn` is not found, run `uv tool update-shell` and open a new
 terminal.
 
-Press Return to keep each default. Software and the Windows edition are menus.
+Press Return to keep each default. The apps and the Windows edition are menus.
 Use the arrow keys to move through a menu, and press Space to select or
-unselect software. Press Return to accept your choice, or press Escape or
+unselect an app. Press Return to accept your choice, or press Escape or
 Control+C to cancel setup. If `wn` can't show the menus, it tells you why and
 asks you to type your answers instead. Setup will tell you when the VM is
 ready.
@@ -62,7 +66,7 @@ ready.
 
 The interactive setup lets you choose the Windows user and password, VM name,
 CPU and memory, disk size, Windows edition, whether to run without a display
-window, and whether to install NVDA. The defaults create a Windows 11 Pro VM
+window, and which apps to install. The defaults create a Windows 11 Pro VM
 with 8 CPU cores, 8 GB of memory, a 64 GB disk, a display window, and NVDA.
 
 For a fully unattended run, pass `--yes` with any settings you want to change:
@@ -75,6 +79,19 @@ The camera and native battery are enabled by default. Use `--no-camera` or
 `--no-battery` to leave either one out. Use `--headless` to create a VM without
 a display window. You can change this later with `wn display on` or
 `wn display off`. Run `wn setup --help` for all available settings.
+
+## Apps
+
+Setup asks which apps to install. NVDA is selected by default. For an
+unattended run, list the apps with `--software`:
+
+```sh
+wn setup --yes --software nvda,jaws,winget
+```
+
+If you choose more than one screen reader, setup asks which one starts when you
+sign in, or you can pass `--start-screen-reader`. Run `wn setup --help` to see
+every app.
 
 ## Windows editions
 
@@ -97,7 +114,7 @@ wn setup --iso ~/Downloads/Win11_ARM64.iso
 ```
 
 `wn` uses that file and skips the Windows download. It still downloads the
-drivers, the guest tools, and NVDA if you chose it. It doesn't copy your ISO to the download
+drivers, the guest tools, and the apps you chose. It doesn't copy your ISO to the download
 cache or change it. For IoT Enterprise LTSC, `wn` first checks the file against
 the pinned hash. If the hash doesn't match, `wn` shows the expected and found
 hashes and asks whether to continue. With `--yes`, it shows the warning and
@@ -241,7 +258,8 @@ Access.
 
 ### Screen reader
 
-NVDA is installed by default and starts when you sign in. On an M4 Pro, the
+NVDA is installed by default and starts when you sign in. You can also
+install JAWS, or install neither. See [Apps](#apps). On an M4 Pro, the
 measured time from a key press to NVDA speech was about 115 ms. While most of this latency is caused by the audio stack, work is in progress to reduce it further using every hack known to man.
 
 ## Use with a coding agent
