@@ -468,7 +468,7 @@ class PinnedIsoTests(FetchTestCase):
 	def test_iot_enterprise_ltsc_iso_is_pinned_to_the_archive_org_mirrors(self):
 		self.assertEqual(IOT_ENTERPRISE_LTSC_ISO.urls, (
 			"https://archive.org/download/windows-11-enterprise-ltsc-24h2-arm64-ingles/en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso",
-			"https://archive.org/download/Windows11LTSC/X23-81950_26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_ENTERPRISES_OEM_A64FRE_en-us.iso",
+			"https://archive.org/download/windows-10-enterprise-ltsc-full-collection/en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso",
 		))
 		self.assertEqual(IOT_ENTERPRISE_LTSC_ISO.file_name, "en-us_windows_11_iot_enterprise_ltsc_2024_arm64_dvd_ec517836.iso")
 		self.assertEqual(IOT_ENTERPRISE_LTSC_ISO.sha256, "f8f068cdc90c894a55d8c8530db7c193234ba57bb11d33b71383839ac41246b4")
