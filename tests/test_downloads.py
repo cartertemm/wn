@@ -19,6 +19,8 @@ from wn.downloads import (
 	IOT_ENTERPRISE_LTSC_ISO,
 	DownloadError,
 	Downloads,
+	GitHubAsset,
+	NvdaRelease,
 	PinnedIso,
 	ShareTools,
 	Url,
@@ -235,6 +237,18 @@ class ParserTests(unittest.TestCase):
 		self.assertTrue(issubclass(DownloadError, WnError))
 
 
+TOOL_LATEST_URL = "https://api.github.com/repos/example/tool/releases/latest"
+TOOL_URL = "https://github.com/example/tool/releases/download/v2.0/tool.ps1"
+TOOL_DATA = b"tool script" * 100
+
+
+def tool_release(tool_asset=None):
+	return {
+		"tag_name": "v2.0",
+		"assets": [github_asset("tool.zip", b"zip", "https://example.invalid/tool.zip"), tool_asset or github_asset("tool.ps1", TOOL_DATA, TOOL_URL)],
+	}
+
+
 FIXED_URL = "https://downloads.example.invalid/tools/fixed_1.0.zip"
 FIXED_NAME = "fixed_1.0.zip"
 FIXED_DATA = b"fixed" * 1000
@@ -255,6 +269,26 @@ class SourceTests(unittest.TestCase):
 	def test_url_source_keeps_its_headers(self):
 		source = Url(FIXED_URL, sha256_of(FIXED_DATA), {"Referer": FIXED_REFERER}).resolve(self.http)
 		self.assertEqual(source.headers, {"Referer": FIXED_REFERER})
+
+	def test_github_asset_takes_the_named_asset_of_the_latest_release(self):
+		self.opener.set_json(TOOL_LATEST_URL, tool_release())
+		source = GitHubAsset("example", "tool", "tool.ps1").resolve(self.http)
+		self.assertEqual(source, downloads._Source(TOOL_URL, "tool.ps1", sha256_of(TOOL_DATA)))
+
+	def test_github_asset_missing_from_the_release_raises(self):
+		self.opener.set_json(TOOL_LATEST_URL, {"tag_name": "v2.0", "assets": []})
+		with self.assertRaises(DownloadError) as caught:
+			GitHubAsset("example", "tool", "tool.ps1").resolve(self.http)
+		self.assertIn("tool.ps1", str(caught.exception))
+
+	def test_github_asset_without_a_digest_raises(self):
+		self.opener.set_json(TOOL_LATEST_URL, tool_release(github_asset("tool.ps1", TOOL_DATA, TOOL_URL, digest="md5:abc")))
+		with self.assertRaises(DownloadError):
+			GitHubAsset("example", "tool", "tool.ps1").resolve(self.http)
+
+	def test_nvda_release_resolves_the_nv_access_installer(self):
+		source = NvdaRelease().resolve(self.http)
+		self.assertEqual(source, downloads._Source(NVDA_URL, NVDA_NAME, sha256_of(NVDA_DATA)))
 
 
 class FetchTestCase(unittest.TestCase):

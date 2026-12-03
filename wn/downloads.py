@@ -69,6 +69,7 @@ GITHUB_API_HEADERS = {"Accept": "application/vnd.github+json"}
 GITHUB_RELEASE_BY_TAG_URL = "https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"
 GITHUB_RELEASE_DOWNLOAD_PATTERN = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/([^/?#]+)$")
 GITHUB_DIGEST_PREFIX = "sha256:"
+GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
 VIRTIO_RELEASE_API_URL = "https://api.github.com/repos/qemus/virtiso-arm/releases/latest"
 VIRTIO_VERSIONED_ISO_PATTERN = re.compile(r"^virtio-win-[0-9.]+\.iso$")
 ISO_SUFFIX = ".iso"
@@ -449,6 +450,27 @@ def _nvda_source(http):
 	if notes_match and notes_match.group(1).lower() != asset_sha256:
 		raise DownloadError("NVDA {} release notes give SHA256 {} but GitHub's asset digest is {}".format(version, notes_match.group(1).lower(), asset_sha256))
 	return _Source(NVDA_INSTALLER_URL.format(version=version), file_name, asset_sha256)
+
+
+@dataclasses.dataclass(frozen=True)
+class NvdaRelease:
+	"""The stable NVDA installer from NV Access."""
+
+	def resolve(self, http):
+		return _nvda_source(http)
+
+
+@dataclasses.dataclass(frozen=True)
+class GitHubAsset:
+	"""The asset named ``asset`` in the latest release of ``owner/repo``, checked against GitHub's digest."""
+	owner: str
+	repo: str
+	asset: str
+
+	def resolve(self, http):
+		release = http.read_json(GITHUB_LATEST_RELEASE_URL.format(owner=self.owner, repo=self.repo), GITHUB_API_HEADERS)
+		asset = _release_asset(release, self.asset)
+		return _Source(asset["browser_download_url"], _safe_file_name(asset["name"]), parse_github_digest(asset))
 
 
 @dataclasses.dataclass(frozen=True)
