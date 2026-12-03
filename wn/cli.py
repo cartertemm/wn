@@ -159,7 +159,7 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--disk-gib", type=int, default=DEFAULT_DISK_GIB, help="disk size in GiB (default: %(default)s)")
 	setup.add_argument("--headless", action="store_true", help="create the VM without a display window")
 	setup.add_argument("--software", default=",".join(DEFAULT_APP_NAMES), help="comma separated apps to install, or none. Apps: {} (default: %(default)s)".format(", ".join(APP_NAMES)))
-	setup.add_argument("--start-screen-reader", metavar="NAME", help="the screen reader that starts when you sign in, when setup installs more than one (default: ask, or the first one with --yes)")
+	setup.add_argument("--start-screen-reader", metavar="NAME", type=str.lower, help="the screen reader that starts when you sign in, when setup installs more than one (default: ask, or the first one with --yes)")
 	setup.add_argument("--edition", default=DEFAULT_EDITION, help="Windows 11 edition (default: %(default)s)")
 	setup.add_argument("--no-battery", action="store_true", help="do not add the native battery: no firmware driver, no Secure Boot certificate, no NVDIMM, and no wn agent")
 	setup.add_argument("--no-camera", action="store_true", help="do not show the Mac's camera to Windows as a USB webcam")

@@ -1745,6 +1745,10 @@ class SetupCommandTests(CLITestCase):
 		_, options, _, _ = self.run_setup("--yes", "--software", "nvda,jaws", "--start-screen-reader", "jaws")
 		self.assertEqual(options.start_screen_reader, "jaws")
 
+	def test_start_screen_reader_flag_ignores_case(self):
+		_, options, _, _ = self.run_setup("--yes", "--software", "nvda,jaws", "--start-screen-reader", "NVDA")
+		self.assertEqual(options.start_screen_reader, "nvda")
+
 	def test_start_screen_reader_must_be_chosen(self):
 		exit_code, options, _, stderr = self.run_setup("--yes", "--software", "nvda", "--start-screen-reader", "jaws")
 		self.assertEqual((exit_code, options), (1, None))
