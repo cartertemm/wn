@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import http.client
 import io
@@ -456,6 +457,23 @@ LTSC_ISO = PinnedIso(
 )
 
 
+class DiskFullFile:
+	def __init__(self, file):
+		self.file = file
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *exc_info):
+		self.file.close()
+
+	def write(self, data):
+		raise OSError(errno.ENOSPC, "No space left on device")
+
+	def flush(self):
+		pass
+
+
 class PinnedIsoTests(FetchTestCase):
 	def setUp(self):
 		super().setUp()
@@ -515,6 +533,32 @@ class PinnedIsoTests(FetchTestCase):
 		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
 		self.assertEqual(self.read(LTSC_ISO_NAME), LTSC_ISO_DATA)
 		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
+
+	def failing_part_file(self, fail_on_open):
+		real_open = open
+		part_path = self.path(LTSC_ISO_NAME) + downloads.PART_SUFFIX
+
+		def open_part(path, *args, **kwargs):
+			if path != part_path:
+				return real_open(path, *args, **kwargs)
+			if fail_on_open:
+				raise OSError(errno.ENOSPC, "No space left on device", path)
+			return DiskFullFile(real_open(path, *args, **kwargs))
+		return mock.patch("wn.downloads.open", side_effect=open_part, create=True)
+
+	def assert_disk_full_stops_without_the_next_mirror(self, fail_on_open):
+		with self.failing_part_file(fail_on_open), self.assertRaises(DownloadError) as caught:
+			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.assertEqual(str(caught.exception), "Windows ISO: cannot write {}: No space left on device".format(self.path(LTSC_ISO_NAME) + downloads.PART_SUFFIX))
+		self.assertEqual(self.opener.requested(LTSC_SECOND_URL), [])
+		self.assertFalse(any("trying the next mirror" in line for line in self.lines), self.lines)
+		self.assertEqual([name for name in os.listdir(self.downloads_dir) if LTSC_ISO_NAME in name], [])
+
+	def test_disk_full_while_writing_does_not_try_the_next_mirror(self):
+		self.assert_disk_full_stops_without_the_next_mirror(fail_on_open=False)
+
+	def test_part_file_that_cannot_be_created_does_not_try_the_next_mirror(self):
+		self.assert_disk_full_stops_without_the_next_mirror(fail_on_open=True)
 
 	def test_cache_hit_needs_no_network(self):
 		self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)

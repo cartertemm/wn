@@ -95,6 +95,10 @@ class DownloadError(WnError):
 	"""Raised when a file cannot be looked up, downloaded, or verified."""
 
 
+class DiskWriteError(DownloadError):
+	"""Raised when a download cannot be written to disk. Another mirror would fail the same way."""
+
+
 @dataclasses.dataclass(frozen=True)
 class _Source:
 	url: str
@@ -450,6 +454,13 @@ def sha256_of_file(path):
 	return digest.hexdigest()
 
 
+def _disk_write(label, path, operation, *arguments):
+	try:
+		return operation(*arguments)
+	except OSError as error:
+		raise DiskWriteError("{}: cannot write {}: {}".format(label, path, error.strerror)) from None
+
+
 def _remove_if_present(path):
 	try:
 		os.remove(path)
@@ -533,15 +544,16 @@ class _Fetcher:
 		part_path = path + PART_SUFFIX
 		digest = hashlib.sha256()
 		try:
-			with self._http.open(source.url) as response, open(part_path, "wb") as part_file:
+			with self._http.open(source.url) as response, _disk_write(label, part_path, open, part_path, "wb") as part_file:
 				length = response.headers.get("Content-Length")
 				progress = Progress(label, int(length) if length and length.isdigit() else None, self._report)
 				done_bytes = 0
 				for chunk in iter(lambda: response.read(CHUNK_SIZE), b""):
-					part_file.write(chunk)
+					_disk_write(label, part_path, part_file.write, chunk)
 					digest.update(chunk)
 					done_bytes += len(chunk)
 					progress.update(done_bytes)
+				_disk_write(label, part_path, part_file.flush)
 		except (OSError, http.client.HTTPException) as error:
 			_remove_if_present(part_path)
 			raise DownloadError("{}: download of {} failed: {}".format(label, source.file_name, error)) from None
@@ -579,6 +591,8 @@ class _Fetcher:
 			source = _Source(urls.pop(0), pinned_iso.file_name, pinned_iso.sha256, pinned_iso.size)
 			try:
 				return self.ensure(pinned_iso.role, WINDOWS_LABEL, source)
+			except DiskWriteError:
+				raise
 			except DownloadError as error:
 				if not urls:
 					raise
