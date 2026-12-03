@@ -11,7 +11,7 @@ import time
 from typing import Optional, Tuple
 
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
-from wn.apps import apps_named
+from wn.apps import DEFAULT_APP_NAMES, apps_named
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_config_file, update_vm_settings, vm_hint
@@ -45,8 +45,6 @@ UTM_PROCESS_NAME = "UTM"
 WINDOWS_ISO_IMAGE = "windows11-arm64.iso"
 PAYLOAD_IMAGE = "wnsetup.iso"
 DISK_IMAGE = DEFAULT_OPTIONS["disk_image"]
-SOFTWARE_NVDA = "nvda"
-SOFTWARE_CHOICES = ((SOFTWARE_NVDA, "NVDA screen reader"),)
 CAPS_LOCK_TARGET = "kp_0"
 STOPPED_STATE = "stopped"
 DEFAULT_DISK_GIB = 64
@@ -93,7 +91,7 @@ class SetupOptions:
 	memory_mib: int = DEFAULT_OPTIONS["memory_mib"]
 	disk_gib: int = DEFAULT_DISK_GIB
 	headless: bool = False
-	software: Tuple[str, ...] = (SOFTWARE_NVDA,)
+	software: Tuple[str, ...] = DEFAULT_APP_NAMES
 	start_screen_reader: Optional[str] = None
 	edition: str = DEFAULT_EDITION
 	mac_address: Optional[str] = None

@@ -10,6 +10,7 @@ import sys
 import time
 
 from wn import __version__, agent, keygrab, mouse, vm_delete
+from wn.apps import APP_NAMES, APPS, DEFAULT_APP_NAMES, apps_named, screen_readers
 from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
@@ -26,7 +27,7 @@ from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, se
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, SOFTWARE_CHOICES, SOFTWARE_NVDA, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
+from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
@@ -64,6 +65,8 @@ WAKE_DISPLAY_SECONDS = 2
 DISPLAY_ON = "on"
 DISPLAY_OFF = "off"
 NO_SOFTWARE_ANSWERS = ("0", "none")
+APPS_QUESTION = "Install extra applications?"
+START_QUESTION = "Which screen reader starts at sign-in?"
 YES_ANSWERS = ("y", "yes")
 NO_ANSWERS = ("n", "no")
 SHARE_DESCRIPTION = """Show a folder on the Mac as a live folder in Windows. dir-on-mac is the Mac folder. dir-on-vm is the Windows folder where it appears. Put a Windows path in single quotes so the Mac shell keeps the backslashes, for example:
@@ -155,7 +158,8 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--memory-mib", type=int, default=DEFAULT_OPTIONS["memory_mib"], help="memory in MiB (default: %(default)s)")
 	setup.add_argument("--disk-gib", type=int, default=DEFAULT_DISK_GIB, help="disk size in GiB (default: %(default)s)")
 	setup.add_argument("--headless", action="store_true", help="create the VM without a display window")
-	setup.add_argument("--software", default=",".join(name for name, _ in SOFTWARE_CHOICES), help="comma separated software to install, or none (default: %(default)s)")
+	setup.add_argument("--software", default=",".join(DEFAULT_APP_NAMES), help="comma separated apps to install, or none. Apps: {} (default: %(default)s)".format(", ".join(APP_NAMES)))
+	setup.add_argument("--start-screen-reader", metavar="NAME", help="the screen reader that starts when you sign in, when setup installs more than one (default: ask, or the first one with --yes)")
 	setup.add_argument("--edition", default=DEFAULT_EDITION, help="Windows 11 edition (default: %(default)s)")
 	setup.add_argument("--no-battery", action="store_true", help="do not add the native battery: no firmware driver, no Secure Boot certificate, no NVDIMM, and no wn agent")
 	setup.add_argument("--no-camera", action="store_true", help="do not show the Mac's camera to Windows as a USB webcam")
@@ -667,7 +671,7 @@ def _argument_lines(arguments):
 def _parse_software(text):
 	if text.strip().lower() in NO_SOFTWARE_ANSWERS or not text.strip():
 		return ()
-	known = [name for name, _ in SOFTWARE_CHOICES]
+	known = APP_NAMES
 	chosen = []
 	for item in (part.strip().lower() for part in text.split(",")):
 		if item.isdigit() and 1 <= int(item) <= len(known):
@@ -786,13 +790,16 @@ def _yes_or_no(text):
 	raise ValueError("Answer yes or no")
 
 
+def _numbered(labels):
+	return "".join("  {}. {}\n".format(number, label) for number, label in enumerate(labels, start=1))
+
+
 def _software_menu():
-	return "".join("  {}. {}\n".format(number, label) for number, (_, label) in enumerate(SOFTWARE_CHOICES, start=1))
+	return _numbered([app.label for app in APPS])
 
 
 def _numbers_for(software):
-	names = [name for name, _ in SOFTWARE_CHOICES]
-	return ",".join(str(names.index(name) + 1) for name in software) or "0"
+	return ",".join(str(APP_NAMES.index(name) + 1) for name in software) or "0"
 
 
 def _edition_list():
@@ -800,11 +807,10 @@ def _edition_list():
 
 
 def _choose_software(software, stdout):
-	names = [name for name, _ in SOFTWARE_CHOICES]
-	labels = [label for _, label in SOFTWARE_CHOICES]
-	chosen = choose_many("Software to install", labels, [names.index(name) for name in software])
+	labels = [app.label for app in APPS]
+	chosen = choose_many(APPS_QUESTION, labels, [APP_NAMES.index(name) for name in software])
 	stdout.write("Software: {}\n".format(", ".join(labels[index] for index in chosen) or "none"))
-	return tuple(names[index] for index in chosen)
+	return tuple(APP_NAMES[index] for index in chosen)
 
 
 def _choose_edition(edition, stdout):
@@ -812,6 +818,48 @@ def _choose_edition(edition, stdout):
 	chosen = editions[choose_one("Windows 11 edition", editions, editions.index(edition))]
 	stdout.write("Edition: {}\n".format(chosen))
 	return chosen
+
+
+def _check_start_screen_reader(name, readers):
+	if name not in readers:
+		raise WnError("--start-screen-reader {} is not a screen reader that setup installs. Chosen screen readers: {}".format(name, ", ".join(readers) or "none"))
+	return name
+
+
+def _start_without_asking(name, software):
+	"""Return ``name`` after checking it, else the first chosen screen reader in catalog order, else None."""
+	readers = screen_readers(software)
+	if name is not None:
+		return _check_start_screen_reader(name, readers)
+	return readers[0] if readers else None
+
+
+def _asks_start_question(name, software):
+	return name is None and len(screen_readers(software)) > 1
+
+
+def _choose_start_screen_reader(name, software, stdout):
+	if not _asks_start_question(name, software):
+		return _start_without_asking(name, software)
+	readers = screen_readers(software)
+	labels = [app.label for app in apps_named(readers)]
+	index = choose_one(START_QUESTION, labels, 0)
+	stdout.write("Start at sign-in: {}\n".format(labels[index]))
+	return readers[index]
+
+
+def _screen_reader_number(text, readers):
+	if not text.isdigit() or not 1 <= int(text) <= len(readers):
+		raise ValueError("Enter a number from 1 to {}".format(len(readers)))
+	return readers[int(text) - 1]
+
+
+def _ask_start_screen_reader(name, software, prompter, stdout):
+	if not _asks_start_question(name, software):
+		return _start_without_asking(name, software)
+	readers = screen_readers(software)
+	stdout.write(START_QUESTION + "\n" + _numbered([app.label for app in apps_named(readers)]))
+	return prompter.ask("Number", readers[0], lambda text: _screen_reader_number(text, readers), default_text="1")
 
 
 def _check_setup_name(arguments, name):
@@ -834,6 +882,7 @@ def _setup_answers(arguments, stdin, stdout):
 	}
 	if arguments.yes:
 		_check_setup_name(arguments, answers["name"])
+		answers["start_screen_reader"] = _start_without_asking(arguments.start_screen_reader, answers["software"])
 		return answers
 	prompter = Prompter(stdin, stdout)
 	answers["name"] = prompter.ask("VM name", answers["name"])
@@ -844,24 +893,26 @@ def _setup_answers(arguments, stdin, stdout):
 	answers["memory_mib"] = prompter.ask("Memory in MiB", answers["memory_mib"], _whole_number)
 	answers["disk_gib"] = prompter.ask("Disk size in GiB", answers["disk_gib"], _whole_number)
 	answers["headless"] = prompter.ask("Run without a display window (yes or no)", answers["headless"], _yes_or_no, default_text="yes" if answers["headless"] else "no")
-	_ask_software_and_edition(answers, prompter, stdin, stdout)
-	if not answers["remap_caps_lock"] and SOFTWARE_NVDA in answers["software"] and caps_lock_target is None:
+	_ask_software_and_edition(answers, arguments.start_screen_reader, prompter, stdin, stdout)
+	if not answers["remap_caps_lock"] and screen_readers(answers["software"]) and caps_lock_target is None:
 		answers["remap_caps_lock"] = prompter.ask("Remap the capslock key to numpad zero so it can be used as the screen reader modifier?", True, _yes_or_no, default_text="yes")
 	return answers
 
 
-def _ask_software_and_edition(answers, prompter, stdin, stdout):
+def _ask_software_and_edition(answers, start_screen_reader, prompter, stdin, stdout):
 	if stdin.isatty() and stdout.isatty():
 		try:
 			answers["software"] = _choose_software(answers["software"], stdout)
+			answers["start_screen_reader"] = _choose_start_screen_reader(start_screen_reader, answers["software"], stdout)
 			answers["edition"] = _choose_edition(answers["edition"], stdout)
 			return
 		except MenuCanceledError:
 			raise WnError("setup was canceled. No VM was created") from None
 		except MenuUnavailableError as error:
 			stdout.write("Cannot show a menu: {}. Type your answers instead.\n".format(error))
-	stdout.write("Software to install:\n" + _software_menu())
+	stdout.write(APPS_QUESTION + "\n" + _software_menu())
 	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]))
+	answers["start_screen_reader"] = _ask_start_screen_reader(start_screen_reader, answers["software"], prompter, stdout)
 	stdout.write("Windows 11 editions:\n" + _edition_list())
 	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition)
 
