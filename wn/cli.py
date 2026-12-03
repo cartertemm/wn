@@ -834,14 +834,15 @@ def _start_without_asking(name, software):
 	return readers[0] if readers else None
 
 
-def _asks_start_question(name, software):
-	return name is None and len(screen_readers(software)) > 1
-
-
-def _choose_start_screen_reader(name, software, stdout):
-	if not _asks_start_question(name, software):
-		return _start_without_asking(name, software)
+def _start_screen_reader(name, software, ask):
+	"""Call ``ask`` with the chosen screen readers when there is more than one and ``name`` is not given."""
 	readers = screen_readers(software)
+	if name is None and len(readers) > 1:
+		return ask(readers)
+	return _start_without_asking(name, software)
+
+
+def _choose_start_screen_reader(readers, stdout):
 	labels = [app.label for app in apps_named(readers)]
 	index = choose_one(START_QUESTION, labels, 0)
 	stdout.write("Start at sign-in: {}\n".format(labels[index]))
@@ -854,10 +855,7 @@ def _screen_reader_number(text, readers):
 	return readers[int(text) - 1]
 
 
-def _ask_start_screen_reader(name, software, prompter, stdout):
-	if not _asks_start_question(name, software):
-		return _start_without_asking(name, software)
-	readers = screen_readers(software)
+def _ask_start_screen_reader(readers, prompter, stdout):
 	stdout.write(START_QUESTION + "\n" + _numbered([app.label for app in apps_named(readers)]))
 	return prompter.ask("Number", readers[0], lambda text: _screen_reader_number(text, readers), default_text="1")
 
@@ -903,7 +901,7 @@ def _ask_software_and_edition(answers, start_screen_reader, prompter, stdin, std
 	if stdin.isatty() and stdout.isatty():
 		try:
 			answers["software"] = _choose_software(answers["software"], stdout)
-			answers["start_screen_reader"] = _choose_start_screen_reader(start_screen_reader, answers["software"], stdout)
+			answers["start_screen_reader"] = _start_screen_reader(start_screen_reader, answers["software"], lambda readers: _choose_start_screen_reader(readers, stdout))
 			answers["edition"] = _choose_edition(answers["edition"], stdout)
 			return
 		except MenuCanceledError:
@@ -912,7 +910,7 @@ def _ask_software_and_edition(answers, start_screen_reader, prompter, stdin, std
 			stdout.write("Cannot show a menu: {}. Type your answers instead.\n".format(error))
 	stdout.write(APPS_QUESTION + "\n" + _software_menu())
 	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]))
-	answers["start_screen_reader"] = _ask_start_screen_reader(start_screen_reader, answers["software"], prompter, stdout)
+	answers["start_screen_reader"] = _start_screen_reader(start_screen_reader, answers["software"], lambda readers: _ask_start_screen_reader(readers, prompter, stdout))
 	stdout.write("Windows 11 editions:\n" + _edition_list())
 	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition)
 
