@@ -97,7 +97,7 @@ wn setup --iso ~/Downloads/Win11_ARM64.iso
 ```
 
 `wn` uses that file and skips the Windows download. It still downloads the
-drivers, the guest tools, and NVDA. It doesn't copy your ISO to the download
+drivers, the guest tools, and NVDA if you chose it. It doesn't copy your ISO to the download
 cache or change it. For IoT Enterprise LTSC, `wn` first checks the file against
 the pinned hash. If the hash doesn't match, `wn` shows the expected and found
 hashes and asks whether to continue. With `--yes`, it shows the warning and
@@ -231,7 +231,7 @@ The camera is active only while a Windows app is using it.
 ### Battery
 
 Windows shows the Mac's charge level and power state in the taskbar, Settings,
-Device Manager, and NVDA. A small macOS agent keeps it in sync and also feeds
+and Device Manager. A small macOS agent keeps it in sync and also feeds
 the camera to the VM.
 
 macOS asks whether wn-agent may access UTM's data. Choose **Allow**. If access
