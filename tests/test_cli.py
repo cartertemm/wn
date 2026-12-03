@@ -16,7 +16,7 @@ from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
 from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, pin_wn_command, share_item, short_temporary_directory, write_config, write_one_vm_config
 from wn.agent import launch_agent_path, pid_file_path
-from wn.apps import APPS
+from wn.apps import APP_NAMES, APPS, apps_named
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
 from wn.errors import WnError
@@ -29,6 +29,18 @@ from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
 REMAP_QUESTION = "Remap the capslock key to numpad zero so it can be used as the screen reader modifier?"
+
+
+def menu_indexes(*names):
+	return tuple(APP_NAMES.index(name) for name in names)
+
+
+def menu_numbers(*names):
+	return ",".join(str(index + 1) for index in menu_indexes(*names))
+
+
+def labels(*names):
+	return ", ".join(app.label for app in apps_named(names))
 
 
 def setUpModule():
@@ -1703,8 +1715,8 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 0)
 		self.assertEqual((options.name, options.username, options.software), ("Windows", "macuser", ("nvda",)))
 		self.assertIn("VM name [Windows]: ", stdout)
-		self.assertIn("1. NVDA screen reader", stdout)
-		self.assertIn("Numbers separated by commas, 0 for none [1]: ", stdout)
+		self.assertIn("{}. NVDA screen reader".format(menu_numbers("nvda")), stdout)
+		self.assertIn("Numbers separated by commas, 0 for none [{}]: ".format(menu_numbers("nvda")), stdout)
 
 	def test_prompts_take_answers(self):
 		answers = "\n".join(["Work", "carter", "secret", "6", "6144", "100", "yes", "0", "Education"]) + "\n"
@@ -1758,7 +1770,7 @@ class SetupCommandTests(CLITestCase):
 		exit_code, options, stdout, stderr = self.run_setup("--software", "nvda,jaws", answers="\n" * 8 + "2\n\n")
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual((options.software, options.start_screen_reader), (("nvda", "jaws"), "jaws"))
-		self.assertIn("[1,2]: Which screen reader starts at sign-in?\n  1. NVDA screen reader\n  2. JAWS screen reader\nNumber [1]: Windows 11 editions:\n", stdout)
+		self.assertIn("[{}]: Which screen reader starts at sign-in?\n  1. NVDA screen reader\n  2. JAWS screen reader\nNumber [1]: Windows 11 editions:\n".format(menu_numbers("nvda", "jaws")), stdout)
 
 	def test_typed_screen_reader_answer_repeats_a_bad_number(self):
 		_, options, stdout, _ = self.run_setup("--software", "nvda,jaws", answers="\n" * 8 + "3\n2\n\n")
@@ -1851,12 +1863,12 @@ class SetupCommandTests(CLITestCase):
 		return menus, result
 
 	def test_menus_start_with_the_defaults(self):
-		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(0,), EDITIONS.index("Pro")])
+		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), EDITIONS.index("Pro")])
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
 		self.assertEqual([menu.entries for menu in menus], [[app.label for app in APPS], EDITIONS])
 		self.assertEqual(menus[0].settings["title"], "Install extra applications? Press Space to select or unselect, then press Enter.")
-		self.assertEqual(menus[0].settings["preselected_entries"], [0])
+		self.assertEqual(menus[0].settings["preselected_entries"], list(menu_indexes("nvda")))
 		self.assertEqual(menus[1].settings["title"], "Windows 11 edition. Use the arrow keys, then press Enter.")
 		self.assertEqual(menus[1].settings["cursor_index"], EDITIONS.index("Pro"))
 		self.assertIn("[no]: Software: NVDA screen reader\nEdition: Pro\n", stdout)
@@ -1869,13 +1881,13 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Software: none\nEdition: Home N\n", stdout)
 
 	def test_menus_select_several_programs(self):
-		menus, (_, options, stdout, _) = self.run_setup_in_terminal("--software", "scoop,nvda", menu_answers=[(2, 4), 0])
-		self.assertEqual(sorted(menus[0].settings["preselected_entries"]), [0, 3])
+		menus, (_, options, stdout, _) = self.run_setup_in_terminal("--software", "scoop,nvda", menu_answers=[menu_indexes("winget", "notepad2"), EDITIONS.index("Home")])
+		self.assertEqual(sorted(menus[0].settings["preselected_entries"]), sorted(menu_indexes("scoop", "nvda")))
 		self.assertEqual((options.software, options.start_screen_reader, options.edition), (("winget", "notepad2"), None, "Home"))
-		self.assertIn("Software: Winget, Notepad2 by Flo's Freeware\nEdition: Home\n", stdout)
+		self.assertIn("Software: {}\nEdition: Home\n".format(labels("winget", "notepad2")), stdout)
 
 	def test_menu_asks_which_screen_reader_starts(self):
-		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(0, 1), 1, EDITIONS.index("Pro")])
+		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda", "jaws"), 1, EDITIONS.index("Pro")])
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual((options.software, options.start_screen_reader), (("nvda", "jaws"), "jaws"))
 		self.assertEqual(menus[1].entries, ["NVDA screen reader", "JAWS screen reader"])
@@ -1884,17 +1896,17 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Software: NVDA screen reader, JAWS screen reader\nStart at sign-in: JAWS screen reader\nEdition: Pro\n", stdout)
 
 	def test_menu_skips_the_question_when_the_flag_names_the_screen_reader(self):
-		menus, (_, options, _, _) = self.run_setup_in_terminal("--start-screen-reader", "jaws", menu_answers=[(0, 1), EDITIONS.index("Pro")])
+		menus, (_, options, _, _) = self.run_setup_in_terminal("--start-screen-reader", "jaws", menu_answers=[menu_indexes("nvda", "jaws"), EDITIONS.index("Pro")])
 		self.assertEqual(len(menus), 2)
 		self.assertEqual(options.start_screen_reader, "jaws")
 
 	def test_flag_naming_a_screen_reader_unchecked_in_the_menu_stops_setup(self):
-		menus, (exit_code, options, _, stderr) = self.run_setup_in_terminal("--software", "nvda,jaws", "--start-screen-reader", "jaws", menu_answers=[(0,)])
+		menus, (exit_code, options, _, stderr) = self.run_setup_in_terminal("--software", "nvda,jaws", "--start-screen-reader", "jaws", menu_answers=[menu_indexes("nvda")])
 		self.assertEqual((exit_code, options, len(menus)), (1, None, 1))
 		self.assertIn("--start-screen-reader jaws is not a screen reader that setup installs", stderr)
 
 	def test_cancel_in_either_menu_stops_setup(self):
-		for menu_answers in ([FakeTerminalMenu.CANCEL], [(0,), FakeTerminalMenu.CANCEL]):
+		for menu_answers in ([FakeTerminalMenu.CANCEL], [menu_indexes("nvda"), FakeTerminalMenu.CANCEL]):
 			with self.subTest(menu_answers=menu_answers):
 				menus, (exit_code, options, _, stderr) = self.run_setup_in_terminal(menu_answers=menu_answers)
 				self.assertEqual(len(menus), len(menu_answers))
@@ -1932,7 +1944,7 @@ class SetupCommandTests(CLITestCase):
 
 	def test_failure_in_an_open_menu_stops_setup(self):
 		for error in (OSError(5, "Input/output error"), termios.error(5, "Input/output error")):
-			for menu_answers in ([ShowError(error)], [(0,), ShowError(error)]):
+			for menu_answers in ([ShowError(error)], [menu_indexes("nvda"), ShowError(error)]):
 				with self.subTest(error=error, menu_answers=menu_answers):
 					_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=menu_answers)
 					self.assertEqual((exit_code, options), (1, None))
@@ -1946,7 +1958,7 @@ class SetupCommandTests(CLITestCase):
 				exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9, stdin_type=stdin_type, stdout_type=stdout_type)
 				self.assertEqual(exit_code, 0, stderr)
 				self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
-				self.assertIn("Numbers separated by commas, 0 for none [1]: " + edition_list + "Windows 11 edition [Pro]: ", stdout)
+				self.assertIn("Numbers separated by commas, 0 for none [{}]: ".format(menu_numbers("nvda")) + edition_list + "Windows 11 edition [Pro]: ", stdout)
 
 	def test_remap_question_defaults_to_yes(self):
 		exit_code, options, stdout, _ = self.run_setup(answers="\n" * 10)
@@ -2006,7 +2018,7 @@ class SetupCommandTests(CLITestCase):
 
 	def test_iot_enterprise_ltsc_is_in_the_menu_and_the_typed_list(self):
 		self.assertEqual(EDITIONS[-1], LTSC)
-		menus, (_, options, _, _) = self.run_setup_in_terminal(menu_answers=[(0,), EDITIONS.index(LTSC)])
+		menus, (_, options, _, _) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), EDITIONS.index(LTSC)])
 		self.assertIn(LTSC, menus[1].entries)
 		self.assertEqual(options.edition, LTSC)
 		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):

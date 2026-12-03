@@ -3,7 +3,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from wn.apps import App
+from wn.apps import APP_NAMES, App
 from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, Url
 from wn.unattend import (
 	EDITIONS,
@@ -408,7 +408,7 @@ class SetupCommandTests(unittest.TestCase):
 
 	def test_apps_run_in_catalog_order(self):
 		commands = setup_commands(GUEST_TOOLS, dict(reversed(list(ALL_APP_FILES.items()))), "jaws")
-		order = [first_index(commands, "\\apps\\{}".format(name)) for name in ALL_APP_FILES]
+		order = [first_index(commands, "\\apps\\{}".format(name)) for name in sorted(ALL_APP_FILES, key=APP_NAMES.index)]
 		self.assertEqual(order, sorted(order))
 		self.assertLess(order[-1], first_index(commands, "powercfg"))
 
@@ -416,7 +416,8 @@ class SetupCommandTests(unittest.TestCase):
 		commands = setup_commands(GUEST_TOOLS, ALL_APP_FILES, "jaws")
 		joined = "\n".join(commands)
 		self.assertNotIn("nvda_nvda_v1", joined)
-		self.assertLess(first_index(commands, "\\apps\\debloat\\"), first_index(commands, "FreedomScientific_JAWS_v2026"))
+		last_app = max(ALL_APP_FILES, key=APP_NAMES.index)
+		self.assertLess(first_index(commands, "\\apps\\{}\\".format(last_app)), first_index(commands, "FreedomScientific_JAWS_v2026"))
 
 	def test_no_screen_reader_starts_when_none_is_chosen(self):
 		joined = "\n".join(setup_commands(GUEST_TOOLS, ALL_APP_FILES))
