@@ -2,6 +2,8 @@ import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
+import IOKit
+import IOKit.hid
 
 let programName = "wn-keygrab"
 
@@ -19,6 +21,7 @@ enum Keycode {
 	static let rightOption: Int64 = 61
 	static let capsLock: Int64 = 57
 	static let function: Int64 = 63
+	static let f20: Int64 = 90
 }
 
 /// Per-key bits that AppKit calls device dependent. CGEventFlags only tells us
@@ -71,6 +74,78 @@ let hotkeyModifierMasks: [String: UInt64] = [
 
 let defaultReleaseHotkey = "control,option,command"
 
+/// HID usages in the form UserKeyMapping takes: usage page in the high 32 bits.
+enum HIDKeyUsage {
+	static let capsLock: UInt64 = 0x7_0000_0039
+	static let f20: UInt64 = 0x7_0000_006F
+}
+
+let userKeyMappingKey = "UserKeyMapping" as CFString
+let mappingSourceKey = "HIDKeyboardModifierMappingSrc"
+let mappingDestinationKey = "HIDKeyboardModifierMappingDst"
+
+/// Turns the physical Caps Lock key into F20 while the grab is on.
+///
+/// macOS reports Caps Lock only as the lock state, which flips when the key
+/// goes down and says nothing when it comes up, and Apple keyboards ignore a
+/// short tap that would turn the lock on. A screen reader in the guest that
+/// uses Caps Lock as a modifier then sees the key held between one press and
+/// the next. F20 sends a real down and up with no delay, and the grabber
+/// forwards it as Caps Lock. The mapping is the same one `hidutil property
+/// --set UserKeyMapping` makes, and it lasts until it is removed or the Mac
+/// restarts.
+final class CapsLockRemapper {
+	private let client = IOHIDEventSystemClientCreateSimpleClient(kCFAllocatorDefault)
+	private(set) var active = false
+
+	/// Map Caps Lock to F20 on every keyboard that does not already remap Caps Lock.
+	func enable() {
+		guard !active else { return }
+		for service in keyboards() {
+			let entries = mapping(of: service)
+			guard !entries.contains(where: { usage($0, mappingSourceKey) == HIDKeyUsage.capsLock }) else { continue }
+			let entry: [String: Any] = [
+				mappingSourceKey: NSNumber(value: HIDKeyUsage.capsLock),
+				mappingDestinationKey: NSNumber(value: HIDKeyUsage.f20)
+			]
+			IOHIDServiceClientSetProperty(service, userKeyMappingKey, (entries + [entry]) as CFArray)
+		}
+		active = true
+	}
+
+	/// Remove the Caps Lock to F20 entry and keep every other mapping. It also
+	/// clears an entry a helper that was killed left behind.
+	func disable() {
+		for service in keyboards() {
+			let entries = mapping(of: service)
+			let kept = entries.filter { !isRemapEntry($0) }
+			if kept.count != entries.count {
+				IOHIDServiceClientSetProperty(service, userKeyMappingKey, kept as CFArray)
+			}
+		}
+		active = false
+	}
+
+	private func keyboards() -> [IOHIDServiceClient] {
+		let services = IOHIDEventSystemClientCopyServices(client) as? [IOHIDServiceClient] ?? []
+		return services.filter {
+			IOHIDServiceClientConformsTo($0, UInt32(kHIDPage_GenericDesktop), UInt32(kHIDUsage_GD_Keyboard)) != 0
+		}
+	}
+
+	private func mapping(of service: IOHIDServiceClient) -> [[String: Any]] {
+		return IOHIDServiceClientCopyProperty(service, userKeyMappingKey) as? [[String: Any]] ?? []
+	}
+
+	private func usage(_ entry: [String: Any], _ key: String) -> UInt64? {
+		return (entry[key] as? NSNumber)?.uint64Value
+	}
+
+	private func isRemapEntry(_ entry: [String: Any]) -> Bool {
+		return usage(entry, mappingSourceKey) == HIDKeyUsage.capsLock && usage(entry, mappingDestinationKey) == HIDKeyUsage.f20
+	}
+}
+
 func monotonicSeconds() -> Double {
 	return ProcessInfo.processInfo.systemUptime
 }
@@ -101,10 +176,13 @@ final class KeyGrabber {
 	private var heldKeycodes: Set<Int64> = []
 	private var hotkeyHeld = false
 	private var grabbing: Bool
+	/// Nil when the release hotkey uses Caps Lock, because the hotkey reads the lock state.
+	private let capsLockRemapper: CapsLockRemapper?
 
 	init(hotkeyMask: UInt64, startGrabbed: Bool) {
 		self.hotkeyMask = hotkeyMask
 		self.grabbing = startGrabbed
+		self.capsLockRemapper = hotkeyMask & CGEventFlags.maskAlphaShift.rawValue == 0 ? CapsLockRemapper() : nil
 	}
 
 	func start() -> Bool {
@@ -131,14 +209,21 @@ final class KeyGrabber {
 		CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
 		CGEvent.tapEnable(tap: tap, enable: true)
 		previousFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
+		capsLockRemapper?.disable()
+		if grabbing {
+			capsLockRemapper?.enable()
+		}
 		emitGrabState(grabbing)
 		return true
 	}
 
 	func setGrabbing(_ active: Bool) {
 		guard active != grabbing else { return }
-		if !active {
+		if active {
+			capsLockRemapper?.enable()
+		} else {
 			releaseHeldKeys()
+			capsLockRemapper?.disable()
 		}
 		grabbing = active
 		emitGrabState(active)
@@ -146,6 +231,7 @@ final class KeyGrabber {
 
 	func shutDown() {
 		releaseHeldKeys()
+		capsLockRemapper?.disable()
 		if let tap {
 			CGEvent.tapEnable(tap: tap, enable: false)
 			if let runLoopSource {
@@ -186,7 +272,10 @@ final class KeyGrabber {
 
 	private func handleKey(type: CGEventType, event: CGEvent) {
 		guard grabbing else { return }
-		let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+		var keycode = event.getIntegerValueField(.keyboardEventKeycode)
+		if keycode == Keycode.f20 && capsLockRemapper?.active == true {
+			keycode = Keycode.capsLock
+		}
 		let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 		if type == .keyDown {
 			heldKeycodes.insert(keycode)
@@ -253,7 +342,10 @@ func printUsage(to stream: UnsafeMutablePointer<FILE>) {
 	Taps the keyboard and prints one JSON object per line to stdout, so a
 	terminal driven VM controller can forward keys the terminal never sees,
 	such as Command+D or Command+Tab. While grabbed, keys are consumed and do
-	not reach other applications.
+	not reach other applications, and the Caps Lock key is mapped to F20 and
+	reported as Caps Lock, so the guest sees it go down and up like any other
+	key. The mapping is removed when the grab turns off or the helper exits,
+	unless the release hotkey uses capslock.
 
 	Options:
 	  --release-hotkey LIST   Modifiers that toggle the grab, comma separated.
