@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from typing import Mapping, Optional, Tuple
+from typing import Dict, Mapping, Optional, Tuple
 
 from wn.errors import WnError
 
@@ -34,11 +34,10 @@ SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 WINDOWS_LABEL = "Windows ISO"
 VIRTIO_LABEL = "VirtIO drivers ISO"
 GUEST_TOOLS_LABEL = "UTM guest tools ISO"
-NVDA_LABEL = "NVDA installer"
 WINDOWS_ROLE = "windows_iso"
 VIRTIO_ROLE = "virtio_iso"
 GUEST_TOOLS_ROLE = "guest_tools_iso"
-NVDA_ROLE = "nvda_installer"
+APP_ROLE = "app_{}"
 
 # The Microsoft flow follows Fido (https://github.com/pbatard/Fido), which documents these endpoints and ids.
 WINDOWS_PAGE_URL = "https://www.microsoft.com/en-us/software-download/windows11arm64"
@@ -94,7 +93,7 @@ class Downloads:
 	windows_iso: str
 	virtio_iso: str
 	guest_tools_iso: str
-	nvda_installer: Optional[str]
+	apps: Dict[str, str]
 
 
 class DownloadError(WnError):
@@ -689,10 +688,11 @@ class _Fetcher:
 				self._report("{}: trying the next mirror after this error: {}".format(WINDOWS_LABEL, error))
 
 
-def fetch_all(downloads_dir, include_nvda=True, report=print, opener=None, pinned_iso=None, local_iso=None):
-	"""Download and verify everything a Windows 11 ARM64 UTM install needs into ``downloads_dir``.
+def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None, local_iso=None):
+	"""Download and verify everything a Windows 11 ARM64 UTM install needs, and the files of ``apps``, into ``downloads_dir``.
 
 	The Windows ISO is ``local_iso`` when given, else ``pinned_iso`` from its mirrors, else the multi-edition ISO from Microsoft's download page.
+	``Downloads.apps`` maps each app's name to its file.
 	"""
 	directory = os.path.abspath(os.path.expanduser(downloads_dir))
 	os.makedirs(directory, exist_ok=True)
@@ -706,8 +706,8 @@ def fetch_all(downloads_dir, include_nvda=True, report=print, opener=None, pinne
 		windows_iso = fetcher.windows_iso()
 	virtio_iso = fetcher.ensure(VIRTIO_ROLE, VIRTIO_LABEL, _virtio_source(http))
 	guest_tools_iso = fetcher.ensure(GUEST_TOOLS_ROLE, GUEST_TOOLS_LABEL, _guest_tools_source(http))
-	nvda_installer = fetcher.ensure(NVDA_ROLE, NVDA_LABEL, _nvda_source(http)) if include_nvda else None
-	return Downloads(windows_iso, virtio_iso, guest_tools_iso, nvda_installer)
+	app_paths = {app.name: fetcher.ensure(APP_ROLE.format(app.name), app.label, app.source.resolve(http)) for app in apps}
+	return Downloads(windows_iso, virtio_iso, guest_tools_iso, app_paths)
 
 
 def fetch_share_tools(downloads_dir=DEFAULT_DOWNLOADS_DIR, report=print, opener=None):

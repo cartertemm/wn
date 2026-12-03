@@ -11,6 +11,7 @@ import time
 from typing import Optional, Tuple
 
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
+from wn.apps import apps_named
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_config_file, update_vm_settings, vm_hint
@@ -190,7 +191,7 @@ class Installer:
 
 	def run(self):
 		self.check_ready()
-		downloads = self.fetch(self.options.downloads_dir, include_nvda=SOFTWARE_NVDA in self.options.software, report=self.report,
+		downloads = self.fetch(self.options.downloads_dir, apps=apps_named(self.options.software), report=self.report,
 			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso)
 		self.create_bundle(downloads)
 		self.report("Restarting UTM so it finds the new VM")
@@ -279,8 +280,8 @@ class Installer:
 			data = os.path.join(self.bundle, DATA_DIRECTORY_NAME)
 			create_empty_qcow2(os.path.join(data, DISK_IMAGE), options.disk_gib)
 			clone_file(downloads.windows_iso, os.path.join(data, WINDOWS_ISO_IMAGE))
-			self.report("Building the setup disc (answer file, drivers, guest tools{})".format(", NVDA" if downloads.nvda_installer else ""))
-			self.build_payload(os.path.join(data, PAYLOAD_IMAGE), self.unattend_options(), downloads.virtio_iso, downloads.guest_tools_iso, downloads.nvda_installer, battery=options.battery)
+			self.report("Building the setup disc (answer file, drivers, guest tools{})".format("".join(", " + app.label for app in apps_named(downloads.apps))))
+			self.build_payload(os.path.join(data, PAYLOAD_IMAGE), self.unattend_options(), downloads.virtio_iso, downloads.guest_tools_iso, downloads.apps.get(SOFTWARE_NVDA), battery=options.battery)
 		except BaseException as error:
 			shutil.rmtree(self.bundle, ignore_errors=True)
 			if isinstance(error, OSError):

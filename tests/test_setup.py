@@ -155,10 +155,10 @@ class InstallerTestCase(unittest.TestCase):
 		self.disk_usage = usage_patch.start()
 		self.addCleanup(usage_patch.stop)
 
-	def fetch(self, downloads_dir, include_nvda=True, report=None, pinned_iso=None, local_iso=None):
-		self.fetch_calls.append((downloads_dir, include_nvda))
+	def fetch(self, downloads_dir, apps=(), report=None, pinned_iso=None, local_iso=None):
+		self.fetch_calls.append((downloads_dir, tuple(app.name for app in apps)))
 		self.fetch_windows_isos.append((pinned_iso, local_iso))
-		return Downloads(windows_iso=local_iso or self.windows_iso, virtio_iso="virtio.iso", guest_tools_iso="tools.iso", nvda_installer="nvda.exe" if include_nvda else None)
+		return Downloads(windows_iso=local_iso or self.windows_iso, virtio_iso="virtio.iso", guest_tools_iso="tools.iso", apps={app.name: app.name + ".exe" for app in apps})
 
 	def build_payload(self, image_path, unattend_options, virtio_iso, guest_tools_iso, nvda_installer, battery=True):
 		self.payload_calls.append((unattend_options, virtio_iso, guest_tools_iso, nvda_installer, battery))
@@ -191,7 +191,7 @@ class RunTests(InstallerTestCase):
 	def test_full_run(self):
 		address = self.installer().run()
 		self.assertEqual(address, "192.168.64.7")
-		self.assertEqual(self.fetch_calls, [("/dl", True)])
+		self.assertEqual(self.fetch_calls, [("/dl", ("nvda",))])
 		unattend_options, virtio_iso, guest_tools_iso, nvda, _ = self.payload_calls[0]
 		self.assertEqual((unattend_options.username, unattend_options.computer_name, unattend_options.edition), ("carter", "WINDOWS", "Pro"))
 		self.assertEqual((virtio_iso, guest_tools_iso, nvda), ("virtio.iso", "tools.iso", "nvda.exe"))
@@ -405,8 +405,13 @@ class RunTests(InstallerTestCase):
 
 	def test_without_nvda(self):
 		self.installer(software=()).run()
-		self.assertEqual(self.fetch_calls, [("/dl", False)])
+		self.assertEqual(self.fetch_calls, [("/dl", ())])
 		self.assertIsNone(self.payload_calls[0][3])
+
+	def test_fetches_the_chosen_apps_in_catalog_order(self):
+		self.installer(software=("scoop", "nvda")).run()
+		self.assertEqual(self.fetch_calls, [("/dl", ("nvda", "scoop"))])
+		self.assertIn("Building the setup disc (answer file, drivers, guest tools, NVDA screen reader, Scoop)", self.output.getvalue())
 
 	def config_values(self):
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:

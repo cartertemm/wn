@@ -36,6 +36,7 @@ from wn.downloads import (
 	pick_arm64_link,
 	pick_english_sku,
 )
+from wn.apps import App, apps_named
 from wn.errors import WnError
 
 WINDOWS_ISO_NAME = "Windows11_Client_arm64_en-us_26300_9457.iso"
@@ -48,6 +49,7 @@ GUEST_TOOLS_URL = "https://github.com/utmapp/qemu/releases/download/" + GUEST_TO
 NVDA_VERSION = "2026.3.1"
 NVDA_NAME = "nvda_" + NVDA_VERSION + ".exe"
 NVDA_URL = "https://download.nvaccess.org/releases/" + NVDA_VERSION + "/" + NVDA_NAME
+NVDA_APPS = apps_named(("nvda",))
 
 WINDOWS_ISO_DATA = b"w" * 400000
 VIRTIO_ISO_DATA = b"virtio" * 3000
@@ -377,12 +379,12 @@ class FetchTestCase(unittest.TestCase):
 
 class FetchAllTests(FetchTestCase):
 	def test_downloads_and_verifies_all_four_files(self):
-		result = self.fetch()
+		result = self.fetch(apps=NVDA_APPS)
 		self.assertEqual(result, Downloads(
 			windows_iso=self.path(WINDOWS_ISO_NAME),
 			virtio_iso=self.path(VIRTIO_ISO_NAME),
 			guest_tools_iso=self.path(GUEST_TOOLS_NAME),
-			nvda_installer=self.path(NVDA_NAME),
+			apps={"nvda": self.path(NVDA_NAME)},
 		))
 		self.assertEqual(self.read(WINDOWS_ISO_NAME), WINDOWS_ISO_DATA)
 		self.assertEqual(self.read(VIRTIO_ISO_NAME), VIRTIO_ISO_DATA)
@@ -392,7 +394,7 @@ class FetchAllTests(FetchTestCase):
 		self.assertIn("Windows ISO: 100% (0.4 of 0.4 MB)", self.lines)
 
 	def test_microsoft_flow_registers_session_and_reuses_it(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		tags = self.opener.requested(downloads.MICROSOFT_TAGS_URL)
 		skus = self.opener.requested(downloads.MICROSOFT_SKU_URL)
 		links = self.opener.requested(downloads.MICROSOFT_LINKS_URL)
@@ -415,37 +417,37 @@ class FetchAllTests(FetchTestCase):
 			seen.append(request.get_header("User-agent"))
 			return original_open(request, timeout)
 
-		self.fetch(include_nvda=False, opener=recording_open)
+		self.fetch(opener=recording_open)
 		self.assertTrue(seen)
 		self.assertTrue(all(agent == downloads.USER_AGENT for agent in seen))
 
-	def test_without_nvda_skips_nvda(self):
-		result = self.fetch(include_nvda=False)
-		self.assertIsNone(result.nvda_installer)
+	def test_without_apps_skips_nvda(self):
+		result = self.fetch()
+		self.assertEqual(result.apps, {})
 		self.assertEqual(self.opener.requested(downloads.NVDA_DOWNLOAD_PAGE_URL), [])
 		self.assertFalse(os.path.exists(self.path(NVDA_NAME)))
 
 	def test_second_run_reports_already_verified_and_downloads_nothing(self):
-		self.fetch()
+		self.fetch(apps=NVDA_APPS)
 		self.lines.clear()
 		del self.opener.routes[WINDOWS_ISO_URL.split("?")[0]]
 		del self.opener.routes[VIRTIO_ISO_URL]
 		del self.opener.routes["https://objects.githubusercontent.com/guest-tools-blob"]
 		del self.opener.routes[NVDA_URL]
-		self.fetch()
+		self.fetch(apps=NVDA_APPS)
 		self.assertEqual(self.lines, [
 			"Windows ISO: already downloaded and verified",
 			"VirtIO drivers ISO: already downloaded and verified",
 			"UTM guest tools ISO: already downloaded and verified",
-			"NVDA installer: already downloaded and verified",
+			"NVDA screen reader: already downloaded and verified",
 		])
 
 	def test_verified_windows_iso_matching_page_hash_skips_download_api(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.opener.requests.clear()
 		self.opener.set_json(downloads.MICROSOFT_LINKS_URL, SENTINEL_REJECT)
 		self.lines.clear()
-		result = self.fetch(include_nvda=False)
+		result = self.fetch()
 		self.assertEqual(result.windows_iso, self.path(WINDOWS_ISO_NAME))
 		self.assertEqual(self.lines[0], "Windows ISO: already downloaded and verified")
 		self.assertEqual(self.opener.requested(downloads.MICROSOFT_TAGS_URL), [])
@@ -453,17 +455,17 @@ class FetchAllTests(FetchTestCase):
 		self.assertEqual(self.opener.requested(downloads.MICROSOFT_LINKS_URL), [])
 
 	def test_cache_is_trusted_when_size_and_mtime_match(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		path = self.path(VIRTIO_ISO_NAME)
 		status = os.stat(path)
 		self.write(VIRTIO_ISO_NAME, b"X" * len(VIRTIO_ISO_DATA))
 		os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
 		del self.opener.routes[VIRTIO_ISO_URL]
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.assertEqual(self.read(VIRTIO_ISO_NAME), b"X" * len(VIRTIO_ISO_DATA))
 
 	def test_cache_records_path_size_mtime_and_hash(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		with open(self.path(CACHE_FILE_NAME), encoding="utf-8") as file:
 			cache = json.load(file)
 		entry = cache[VIRTIO_ISO_NAME]
@@ -474,86 +476,105 @@ class FetchAllTests(FetchTestCase):
 		self.assertEqual(entry["sha256"], sha256_of(VIRTIO_ISO_DATA))
 
 	def test_changed_mtime_rehashes_and_redownloads_bad_file(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.write(VIRTIO_ISO_NAME, b"X" * len(VIRTIO_ISO_DATA))
 		os.utime(self.path(VIRTIO_ISO_NAME), (1, 1))
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.assertEqual(self.read(VIRTIO_ISO_NAME), VIRTIO_ISO_DATA)
 
 	def test_existing_file_with_right_hash_is_not_downloaded(self):
 		self.write(VIRTIO_ISO_NAME, VIRTIO_ISO_DATA)
 		del self.opener.routes[VIRTIO_ISO_URL]
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.assertIn("VirtIO drivers ISO: already downloaded and verified", self.lines)
 
 	def test_hash_mismatch_deletes_part_file_and_raises(self):
 		self.opener.routes[VIRTIO_ISO_URL] = b"tampered" * 10
 		with self.assertRaises(DownloadError) as caught:
-			self.fetch(include_nvda=False)
+			self.fetch()
 		self.assertIn("SHA256", str(caught.exception))
 		self.assertEqual([name for name in os.listdir(self.downloads_dir) if VIRTIO_ISO_NAME in name], [])
 
 	def test_windows_hash_mismatch_deletes_part_file(self):
 		self.opener.routes[downloads.WINDOWS_PAGE_URL] = windows_page("CD" * 32).encode("utf-8")
 		with self.assertRaises(DownloadError):
-			self.fetch(include_nvda=False)
+			self.fetch()
 		self.assertEqual([name for name in os.listdir(self.downloads_dir) if WINDOWS_ISO_NAME in name], [])
 
 	def test_guest_tools_saved_under_versioned_name_from_redirect(self):
-		result = self.fetch(include_nvda=False)
+		result = self.fetch()
 		self.assertEqual(os.path.basename(result.guest_tools_iso), GUEST_TOOLS_NAME)
 
 	def test_nvda_release_hash_must_match_asset_digest(self):
 		self.opener.set_json("https://api.github.com/repos/nvaccess/nvda/releases/tags/release-" + NVDA_VERSION, nvda_release("ef" * 32))
 		with self.assertRaises(DownloadError):
-			self.fetch()
+			self.fetch(apps=NVDA_APPS)
+
+	def test_apps_are_cached_under_their_role_with_their_label(self):
+		self.opener.routes[FIXED_URL] = FIXED_DATA
+		app = App("fixed", "Fixed tool", Url(FIXED_URL, sha256_of(FIXED_DATA)), ())
+		result = self.fetch(apps=(app,))
+		self.assertEqual(result.apps, {"fixed": self.path(FIXED_NAME)})
+		self.assertIn("Fixed tool: downloaded and verified " + FIXED_NAME, self.lines)
+		with open(self.path(CACHE_FILE_NAME), encoding="utf-8") as file:
+			self.assertEqual(json.load(file)[FIXED_NAME]["role"], "app_fixed")
+
+	def test_nvda_installer_cached_under_the_old_role_is_reused(self):
+		self.write(NVDA_NAME, NVDA_DATA)
+		status = os.stat(self.path(NVDA_NAME))
+		with open(self.path(CACHE_FILE_NAME), "w", encoding="utf-8") as file:
+			json.dump({NVDA_NAME: {"role": "nvda_installer", "path": self.path(NVDA_NAME), "size": status.st_size, "mtime_ns": status.st_mtime_ns, "sha256": sha256_of(NVDA_DATA)}}, file)
+		del self.opener.routes[NVDA_URL]
+		result = self.fetch(apps=NVDA_APPS)
+		self.assertEqual(result.apps, {"nvda": self.path(NVDA_NAME)})
+		self.assertIn("NVDA screen reader: already downloaded and verified", self.lines)
 
 	def test_unsafe_file_name_from_microsoft_raises(self):
 		unsafe = dict(LINKS_RESPONSE["ProductDownloadOptions"][1], Uri="https://software.download.prss.microsoft.com/dbazure/..%2F..%2Fevil.iso")
 		self.opener.set_json(downloads.MICROSOFT_LINKS_URL, {"ProductDownloadOptions": [unsafe]})
 		with self.assertRaises(DownloadError):
-			self.fetch(include_nvda=False)
+			self.fetch()
 		self.assertFalse(os.path.exists(os.path.join(self.directory.name, "evil.iso")))
 
 	def test_microsoft_ban_raises_clear_error(self):
 		self.opener.set_json(downloads.MICROSOFT_LINKS_URL, SENTINEL_REJECT)
 		with self.assertRaises(DownloadError) as caught:
-			self.fetch(include_nvda=False)
+			self.fetch()
 		self.assertIn("715-123130", str(caught.exception))
 
 	def test_microsoft_html_ban_page_raises_clear_error(self):
 		self.opener.routes[downloads.MICROSOFT_LINKS_URL] = b"<html>We are unable to complete your request at this time. 715-123130</html>"
 		with self.assertRaises(DownloadError) as caught:
-			self.fetch(include_nvda=False)
+			self.fetch()
 		self.assertIn("715-123130", str(caught.exception))
 
 	def test_microsoft_failure_uses_previously_verified_windows_iso(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.lines.clear()
 		self.opener.routes[downloads.WINDOWS_PAGE_URL] = windows_page("CD" * 32).encode("utf-8")
 		self.opener.set_json(downloads.MICROSOFT_LINKS_URL, SENTINEL_REJECT)
-		result = self.fetch(include_nvda=False)
+		result = self.fetch()
 		self.assertEqual(result.windows_iso, self.path(WINDOWS_ISO_NAME))
 		self.assertTrue(self.lines[0].startswith("Windows ISO: could not check Microsoft"))
 		self.assertIn(WINDOWS_ISO_NAME, self.lines[0])
 
 	def test_network_failure_uses_previously_verified_windows_iso(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.opener.routes[downloads.WINDOWS_PAGE_URL] = urllib.error.URLError("offline")
-		result = self.fetch(include_nvda=False)
+		result = self.fetch()
 		self.assertEqual(result.windows_iso, self.path(WINDOWS_ISO_NAME))
 
 	def test_microsoft_failure_without_cache_raises(self):
 		self.opener.routes[downloads.WINDOWS_PAGE_URL] = urllib.error.URLError("offline")
 		with self.assertRaises(DownloadError):
-			self.fetch(include_nvda=False)
+			self.fetch()
 
 	def test_microsoft_failure_ignores_cached_iso_that_changed(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		os.utime(self.path(WINDOWS_ISO_NAME), (1, 1))
 		self.opener.routes[downloads.WINDOWS_PAGE_URL] = urllib.error.URLError("offline")
 		with self.assertRaises(DownloadError):
-			self.fetch(include_nvda=False)
+			self.fetch()
 
 	def test_default_directory_is_application_support(self):
 		self.assertEqual(downloads.DEFAULT_DOWNLOADS_DIR, os.path.join("~", "Library", "Application Support", "wn", "downloads"))
@@ -628,7 +649,7 @@ class PinnedIsoTests(FetchTestCase):
 		self.assertNotEqual(IOT_ENTERPRISE_LTSC_ISO.role, downloads.WINDOWS_ROLE)
 
 	def test_downloads_and_verifies_the_pinned_iso(self):
-		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		result = self.fetch(pinned_iso=LTSC_ISO)
 		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
 		self.assertEqual(self.read(LTSC_ISO_NAME), LTSC_ISO_DATA)
 		self.assertEqual(self.opener.requested(downloads.WINDOWS_PAGE_URL), [])
@@ -641,7 +662,7 @@ class PinnedIsoTests(FetchTestCase):
 		self.opener.routes[LTSC_FIRST_URL] = b"x" * len(LTSC_ISO_DATA)
 		self.opener.routes[LTSC_SECOND_URL] = b"x" * len(LTSC_ISO_DATA)
 		with self.assertRaises(DownloadError) as caught:
-			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+			self.fetch(pinned_iso=LTSC_ISO)
 		self.assertIn("SHA256", str(caught.exception))
 		self.assertEqual([name for name in os.listdir(self.downloads_dir) if LTSC_ISO_NAME in name], [])
 
@@ -649,14 +670,14 @@ class PinnedIsoTests(FetchTestCase):
 		self.opener.routes[LTSC_FIRST_URL] = LTSC_ISO_DATA[:-1]
 		self.opener.routes[LTSC_SECOND_URL] = LTSC_ISO_DATA + b"x"
 		with self.assertRaises(DownloadError) as caught:
-			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+			self.fetch(pinned_iso=LTSC_ISO)
 		self.assertIn("is {} bytes but the pinned size is {} bytes".format(len(LTSC_ISO_DATA) + 1, len(LTSC_ISO_DATA)), str(caught.exception))
 		self.assertTrue(any("is {} bytes but the pinned size".format(len(LTSC_ISO_DATA) - 1) in line for line in self.lines), self.lines)
 		self.assertEqual([name for name in os.listdir(self.downloads_dir) if LTSC_ISO_NAME in name], [])
 
 	def test_falls_back_to_the_second_mirror(self):
 		del self.opener.routes[LTSC_FIRST_URL]
-		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		result = self.fetch(pinned_iso=LTSC_ISO)
 		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
 		self.assertEqual(self.read(LTSC_ISO_NAME), LTSC_ISO_DATA)
 		self.assertEqual(len(self.opener.requested(LTSC_SECOND_URL)), 1)
@@ -664,7 +685,7 @@ class PinnedIsoTests(FetchTestCase):
 
 	def test_falls_back_to_the_second_mirror_after_a_bad_download(self):
 		self.opener.routes[LTSC_FIRST_URL] = b"tampered"
-		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		result = self.fetch(pinned_iso=LTSC_ISO)
 		self.assertEqual(self.read(LTSC_ISO_NAME), LTSC_ISO_DATA)
 		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
 
@@ -682,7 +703,7 @@ class PinnedIsoTests(FetchTestCase):
 
 	def assert_disk_full_stops_without_the_next_mirror(self, fail_on_open):
 		with self.failing_part_file(fail_on_open), self.assertRaises(DownloadError) as caught:
-			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+			self.fetch(pinned_iso=LTSC_ISO)
 		self.assertEqual(str(caught.exception), "Windows ISO: cannot write {}: No space left on device".format(self.path(LTSC_ISO_NAME) + downloads.PART_SUFFIX))
 		self.assertEqual(self.opener.requested(LTSC_SECOND_URL), [])
 		self.assertFalse(any("trying the next mirror" in line for line in self.lines), self.lines)
@@ -695,28 +716,28 @@ class PinnedIsoTests(FetchTestCase):
 		self.assert_disk_full_stops_without_the_next_mirror(fail_on_open=True)
 
 	def test_cache_hit_needs_no_network(self):
-		self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.fetch(pinned_iso=LTSC_ISO)
 		self.opener.requests.clear()
 		self.lines.clear()
 		self.opener.routes[LTSC_FIRST_URL] = urllib.error.URLError("offline")
 		self.opener.routes[LTSC_SECOND_URL] = urllib.error.URLError("offline")
-		result = self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		result = self.fetch(pinned_iso=LTSC_ISO)
 		self.assertEqual(result.windows_iso, self.path(LTSC_ISO_NAME))
 		self.assertEqual(self.windows_requests(), [])
 		self.assertEqual(self.lines[0], "Windows ISO: already downloaded and verified")
 
 	def test_offline_microsoft_flow_does_not_use_the_pinned_iso(self):
-		self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+		self.fetch(pinned_iso=LTSC_ISO)
 		self.opener.routes[downloads.WINDOWS_PAGE_URL] = urllib.error.URLError("offline")
 		with self.assertRaises(DownloadError):
-			self.fetch(include_nvda=False)
+			self.fetch()
 
 	def test_offline_pinned_iso_does_not_use_the_microsoft_iso(self):
-		self.fetch(include_nvda=False)
+		self.fetch()
 		self.opener.routes[LTSC_FIRST_URL] = urllib.error.URLError("offline")
 		self.opener.routes[LTSC_SECOND_URL] = urllib.error.URLError("offline")
 		with self.assertRaises(DownloadError):
-			self.fetch(include_nvda=False, pinned_iso=LTSC_ISO)
+			self.fetch(pinned_iso=LTSC_ISO)
 		self.assertFalse(os.path.exists(self.path(LTSC_ISO_NAME)))
 
 	def test_existing_microsoft_cache_entry_still_works(self):
@@ -725,7 +746,7 @@ class PinnedIsoTests(FetchTestCase):
 		with open(self.path(CACHE_FILE_NAME), "w", encoding="utf-8") as file:
 			json.dump({WINDOWS_ISO_NAME: {"role": "windows_iso", "path": self.path(WINDOWS_ISO_NAME), "size": status.st_size, "mtime_ns": status.st_mtime_ns, "sha256": sha256_of(WINDOWS_ISO_DATA)}}, file)
 		self.opener.routes[downloads.WINDOWS_PAGE_URL] = urllib.error.URLError("offline")
-		self.assertEqual(self.fetch(include_nvda=False).windows_iso, self.path(WINDOWS_ISO_NAME))
+		self.assertEqual(self.fetch().windows_iso, self.path(WINDOWS_ISO_NAME))
 
 	def test_local_iso_skips_the_windows_download_and_the_cache(self):
 		local_iso = os.path.join(self.directory.name, "mine.iso")
@@ -734,7 +755,7 @@ class PinnedIsoTests(FetchTestCase):
 		for pinned_iso in (None, LTSC_ISO):
 			with self.subTest(pinned_iso=pinned_iso):
 				self.opener.requests.clear()
-				result = self.fetch(include_nvda=False, pinned_iso=pinned_iso, local_iso=local_iso)
+				result = self.fetch(pinned_iso=pinned_iso, local_iso=local_iso)
 				self.assertEqual(result.windows_iso, local_iso)
 				self.assertEqual(result.virtio_iso, self.path(VIRTIO_ISO_NAME))
 				self.assertEqual(self.windows_requests(), [])
