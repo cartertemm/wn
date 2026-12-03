@@ -457,21 +457,28 @@ def _remove_if_present(path):
 		pass
 
 
+def _load_cache(cache_path):
+	try:
+		with open(cache_path, encoding="utf-8") as file:
+			cache = json.load(file)
+	except (OSError, ValueError):
+		return {}
+	return cache if isinstance(cache, dict) else {}
+
+
+def verified_roles(directory):
+	"""Return the role that the verified cache records for each file name in ``directory``."""
+	cache = _load_cache(os.path.join(directory, CACHE_FILE_NAME))
+	return {name: entry.get("role") for name, entry in cache.items() if isinstance(entry, dict)}
+
+
 class _Fetcher:
 	def __init__(self, directory, http, report):
 		self._directory = directory
 		self._http = http
 		self._report = report
 		self._cache_path = os.path.join(directory, CACHE_FILE_NAME)
-		self._cache = self._load_cache()
-
-	def _load_cache(self):
-		try:
-			with open(self._cache_path, encoding="utf-8") as file:
-				cache = json.load(file)
-		except (OSError, ValueError):
-			return {}
-		return cache if isinstance(cache, dict) else {}
+		self._cache = _load_cache(self._cache_path)
 
 	def _save_cache(self):
 		temporary_path = self._cache_path + PART_SUFFIX

@@ -14,7 +14,7 @@ from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launc
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_vm_settings, vm_hint
-from wn.downloads import BYTES_PER_GB, DEFAULT_DOWNLOADS_DIR, fetch_all
+from wn.downloads import BYTES_PER_GB, CACHE_FILE_NAME, DEFAULT_DOWNLOADS_DIR, WINDOWS_ROLE, fetch_all, verified_roles
 from wn.errors import WnError
 from wn.invocation import wn_command
 from wn.payload import BATTERY_DRIVER, build_payload_iso
@@ -102,11 +102,11 @@ def nearest_existing_directory(path):
 	return path
 
 
-def directory_file_bytes(path):
+def directory_file_bytes(path, skip_names=frozenset()):
 	if not os.path.isdir(path):
 		return 0
 	with os.scandir(path) as entries:
-		return sum(entry.stat().st_size for entry in entries if entry.is_file())
+		return sum(entry.stat().st_size for entry in entries if entry.is_file() and entry.name not in skip_names)
 
 
 def clone_file(source, destination, run=subprocess.run):
@@ -213,12 +213,25 @@ class Installer:
 		check_no_running_vms(self.backend)
 		self.check_free_space()
 
+	def reusable_download_bytes(self):
+		"""Bytes in the downloads folder that this run can reuse. A cached Windows ISO for another edition, or any cached Windows ISO with --iso, is never reused."""
+		downloads_dir = os.path.abspath(os.path.expanduser(self.options.downloads_dir))
+		pinned_iso = EDITIONS[self.options.edition].pinned_iso
+		windows_roles = {WINDOWS_ROLE} | {edition.pinned_iso.role for edition in EDITIONS.values() if edition.pinned_iso is not None}
+		if not self.options.iso:
+			windows_roles.discard(pinned_iso.role if pinned_iso else WINDOWS_ROLE)
+		unused = {name for name, role in verified_roles(downloads_dir).items() if role in windows_roles}
+		return directory_file_bytes(downloads_dir, unused | {CACHE_FILE_NAME})
+
 	def check_free_space(self):
 		downloads = nearest_existing_directory(self.options.downloads_dir)
 		bundles = nearest_existing_directory(self.options.bundle_dir)
-		cached = directory_file_bytes(os.path.abspath(os.path.expanduser(self.options.downloads_dir)))
+		cached = self.reusable_download_bytes()
 		pinned_iso = EDITIONS[self.options.edition].pinned_iso
-		iso_bytes = pinned_iso.size if pinned_iso else MICROSOFT_ISO_SPACE_BYTES
+		if self.options.iso:
+			iso_bytes = os.path.getsize(self.options.iso)
+		else:
+			iso_bytes = pinned_iso.size if pinned_iso else MICROSOFT_ISO_SPACE_BYTES
 		download_bytes = OTHER_DOWNLOADS_SPACE_BYTES + (0 if self.options.iso else iso_bytes)
 		bundle_bytes = BUNDLE_SPACE_WITHOUT_ISO_BYTES + iso_bytes
 		needed = {downloads: max(0, download_bytes - cached)}

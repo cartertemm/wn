@@ -591,9 +591,50 @@ class FailureTests(InstallerTestCase):
 		with self.space_constants(), mock.patch.dict("wn.setup.EDITIONS", {"IoT Enterprise LTSC": small_iso}):
 			self.assert_space_needed(30 + 40 + 940 + 30, edition="IoT Enterprise LTSC")
 
-	def test_space_with_iso_option_leaves_out_the_iso_download(self):
+	def test_space_with_iso_option_leaves_out_the_iso_download_and_counts_its_size(self):
 		with self.space_constants():
-			self.assert_space_needed(40 + 940 + 60, iso=self.windows_iso)
+			self.assert_space_needed(40 + 940 + len(b"windows"), iso=self.windows_iso)
+
+	def write_verified_download(self, name, role, size):
+		downloads_dir = os.path.join(self.directory.name, "downloads")
+		os.makedirs(downloads_dir, exist_ok=True)
+		path = os.path.join(downloads_dir, name)
+		with open(path, "wb") as cached:
+			cached.write(b"x" * size)
+		cache_path = os.path.join(downloads_dir, "verified.json")
+		cache = {}
+		if os.path.exists(cache_path):
+			with open(cache_path, encoding="utf-8") as file:
+				cache = json.load(file)
+		cache[name] = {"role": role, "path": path, "size": size, "mtime_ns": 0, "sha256": "0" * 64}
+		with open(cache_path, "w", encoding="utf-8") as file:
+			json.dump(cache, file)
+		return downloads_dir
+
+	def small_ltsc_iso(self):
+		small_iso = dataclasses.replace(EDITIONS["IoT Enterprise LTSC"], pinned_iso=dataclasses.replace(IOT_ENTERPRISE_LTSC_ISO, size=30))
+		return mock.patch.dict("wn.setup.EDITIONS", {"IoT Enterprise LTSC": small_iso})
+
+	def test_cached_microsoft_iso_does_not_count_for_the_pinned_iso(self):
+		downloads_dir = self.write_verified_download("Win11_Arm64.iso", "windows_iso", 50)
+		with self.space_constants(), self.small_ltsc_iso():
+			self.assert_space_needed(30 + 40 + 940 + 30, edition="IoT Enterprise LTSC", downloads_dir=downloads_dir)
+
+	def test_cached_pinned_iso_does_not_count_for_the_microsoft_iso(self):
+		downloads_dir = self.write_verified_download("ltsc.iso", IOT_ENTERPRISE_LTSC_ISO.role, 50)
+		with self.space_constants():
+			self.assert_space_needed(60 + 40 + 940 + 60, downloads_dir=downloads_dir)
+
+	def test_cached_pinned_iso_counts_for_its_own_edition(self):
+		downloads_dir = self.write_verified_download("ltsc.iso", IOT_ENTERPRISE_LTSC_ISO.role, 30)
+		with self.space_constants(), self.small_ltsc_iso():
+			self.assert_space_needed(40 + 940 + 30, edition="IoT Enterprise LTSC", downloads_dir=downloads_dir)
+
+	def test_cached_windows_isos_do_not_count_with_iso_option(self):
+		self.write_verified_download("Win11_Arm64.iso", "windows_iso", 50)
+		downloads_dir = self.write_verified_download("guest-tools.iso", "guest_tools_iso", 10)
+		with self.space_constants():
+			self.assert_space_needed(40 - 10 + 940 + len(b"windows"), iso=self.windows_iso, downloads_dir=downloads_dir)
 
 	def test_existing_bundle(self):
 		os.makedirs(os.path.join(self.bundle_dir, "Windows.utm"))
