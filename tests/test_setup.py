@@ -160,8 +160,8 @@ class InstallerTestCase(unittest.TestCase):
 		self.fetch_windows_isos.append((pinned_iso, local_iso))
 		return Downloads(windows_iso=local_iso or self.windows_iso, virtio_iso="virtio.iso", guest_tools_iso="tools.iso", apps={app.name: app.name + ".exe" for app in apps})
 
-	def build_payload(self, image_path, unattend_options, virtio_iso, guest_tools_iso, nvda_installer, battery=True):
-		self.payload_calls.append((unattend_options, virtio_iso, guest_tools_iso, nvda_installer, battery))
+	def build_payload(self, image_path, unattend_options, virtio_iso, guest_tools_iso, app_paths, start_screen_reader=None, battery=True):
+		self.payload_calls.append((unattend_options, virtio_iso, guest_tools_iso, app_paths, start_screen_reader, battery))
 		with open(image_path, "wb") as image:
 			image.write(b"payload")
 
@@ -192,9 +192,9 @@ class RunTests(InstallerTestCase):
 		address = self.installer().run()
 		self.assertEqual(address, "192.168.64.7")
 		self.assertEqual(self.fetch_calls, [("/dl", ("nvda",))])
-		unattend_options, virtio_iso, guest_tools_iso, nvda, _ = self.payload_calls[0]
+		unattend_options, virtio_iso, guest_tools_iso, app_paths, _, _ = self.payload_calls[0]
 		self.assertEqual((unattend_options.username, unattend_options.computer_name, unattend_options.edition), ("carter", "WINDOWS", "Pro"))
-		self.assertEqual((virtio_iso, guest_tools_iso, nvda), ("virtio.iso", "tools.iso", "nvda.exe"))
+		self.assertEqual((virtio_iso, guest_tools_iso, app_paths), ("virtio.iso", "tools.iso", {"nvda": "nvda.exe"}))
 		self.assertEqual(self.backend.calls.count("start"), 2)
 		self.assertIn("stop", self.backend.calls)
 		self.assertEqual(len(self.restarts), 2)
@@ -253,7 +253,7 @@ class RunTests(InstallerTestCase):
 		self.assertIn("nvdimm,id=wnbatterynv,memdev=wnbattery", arguments)
 		with open(os.path.join(self.group_container, "wn-battery-Windows.bin"), "rb") as battery_file:
 			self.assertEqual(battery_file.read(4), b"WNBT")
-		self.assertTrue(self.payload_calls[0][4])
+		self.assertTrue(self.payload_calls[0][-1])
 
 	def test_battery_file_exists_before_the_first_start(self):
 		path = os.path.join(self.group_container, "wn-battery-Windows.bin")
@@ -288,7 +288,7 @@ class RunTests(InstallerTestCase):
 		self.assertNotIn("nvdimm=on", arguments)
 		self.assertEqual(os.listdir(os.path.join(self.bundle_dir, "Windows.utm", "Data")), ["disk.qcow2"])
 		self.assertEqual(os.listdir(self.group_container), [])
-		self.assertFalse(self.payload_calls[0][4])
+		self.assertFalse(self.payload_calls[0][-1])
 		self.assertEqual(self.agent_installs, [])
 
 	def test_camera_is_on_by_default(self):
@@ -406,12 +406,16 @@ class RunTests(InstallerTestCase):
 	def test_without_nvda(self):
 		self.installer(software=()).run()
 		self.assertEqual(self.fetch_calls, [("/dl", ())])
-		self.assertIsNone(self.payload_calls[0][3])
+		self.assertEqual(self.payload_calls[0][3], {})
 
 	def test_fetches_the_chosen_apps_in_catalog_order(self):
 		self.installer(software=("scoop", "nvda")).run()
 		self.assertEqual(self.fetch_calls, [("/dl", ("nvda", "scoop"))])
 		self.assertIn("Building the setup disc (answer file, drivers, guest tools, NVDA screen reader, Scoop)", self.output.getvalue())
+
+	def test_passes_the_apps_and_the_screen_reader_to_the_setup_disc(self):
+		self.installer(software=("nvda", "jaws"), start_screen_reader="jaws").run()
+		self.assertEqual(self.payload_calls[0][3:5], ({"nvda": "nvda.exe", "jaws": "jaws.exe"}, "jaws"))
 
 	def config_values(self):
 		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:

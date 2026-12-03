@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from typing import Optional, Tuple
 
 from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, PinnedIso
+from wn.apps import apps_named
 from wn.errors import WnError
 from wn.windows_timezones import IANA_TO_WINDOWS
 
@@ -40,6 +41,7 @@ ZONEINFO_MARKER = "zoneinfo/"
 PAYLOAD_TAG = r"wn\payload.tag"
 VIRTIO_FOLDER = "virtio"
 TOOLS_FOLDER = "tools"
+APPS_FOLDER = "apps"
 EFI_FOLDER = "efi"
 MIC_SPEAKER_SCRIPT = "hide-mic-speaker.ps1"
 BATTERY_INSTALLER = "install-wn-acpi.ps1"
@@ -56,8 +58,6 @@ SETUP_DONE_MARKER = r"C:\wn-setup-done"
 SETUP_DONE_TEXT = "done"
 SETUP_REBOOTING_TEXT = "rebooting"
 DONE_TASK_NAME = "wn-setup-done"
-NVDA_INSTALLED_PATH = r"C:\Program Files\NVDA\nvda.exe"
-NVDA_INSTALL_WAIT_ROUNDS = 60
 DISPLAY_SETTLE_PINGS = 11
 REBOOT_DELAY_SECONDS = 5
 POWER_BUTTON_SHUT_DOWN = 3
@@ -138,8 +138,27 @@ def _logged(command):
 	return "{} >> {} 2>&1".format(command, SETUP_LOG)
 
 
-def setup_commands(guest_tools_name, nvda_installer_name=None, battery=True, num_lock_off=False):
-	"""Return the first-logon commands that finish the VM: drivers, display, guest tools, NVDA, Num Lock, power settings, audio, battery driver and service, then a reboot."""
+def _app_command(app, file_name, command):
+	"""Fill in ``{dir}`` and ``{file}``. Log the command unless it redirects its own output, and run it on the payload drive when it uses a file from there."""
+	uses_disc = "{dir}" in command or "{file}" in command
+	filled = command.format(dir="%d:\\{}\\{}\\{}".format(TOOLS_FOLDER, APPS_FOLDER, app.name), file=file_name)
+	if ">" not in filled:
+		filled = _logged(filled)
+	return _on_payload_drive(filled) if uses_disc else filled
+
+
+def _app_commands(app_files, start_screen_reader):
+	apps = apps_named(app_files)
+	install = [(app, command) for app in apps for command in app.commands]
+	start = [(app, command) for app in apps if app.name == start_screen_reader for command in app.start_commands]
+	return [_app_command(app, app_files[app.name], command) for app, command in install + start]
+
+
+def setup_commands(guest_tools_name, app_files, start_screen_reader=None, battery=True, num_lock_off=False):
+	"""Return the first-logon commands that finish the VM: drivers, display, guest tools, apps, the screen reader that starts at sign-in, Num Lock, power settings, audio, battery driver and service, then a reboot.
+
+	``app_files`` maps each chosen app's name to its file name on the setup disc.
+	"""
 	driver_folder = "\\".join(DRIVER_SUBPATH)
 	commands = [
 		_on_payload_drive(_logged("pnputil /add-driver %d:\\{}\\{}\\{}\\*.inf /install".format(VIRTIO_FOLDER, driver, driver_folder)))
@@ -147,10 +166,7 @@ def setup_commands(guest_tools_name, nvda_installer_name=None, battery=True, num
 	]
 	commands.append("cmd /c ping -n {} 127.0.0.1 >nul & DisplaySwitch.exe /internal".format(DISPLAY_SETTLE_PINGS))
 	commands.append(_on_payload_drive(_logged("%d:\\{}\\{} /S".format(TOOLS_FOLDER, guest_tools_name))))
-	if nvda_installer_name:
-		commands.append(_on_payload_drive(_logged("%d:\\{}\\{} --install-silent --enable-start-on-logon=True".format(TOOLS_FOLDER, nvda_installer_name))))
-		commands.append("cmd /c for /l %i in (1,1,{}) do @if not exist \"{}\" ping -n 3 127.0.0.1 >nul".format(NVDA_INSTALL_WAIT_ROUNDS, NVDA_INSTALLED_PATH))
-		commands.append(_logged("cmd /c reg add \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility\" /v Configuration /t REG_SZ /d nvda_nvda_v1 /f"))
+	commands += _app_commands(app_files, start_screen_reader)
 	if num_lock_off:
 		commands.append(_logged("cmd /c reg add \"HKCU\\Control Panel\\Keyboard\" /v InitialKeyboardIndicators /t REG_SZ /d {} /f".format(NUM_LOCK_OFF_INDICATORS)))
 	commands += [_logged("cmd /c powercfg {}".format(setting)) for setting in POWER_SETTINGS]

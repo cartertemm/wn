@@ -7,9 +7,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
 from wn.errors import WnError
 from wn.unattend import (
+	APPS_FOLDER,
 	BATTERY_INSTALLER,
 	BATTERY_NOTIFY_INSTALLER,
 	BATTERY_NOTIFY_SOURCE,
@@ -38,6 +40,7 @@ BATTERY_FILES = (
 	os.path.join(GUEST_DIRECTORY, BATTERY_NOTIFY_INSTALLER),
 	os.path.join(GUEST_DIRECTORY, BATTERY_NOTIFY_SOURCE),
 )
+ZIP_SUFFIX = ".zip"
 
 
 class PayloadError(WnError):
@@ -64,6 +67,12 @@ def mounted(image_path):
 				_hdiutil("detach", mount_point)
 			except PayloadError:
 				_hdiutil("detach", "-force", mount_point)
+
+
+def clone_file(source, destination, run=subprocess.run):
+	"""Copy with an APFS clone, which takes no space until either file changes. Fall back to a plain copy."""
+	if run(["cp", "-c", source, destination], capture_output=True).returncode != 0:
+		shutil.copyfile(source, destination)
 
 
 def _copy_tree(source, destination):
@@ -101,10 +110,47 @@ def _stage_battery(staging):
 		shutil.copyfile(source, os.path.join(efi_folder, os.path.basename(source)))
 
 
-def stage_payload(staging, virtio_iso, guest_tools_iso, extra_tools=(), battery=True):
-	"""Fill ``staging`` with the drivers, guest tools, ``extra_tools``, the mic speaker script, and the battery driver. Return the guest tools installer name.
+def _zip_member_paths(archive):
+	"""Map each file in ``archive`` to its path with ``/`` separators and without a top folder that every file shares.
 
-	The caller writes ``autounattend.xml`` into ``staging`` before calling ``write_iso_image``.
+	Zips made on Windows can use ``\\`` as the separator, and release zips often put every file in a versioned folder.
+	Raise ``PayloadError`` when a path would land outside the app's folder.
+	"""
+	paths = {member: member.filename.replace("\\", "/") for member in archive.infolist() if not member.is_dir() and not member.filename.endswith("\\")}
+	for member, path in paths.items():
+		if path.startswith("/") or ".." in path.split("/"):
+			raise PayloadError("{} has an unsafe path: {}".format(archive.filename, member.filename))
+	tops = {path.split("/")[0] for path in paths.values()}
+	if len(tops) == 1 and all("/" in path for path in paths.values()):
+		prefix = tops.pop() + "/"
+		paths = {member: path[len(prefix):] for member, path in paths.items()}
+	return paths
+
+
+def _extract_zip(path, folder):
+	with zipfile.ZipFile(path) as archive:
+		for member, relative in _zip_member_paths(archive).items():
+			target = os.path.join(folder, *relative.split("/"))
+			os.makedirs(os.path.dirname(target), exist_ok=True)
+			with archive.open(member) as source, open(target, "wb") as destination:
+				shutil.copyfileobj(source, destination)
+
+
+def _stage_apps(tools_folder, app_paths):
+	"""Put each app in its own folder. Extract a zip here, so Windows never has to unzip anything."""
+	for name, path in app_paths.items():
+		folder = os.path.join(tools_folder, APPS_FOLDER, name)
+		os.makedirs(folder)
+		if path.endswith(ZIP_SUFFIX):
+			_extract_zip(path, folder)
+		else:
+			clone_file(path, os.path.join(folder, os.path.basename(path)))
+
+
+def stage_payload(staging, virtio_iso, guest_tools_iso, app_paths, battery=True):
+	"""Fill ``staging`` with the drivers, guest tools, the apps in ``app_paths``, the mic speaker script, and the battery driver. Return the guest tools installer name.
+
+	``app_paths`` maps each app's name to its downloaded file. The caller writes ``autounattend.xml`` into ``staging`` before calling ``write_iso_image``.
 	"""
 	tools_folder = os.path.join(staging, TOOLS_FOLDER)
 	os.makedirs(tools_folder, exist_ok=True)
@@ -116,8 +162,8 @@ def stage_payload(staging, virtio_iso, guest_tools_iso, extra_tools=(), battery=
 		_stage_drivers(staging, virtio_mount)
 	with mounted(guest_tools_iso) as guest_tools_mount:
 		installer = _stage_guest_tools(tools_folder, guest_tools_mount)
-	for tool in list(extra_tools) + [MIC_SPEAKER_SCRIPT_PATH]:
-		shutil.copyfile(tool, os.path.join(tools_folder, os.path.basename(tool)))
+	_stage_apps(tools_folder, app_paths)
+	shutil.copyfile(MIC_SPEAKER_SCRIPT_PATH, os.path.join(tools_folder, MIC_SPEAKER_SCRIPT))
 	if battery:
 		_stage_battery(staging)
 	return installer
@@ -135,13 +181,12 @@ def write_iso_image(staging, image_path):
 	return image_path
 
 
-def build_payload_iso(image_path, unattend_options, virtio_iso, guest_tools_iso, nvda_installer=None, battery=True):
-	"""Write the complete setup disc: drivers, installers, and an answer file whose first-logon steps install them."""
+def build_payload_iso(image_path, unattend_options, virtio_iso, guest_tools_iso, app_paths, start_screen_reader=None, battery=True):
+	"""Write the complete setup disc: drivers, apps, and an answer file whose first-logon steps install them."""
 	with tempfile.TemporaryDirectory(prefix="wn-payload-") as staging:
-		extra_tools = [nvda_installer] if nvda_installer else []
-		guest_tools_name = stage_payload(staging, virtio_iso, guest_tools_iso, extra_tools, battery)
-		nvda_name = os.path.basename(nvda_installer) if nvda_installer else None
-		commands = tuple(setup_commands(guest_tools_name, nvda_name, battery, unattend_options.num_lock_off))
+		guest_tools_name = stage_payload(staging, virtio_iso, guest_tools_iso, app_paths, battery)
+		app_files = {name: os.path.basename(path) for name, path in app_paths.items()}
+		commands = tuple(setup_commands(guest_tools_name, app_files, start_screen_reader, battery, unattend_options.num_lock_off))
 		answer_file = build_unattend(dataclasses.replace(unattend_options, first_logon_commands=commands))
 		with open(os.path.join(staging, ANSWER_FILE_NAME), "wb") as output:
 			output.write(answer_file)

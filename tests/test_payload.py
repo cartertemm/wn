@@ -3,11 +3,14 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
+from unittest import mock
 
 from wn.payload import (
 	PayloadError,
 	VOLUME_NAME,
 	build_payload_iso,
+	clone_file,
 	mounted,
 	stage_payload,
 	write_iso_image,
@@ -56,38 +59,42 @@ class PayloadImageTests(unittest.TestCase):
 		self.nvda = os.path.join(root, "nvda_2026.3.1.exe")
 		write_file(self.nvda, b"nvda")
 		self.staging = os.path.join(root, "staging")
+		self.notepad2_zip = os.path.join(root, "notepad2_4.2.25_x64.zip")
+		with zipfile.ZipFile(self.notepad2_zip, "w") as archive:
+			archive.writestr("Notepad2.exe", b"notepad2")
+			archive.writestr("Notepad2.ini", b"[Settings]")
 
 	def test_stage_layout(self):
-		guest_tools_name = stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, [self.nvda])
+		guest_tools_name = stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"nvda": self.nvda})
 		self.assertEqual(guest_tools_name, "utm-guest-tools-0.1.271.exe")
 		listing = sorted(os.path.relpath(os.path.join(folder, name), self.staging) for folder, _, names in os.walk(self.staging) for name in names)
-		expected = [os.path.join("tools", "nvda_2026.3.1.exe"), os.path.join("tools", "utm-guest-tools-0.1.271.exe"), os.path.join("tools", "hide-mic-speaker.ps1"), PAYLOAD_TAG.replace("\\", os.sep)]
+		expected = [os.path.join("tools", "apps", "nvda", "nvda_2026.3.1.exe"), os.path.join("tools", "utm-guest-tools-0.1.271.exe"), os.path.join("tools", "hide-mic-speaker.ps1"), PAYLOAD_TAG.replace("\\", os.sep)]
 		expected += [os.path.join("virtio", driver, "w11", "ARM64", driver.lower() + ".inf") for driver in FIRST_LOGON_DRIVERS]
 		expected += [os.path.join(WINPE_DRIVER_FOLDER, driver, driver.lower() + ".inf") for driver in SETUP_DRIVERS]
 		expected += [os.path.join("efi", name) for name in ("wn-acpi.efi", "install-wn-acpi.ps1", "install-wn-battery-notify.ps1", "wn-battery-notify.cs")]
 		self.assertEqual(listing, sorted(expected))
 
 	def test_battery_files_match_repo(self):
-		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, [])
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {})
 		for name, repo_path in (("wn-acpi.efi", ("wn", "efi", "wn-acpi.efi")), ("install-wn-acpi.ps1", ("wn", "guest", "install-wn-acpi.ps1")), ("install-wn-battery-notify.ps1", ("wn", "guest", "install-wn-battery-notify.ps1")), ("wn-battery-notify.cs", ("wn", "guest", "wn-battery-notify.cs"))):
 			with open(os.path.join(self.staging, "efi", name), "rb") as staged, open(os.path.join(REPO_ROOT, *repo_path), "rb") as source:
 				self.assertEqual(staged.read(), source.read(), name)
 
 	def test_stage_without_battery(self):
-		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, [], battery=False)
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {}, battery=False)
 		self.assertFalse(os.path.exists(os.path.join(self.staging, "efi")))
 
 	def test_staging_can_be_deleted(self):
-		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, [self.nvda])
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"nvda": self.nvda})
 		shutil.rmtree(self.staging)
 		self.assertFalse(os.path.exists(self.staging))
 
 	def test_missing_guest_tools_installer(self):
 		with self.assertRaises(PayloadError):
-			stage_payload(self.staging, self.virtio_iso, self.virtio_iso, [])
+			stage_payload(self.staging, self.virtio_iso, self.virtio_iso, {})
 
 	def test_iso_round_trip(self):
-		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, [self.nvda])
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"nvda": self.nvda})
 		write_file(os.path.join(self.staging, "autounattend.xml"), b"<unattend/>")
 		image = os.path.join(self.directory.name, "payload.iso")
 		write_iso_image(self.staging, image)
@@ -99,26 +106,27 @@ class PayloadImageTests(unittest.TestCase):
 		with mounted(image) as mount_point:
 			with open(os.path.join(mount_point, "autounattend.xml"), "rb") as answer_file:
 				self.assertEqual(answer_file.read(), b"<unattend/>")
-			with open(os.path.join(mount_point, "tools", "nvda_2026.3.1.exe"), "rb") as nvda:
+			with open(os.path.join(mount_point, "tools", "apps", "nvda", "nvda_2026.3.1.exe"), "rb") as nvda:
 				self.assertEqual(nvda.read(), b"nvda")
 			self.assertTrue(os.path.isdir(os.path.join(mount_point, WINPE_DRIVER_FOLDER, "NetKVM")))
 
 	def test_build_payload_iso(self):
 		image = os.path.join(self.directory.name, "wnsetup.iso")
-		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, self.nvda)
+		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, {"nvda": self.nvda}, "nvda")
 		with mounted(image) as mount_point:
 			with open(os.path.join(mount_point, "autounattend.xml"), "rb") as answer_file:
 				root = ET.fromstring(answer_file.read())
-			self.assertTrue(os.path.exists(os.path.join(mount_point, "tools", "nvda_2026.3.1.exe")))
+			self.assertTrue(os.path.exists(os.path.join(mount_point, "tools", "apps", "nvda", "nvda_2026.3.1.exe")))
 		command_lines = [element.text for element in root.iter("{urn:schemas-microsoft-com:unattend}CommandLine")]
 		self.assertTrue(any("utm-guest-tools-0.1.271.exe /S" in line for line in command_lines))
-		self.assertTrue(any("nvda_2026.3.1.exe --install-silent" in line for line in command_lines))
+		self.assertTrue(any("apps\\nvda\\nvda_2026.3.1.exe --install-silent" in line for line in command_lines))
+		self.assertTrue(any("nvda_nvda_v1" in line for line in command_lines))
 		self.assertTrue(any("efi\\install-wn-acpi.ps1" in line for line in command_lines))
 		self.assertTrue(any("efi\\install-wn-battery-notify.ps1" in line for line in command_lines))
 
 	def test_build_payload_iso_without_battery(self):
 		image = os.path.join(self.directory.name, "wnsetup.iso")
-		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, None, battery=False)
+		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, {}, battery=False)
 		with mounted(image) as mount_point:
 			with open(os.path.join(mount_point, "autounattend.xml"), "rb") as answer_file:
 				root = ET.fromstring(answer_file.read())
@@ -128,18 +136,52 @@ class PayloadImageTests(unittest.TestCase):
 
 	def test_build_payload_iso_with_num_lock_off(self):
 		image = os.path.join(self.directory.name, "wnsetup.iso")
-		build_payload_iso(image, UnattendOptions(username="carter", num_lock_off=True), self.virtio_iso, self.guest_tools_iso, None)
+		build_payload_iso(image, UnattendOptions(username="carter", num_lock_off=True), self.virtio_iso, self.guest_tools_iso, {})
 		with mounted(image) as mount_point:
 			with open(os.path.join(mount_point, "autounattend.xml"), "rb") as answer_file:
 				root = ET.fromstring(answer_file.read())
 		command_lines = [element.text for element in root.iter("{urn:schemas-microsoft-com:unattend}CommandLine")]
 		self.assertTrue(any("HKCU\\Control Panel\\Keyboard" in line for line in command_lines))
 
-	def test_build_payload_iso_without_nvda(self):
+	def test_build_payload_iso_without_apps(self):
 		image = os.path.join(self.directory.name, "wnsetup.iso")
-		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, None)
+		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, {})
 		with mounted(image) as mount_point:
 			self.assertEqual(sorted(os.listdir(os.path.join(mount_point, "tools"))), ["hide-mic-speaker.ps1", "utm-guest-tools-0.1.271.exe"])
+
+	def test_zip_app_is_extracted(self):
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"notepad2": self.notepad2_zip})
+		folder = os.path.join(self.staging, "tools", "apps", "notepad2")
+		self.assertEqual(sorted(os.listdir(folder)), ["Notepad2.exe", "Notepad2.ini"])
+		with open(os.path.join(folder, "Notepad2.exe"), "rb") as program:
+			self.assertEqual(program.read(), b"notepad2")
+
+	def test_zip_with_windows_separators_and_a_top_folder_is_flattened(self):
+		debloat_zip = os.path.join(self.directory.name, "Win11Debloat.zip")
+		with zipfile.ZipFile(debloat_zip, "w") as archive:
+			archive.writestr("Win11Debloat-2026.10.30\\Assets\\", b"")
+			archive.writestr("Win11Debloat-2026.10.30\\Win11Debloat.ps1", b"script")
+			archive.writestr("Win11Debloat-2026.10.30\\Config\\Apps.json", b"{}")
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"debloat": debloat_zip})
+		folder = os.path.join(self.staging, "tools", "apps", "debloat")
+		with open(os.path.join(folder, "Win11Debloat.ps1"), "rb") as script:
+			self.assertEqual(script.read(), b"script")
+		self.assertTrue(os.path.exists(os.path.join(folder, "Config", "Apps.json")))
+
+	def test_zip_with_a_path_outside_its_folder_is_refused(self):
+		bad_zip = os.path.join(self.directory.name, "bad.zip")
+		with zipfile.ZipFile(bad_zip, "w") as archive:
+			archive.writestr("..\\evil.exe", b"evil")
+		with self.assertRaises(PayloadError):
+			stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"bad": bad_zip})
+
+	def test_other_app_is_cloned(self):
+		with mock.patch("wn.payload.clone_file", wraps=clone_file) as clone:
+			stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"nvda": self.nvda})
+		destination = os.path.join(self.staging, "tools", "apps", "nvda", "nvda_2026.3.1.exe")
+		clone.assert_called_once_with(self.nvda, destination)
+		with open(destination, "rb") as installer:
+			self.assertEqual(installer.read(), b"nvda")
 
 	def test_refuses_existing_image(self):
 		image = os.path.join(self.directory.name, "payload.iso")

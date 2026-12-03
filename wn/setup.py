@@ -18,7 +18,7 @@ from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_
 from wn.downloads import BYTES_PER_GB, CACHE_FILE_NAME, DEFAULT_DOWNLOADS_DIR, WINDOWS_ROLE, fetch_all, verified_roles
 from wn.errors import WnError
 from wn.invocation import wn_command
-from wn.payload import BATTERY_DRIVER, build_payload_iso
+from wn.payload import BATTERY_DRIVER, build_payload_iso, clone_file
 from wn.qcow2 import create_empty_qcow2
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import looks_drawn, take_screendump
@@ -94,6 +94,7 @@ class SetupOptions:
 	disk_gib: int = DEFAULT_DISK_GIB
 	headless: bool = False
 	software: Tuple[str, ...] = (SOFTWARE_NVDA,)
+	start_screen_reader: Optional[str] = None
 	edition: str = DEFAULT_EDITION
 	mac_address: Optional[str] = None
 	battery: bool = True
@@ -115,12 +116,6 @@ def directory_file_bytes(path, skip_names=frozenset()):
 		return 0
 	with os.scandir(path) as entries:
 		return sum(entry.stat().st_size for entry in entries if entry.is_file() and entry.name not in skip_names)
-
-
-def clone_file(source, destination, run=subprocess.run):
-	"""Copy with an APFS clone, which takes no space until either file changes. Fall back to a plain copy."""
-	if run(["cp", "-c", source, destination], capture_output=True).returncode != 0:
-		shutil.copyfile(source, destination)
 
 
 def running_vm_names(backend):
@@ -281,7 +276,7 @@ class Installer:
 			create_empty_qcow2(os.path.join(data, DISK_IMAGE), options.disk_gib)
 			clone_file(downloads.windows_iso, os.path.join(data, WINDOWS_ISO_IMAGE))
 			self.report("Building the setup disc (answer file, drivers, guest tools{})".format("".join(", " + app.label for app in apps_named(downloads.apps))))
-			self.build_payload(os.path.join(data, PAYLOAD_IMAGE), self.unattend_options(), downloads.virtio_iso, downloads.guest_tools_iso, downloads.apps.get(SOFTWARE_NVDA), battery=options.battery)
+			self.build_payload(os.path.join(data, PAYLOAD_IMAGE), self.unattend_options(), downloads.virtio_iso, downloads.guest_tools_iso, downloads.apps, options.start_screen_reader, battery=options.battery)
 		except BaseException as error:
 			shutil.rmtree(self.bundle, ignore_errors=True)
 			if isinstance(error, OSError):
