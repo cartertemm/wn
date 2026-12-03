@@ -75,6 +75,11 @@ class SetupError(WnError):
 	"""Raised when wn setup cannot create or install the VM."""
 
 
+class IsoReadError(SetupError):
+	def __init__(self, path, error):
+		super().__init__("cannot read the ISO {}: {}".format(path, error.strerror))
+
+
 @dataclasses.dataclass(frozen=True)
 class SetupOptions:
 	name: str
@@ -229,7 +234,10 @@ class Installer:
 		cached = self.reusable_download_bytes()
 		pinned_iso = EDITIONS[self.options.edition].pinned_iso
 		if self.options.iso:
-			iso_bytes = os.path.getsize(self.options.iso)
+			try:
+				iso_bytes = os.path.getsize(self.options.iso)
+			except OSError as error:
+				raise IsoReadError(self.options.iso, error) from None
 		else:
 			iso_bytes = pinned_iso.size if pinned_iso else MICROSOFT_ISO_SPACE_BYTES
 		download_bytes = OTHER_DOWNLOADS_SPACE_BYTES + (0 if self.options.iso else iso_bytes)

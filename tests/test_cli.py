@@ -1,4 +1,5 @@
 import dataclasses
+import errno
 import hashlib
 import io
 import json
@@ -1955,6 +1956,26 @@ class SetupCommandTests(CLITestCase):
 			exit_code, options, stdout, stderr = self.run_setup("--yes", "--iso", iso)
 		self.assertEqual((exit_code, stderr, stdout), (0, "", "Checking the SHA256 of {}\n".format(iso)))
 		self.assertEqual((options.edition, options.iso), ("Pro", iso))
+
+	def assert_iso_read_error(self, iso, result):
+		exit_code, options, _, stderr = result
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertEqual(stderr, "wn: error: cannot read the ISO {}: Input/output error\n".format(iso))
+
+	def test_iso_that_cannot_be_hashed_for_its_pinned_edition_gives_an_error(self):
+		iso = self.write_iso()
+		with mock.patch("wn.cli.sha256_of_file", side_effect=OSError(errno.EIO, "Input/output error")):
+			self.assert_iso_read_error(iso, self.run_setup("--yes", "--edition", LTSC, "--iso", iso))
+
+	def test_iso_that_cannot_be_hashed_for_a_consumer_edition_gives_an_error(self):
+		iso = self.write_iso()
+		with self.pin_ltsc_iso(b"my windows iso"), mock.patch("wn.cli.sha256_of_file", side_effect=OSError(errno.EIO, "Input/output error")):
+			self.assert_iso_read_error(iso, self.run_setup("--yes", "--iso", iso))
+
+	def test_iso_whose_size_cannot_be_read_gives_an_error(self):
+		iso = self.write_iso()
+		with mock.patch("wn.cli.os.path.getsize", side_effect=OSError(errno.EIO, "Input/output error")):
+			self.assert_iso_read_error(iso, self.run_setup("--yes", "--iso", iso))
 
 	def test_without_iso_the_option_is_none(self):
 		_, options, _, _ = self.run_setup("--yes", "--edition", LTSC)

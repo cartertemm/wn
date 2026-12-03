@@ -24,7 +24,7 @@ from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, se
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, SetupOptions, check_new_vm_name, check_no_running_vms
+from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
@@ -673,18 +673,32 @@ def _check_iso(path):
 		with open(path, "rb"):
 			pass
 	except OSError as error:
-		raise WnError("cannot read the ISO {}: {}".format(path, error.strerror)) from None
+		raise IsoReadError(path, error) from None
 	return path
+
+
+def _iso_size(iso):
+	try:
+		return os.path.getsize(iso)
+	except OSError as error:
+		raise IsoReadError(iso, error) from None
+
+
+def _iso_sha256(context, iso):
+	context.print("Checking the SHA256 of {}".format(iso))
+	try:
+		return sha256_of_file(iso)
+	except OSError as error:
+		raise IsoReadError(iso, error) from None
 
 
 def _pinned_edition_of(context, iso):
 	"""Return the edition whose pinned ISO is ``iso``, or None. Only a file with a pinned ISO's size is hashed."""
-	size = os.path.getsize(iso)
+	size = _iso_size(iso)
 	candidates = [name for name, edition in EDITIONS.items() if edition.pinned_iso is not None and edition.pinned_iso.size == size]
 	if not candidates:
 		return None
-	context.print("Checking the SHA256 of {}".format(iso))
-	found = sha256_of_file(iso)
+	found = _iso_sha256(context, iso)
 	return next((name for name in candidates if EDITIONS[name].pinned_iso.sha256 == found), None)
 
 
@@ -700,8 +714,7 @@ def _confirm_iso(context, iso, edition):
 			return True
 		context.print("Warning: {} is the {} ISO. It does not have {}, so Windows Setup will fail. To install {}, add --edition '{}'.".format(iso, iso_edition, EDITIONS[edition].image_name, iso_edition, iso_edition))
 		return _confirm_use_anyway(context)
-	context.print("Checking the SHA256 of {}".format(iso))
-	found = sha256_of_file(iso)
+	found = _iso_sha256(context, iso)
 	if found == pinned_iso.sha256:
 		return True
 	context.print("Warning: {} is not the {} ISO that wn expects. Windows Setup may fail or install another edition.".format(iso, edition))

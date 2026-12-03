@@ -595,6 +595,12 @@ class FailureTests(InstallerTestCase):
 		with self.space_constants():
 			self.assert_space_needed(40 + 940 + len(b"windows"), iso=self.windows_iso)
 
+	def test_space_with_a_missing_iso_gives_an_error(self):
+		missing = os.path.join(self.directory.name, "missing.iso")
+		with self.assertRaises(SetupError) as context:
+			self.installer(iso=missing).check_free_space()
+		self.assertEqual(str(context.exception), "cannot read the ISO {}: No such file or directory".format(missing))
+
 	def write_verified_download(self, name, role, size):
 		downloads_dir = os.path.join(self.directory.name, "downloads")
 		os.makedirs(downloads_dir, exist_ok=True)
