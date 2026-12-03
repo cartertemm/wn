@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from typing import Optional, Tuple
+from typing import Mapping, Optional, Tuple
 
 from wn.errors import WnError
 
@@ -105,6 +105,7 @@ class _Source:
 	file_name: str
 	sha256: str
 	size: Optional[int] = None
+	headers: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -252,6 +253,10 @@ def _safe_file_name(name):
 	if file_name in ("", ".", "..") or "/" in file_name or "\\" in file_name:
 		raise DownloadError("refusing unsafe file name {!r}".format(name))
 	return file_name
+
+
+def _url_file_name(url):
+	return _safe_file_name(urllib.parse.urlsplit(url).path.split("/")[-1])
 
 
 def _format_size(byte_count, unit_bytes):
@@ -446,6 +451,17 @@ def _nvda_source(http):
 	return _Source(NVDA_INSTALLER_URL.format(version=version), file_name, asset_sha256)
 
 
+@dataclasses.dataclass(frozen=True)
+class Url:
+	"""A fixed link checked against a fixed SHA256. ``headers`` are sent with the request."""
+	url: str
+	sha256: str
+	headers: Optional[Mapping[str, str]] = None
+
+	def resolve(self, http):
+		return _Source(self.url, _url_file_name(self.url), self.sha256, headers=self.headers or {})
+
+
 def sha256_of_file(path):
 	digest = hashlib.sha256()
 	with open(path, "rb") as file:
@@ -544,7 +560,7 @@ class _Fetcher:
 		part_path = path + PART_SUFFIX
 		digest = hashlib.sha256()
 		try:
-			with self._http.open(source.url) as response, _disk_write(label, part_path, open, part_path, "wb") as part_file:
+			with self._http.open(source.url, source.headers) as response, _disk_write(label, part_path, open, part_path, "wb") as part_file:
 				length = response.headers.get("Content-Length")
 				progress = Progress(label, int(length) if length and length.isdigit() else None, self._report)
 				done_bytes = 0

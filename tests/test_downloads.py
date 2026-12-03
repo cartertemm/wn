@@ -21,6 +21,7 @@ from wn.downloads import (
 	Downloads,
 	PinnedIso,
 	ShareTools,
+	Url,
 	ZipMember,
 	extract_verified_member,
 	fetch_all,
@@ -234,6 +235,28 @@ class ParserTests(unittest.TestCase):
 		self.assertTrue(issubclass(DownloadError, WnError))
 
 
+FIXED_URL = "https://downloads.example.invalid/tools/fixed_1.0.zip"
+FIXED_NAME = "fixed_1.0.zip"
+FIXED_DATA = b"fixed" * 1000
+FIXED_REFERER = "https://example.invalid/"
+
+
+class SourceTests(unittest.TestCase):
+	def setUp(self):
+		self.opener = FakeOpener()
+		self.http = downloads._Http(self.opener)
+
+	def test_url_source_takes_the_file_name_from_the_link(self):
+		source = Url(FIXED_URL, sha256_of(FIXED_DATA)).resolve(self.http)
+		self.assertEqual(source, downloads._Source(FIXED_URL, FIXED_NAME, sha256_of(FIXED_DATA)))
+		self.assertEqual(source.headers, {})
+		self.assertEqual(self.opener.requests, [])
+
+	def test_url_source_keeps_its_headers(self):
+		source = Url(FIXED_URL, sha256_of(FIXED_DATA), {"Referer": FIXED_REFERER}).resolve(self.http)
+		self.assertEqual(source.headers, {"Referer": FIXED_REFERER})
+
+
 class FetchTestCase(unittest.TestCase):
 	def setUp(self):
 		self.directory = tempfile.TemporaryDirectory()
@@ -442,6 +465,25 @@ class FetchAllTests(FetchTestCase):
 
 	def test_default_directory_is_application_support(self):
 		self.assertEqual(downloads.DEFAULT_DOWNLOADS_DIR, os.path.join("~", "Library", "Application Support", "wn", "downloads"))
+
+
+class HeaderTests(FetchTestCase):
+	def test_download_sends_the_source_headers(self):
+		seen = []
+		original_open = self.opener.open
+
+		def recording_open(request, timeout=None):
+			seen.append((request.full_url, request.get_header("Referer")))
+			return original_open(request, timeout)
+
+		self.opener.routes[FIXED_URL] = FIXED_DATA
+		os.makedirs(self.downloads_dir)
+		http = downloads._Http(recording_open)
+		fetcher = downloads._Fetcher(self.downloads_dir, http, self.lines.append)
+		path = fetcher.ensure("app_fixed", "Fixed", Url(FIXED_URL, sha256_of(FIXED_DATA), {"Referer": FIXED_REFERER}).resolve(http))
+		self.assertEqual(seen, [(FIXED_URL, FIXED_REFERER)])
+		self.assertEqual(path, self.path(FIXED_NAME))
+		self.assertEqual(self.read(FIXED_NAME), FIXED_DATA)
 
 
 LTSC_ISO_DATA = b"ltsc" * 50000
