@@ -80,7 +80,7 @@ APPS = (
 		label="Notepad2 by Flo's Freeware",
 		source=Url(NOTEPAD2_URL, NOTEPAD2_SHA256),
 		commands=(
-			'xcopy {{dir}} "{}" /E /I /Y'.format(NOTEPAD2_FOLDER),
+			'xcopy {dir} "' + NOTEPAD2_FOLDER + '" /E /I /Y',
 			r'cmd /c reg add "{}" /v Debugger /t REG_SZ /d "\"{}\" /z" /f'.format(NOTEPAD_IFEO_KEY, NOTEPAD2_EXE),
 		),
 	),

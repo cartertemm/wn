@@ -141,7 +141,8 @@ def _logged(command):
 def _app_command(app, file_name, command):
 	"""Fill in ``{dir}`` and ``{file}``. Log the command unless it redirects its own output, and run it on the payload drive when it uses a file from there."""
 	uses_disc = "{dir}" in command or "{file}" in command
-	filled = command.format(dir="%d:\\{}\\{}\\{}".format(TOOLS_FOLDER, APPS_FOLDER, app.name), file=file_name)
+	folder = "%d:\\{}\\{}\\{}".format(TOOLS_FOLDER, APPS_FOLDER, app.name)
+	filled = command.replace("{dir}", folder).replace("{file}", file_name)
 	if ">" not in filled:
 		filled = _logged(filled)
 	return _on_payload_drive(filled) if uses_disc else filled

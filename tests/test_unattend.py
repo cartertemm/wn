@@ -3,13 +3,15 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from wn.downloads import IOT_ENTERPRISE_LTSC_ISO
+from wn.apps import App
+from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, Url
 from wn.unattend import (
 	EDITIONS,
 	PAYLOAD_TAG,
 	SETUP_DRIVERS,
 	UnattendError,
 	UnattendOptions,
+	_app_command,
 	build_unattend,
 	computer_name_for,
 	mac_time_zone,
@@ -398,6 +400,11 @@ class SetupCommandTests(unittest.TestCase):
 	def test_zip_app_commands_use_the_app_folder(self):
 		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})
 		self.assertIn(PAYLOAD_LOOP + 'xcopy %d:\\tools\\apps\\notepad2 "C:\\Program Files\\Notepad2" /E /I /Y' + LOG, commands)
+
+	def test_app_command_keeps_literal_braces(self):
+		app = App(name="braces", label="Braces", source=Url("https://example.com/braces.exe", "0" * 64), commands=())
+		command = _app_command(app, "braces.exe", 'powershell -Command "& { {dir}\\{file} }" {GUID}')
+		self.assertIn('"& { %d:\\tools\\apps\\braces\\braces.exe }" {GUID}', command)
 
 	def test_apps_run_in_catalog_order(self):
 		commands = setup_commands(GUEST_TOOLS, dict(reversed(list(ALL_APP_FILES.items()))), "jaws")
