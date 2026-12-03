@@ -1918,6 +1918,44 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual((options.edition, options.iso), ("Pro", iso))
 		sha256_of_file.assert_not_called()
 
+	def pin_ltsc_iso(self, data):
+		pinned_iso = dataclasses.replace(EDITION_TABLE[LTSC].pinned_iso, sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+		return mock.patch.dict("wn.cli.EDITIONS", {LTSC: dataclasses.replace(EDITION_TABLE[LTSC], pinned_iso=pinned_iso)})
+
+	def assert_ltsc_iso_for_pro_shown(self, iso, stdout):
+		self.assertIn("Checking the SHA256 of {}\nWarning: {} is the IoT Enterprise LTSC ISO. It does not have Windows 11 Pro, so Windows Setup will fail. To install IoT Enterprise LTSC, add --edition 'IoT Enterprise LTSC'.\n".format(iso, iso), stdout)
+
+	def test_ltsc_iso_for_the_default_edition_warns_and_continues_with_yes_flag(self):
+		iso = self.write_iso()
+		with self.pin_ltsc_iso(b"my windows iso"):
+			exit_code, options, stdout, stderr = self.run_setup("--yes", "--iso", iso)
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual((options.edition, options.iso), ("Pro", iso))
+		self.assert_ltsc_iso_for_pro_shown(iso, stdout)
+		self.assertNotIn("Use this ISO anyway?", stdout)
+
+	def test_ltsc_iso_for_a_consumer_edition_stops_after_no(self):
+		iso = self.write_iso()
+		with self.pin_ltsc_iso(b"my windows iso"):
+			exit_code, options, stdout, stderr = self.run_setup("--iso", iso, answers="\n" * 9 + "n\n", stdin_type=TerminalInput)
+		self.assertEqual((exit_code, options, stderr), (1, None, ""))
+		self.assert_ltsc_iso_for_pro_shown(iso, stdout)
+		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: setup was canceled. No VM was created\n"), stdout)
+
+	def test_ltsc_iso_for_a_consumer_edition_without_a_terminal_asks_for_yes(self):
+		iso = self.write_iso()
+		with self.pin_ltsc_iso(b"my windows iso"):
+			exit_code, options, _, stderr = self.run_setup("--iso", iso, answers="\n" * 9, stdin_type=io.StringIO)
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertEqual(stderr, "wn: error: cannot ask whether to use this ISO because input is not a terminal. Add --yes to use it anyway\n")
+
+	def test_iso_with_the_ltsc_size_but_another_hash_continues_for_a_consumer_edition(self):
+		iso = self.write_iso(b"other iso data")
+		with self.pin_ltsc_iso(b"my windows iso"):
+			exit_code, options, stdout, stderr = self.run_setup("--yes", "--iso", iso)
+		self.assertEqual((exit_code, stderr, stdout), (0, "", "Checking the SHA256 of {}\n".format(iso)))
+		self.assertEqual((options.edition, options.iso), ("Pro", iso))
+
 	def test_without_iso_the_option_is_none(self):
 		_, options, _, _ = self.run_setup("--yes", "--edition", LTSC)
 		self.assertIsNone(options.iso)

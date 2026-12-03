@@ -677,10 +677,29 @@ def _check_iso(path):
 	return path
 
 
+def _pinned_edition_of(context, iso):
+	"""Return the edition whose pinned ISO is ``iso``, or None. Only a file with a pinned ISO's size is hashed."""
+	size = os.path.getsize(iso)
+	candidates = [name for name, edition in EDITIONS.items() if edition.pinned_iso is not None and edition.pinned_iso.size == size]
+	if not candidates:
+		return None
+	context.print("Checking the SHA256 of {}".format(iso))
+	found = sha256_of_file(iso)
+	return next((name for name in candidates if EDITIONS[name].pinned_iso.sha256 == found), None)
+
+
+def _confirm_use_anyway(context):
+	return context.arguments.yes or _confirm(context, "Use this ISO anyway?", "cannot ask whether to use this ISO because input is not a terminal. Add --yes to use it anyway")
+
+
 def _confirm_iso(context, iso, edition):
 	pinned_iso = EDITIONS[edition].pinned_iso
 	if pinned_iso is None:
-		return True
+		iso_edition = _pinned_edition_of(context, iso)
+		if iso_edition is None:
+			return True
+		context.print("Warning: {} is the {} ISO. It does not have {}, so Windows Setup will fail. To install {}, add --edition '{}'.".format(iso, iso_edition, EDITIONS[edition].image_name, iso_edition, iso_edition))
+		return _confirm_use_anyway(context)
 	context.print("Checking the SHA256 of {}".format(iso))
 	found = sha256_of_file(iso)
 	if found == pinned_iso.sha256:
@@ -688,7 +707,7 @@ def _confirm_iso(context, iso, edition):
 	context.print("Warning: {} is not the {} ISO that wn expects. Windows Setup may fail or install another edition.".format(iso, edition))
 	context.print("Expected SHA256: {}".format(pinned_iso.sha256))
 	context.print("Found SHA256:    {}".format(found))
-	return context.arguments.yes or _confirm(context, "Use this ISO anyway?", "cannot ask whether to use this ISO because input is not a terminal. Add --yes to use it anyway")
+	return _confirm_use_anyway(context)
 
 
 class Prompter:
