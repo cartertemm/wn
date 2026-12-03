@@ -126,7 +126,9 @@ Control and Option together capture or release the keyboard.
 
 If you prefer to grab the Mac keyboard directly, or use the VM headless, run
 `wn grab`. Press Control, Option, and Command together to release or
-grab the keyboard.
+grab the keyboard. While the keyboard is grabbed, Caps Lock reaches Windows
+as a normal key press and release, so NVDA can use it as its modifier key.
+The Mac's Caps Lock light and state do not change during the grab.
 
 ## Multiple VMs
 
