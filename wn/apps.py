@@ -67,13 +67,13 @@ APPS = (
 		name="winget",
 		label="Winget",
 		source=GitHubAsset("asheroto", "winget-install", "winget-install.ps1"),
-		commands=(r"powershell -ExecutionPolicy Bypass -File {dir}\{file} -Force",),
+		commands=(r"powershell -ExecutionPolicy Bypass -File {dir}\{file} -Force <nul",),
 	),
 	App(
 		name="scoop",
 		label="Scoop",
 		source=Url(SCOOP_INSTALLER_URL, SCOOP_INSTALLER_SHA256),
-		commands=(r"powershell -ExecutionPolicy Bypass -File {dir}\{file} -RunAsAdmin",),
+		commands=(r"powershell -ExecutionPolicy Bypass -File {dir}\{file} -RunAsAdmin <nul",),
 	),
 	App(
 		name="notepad2",
@@ -94,7 +94,7 @@ APPS = (
 		name="debloat",
 		label="Win11Debloat",
 		source=GitHubAsset("Raphire", "Win11Debloat", "Win11Debloat.zip"),
-		commands=(r"powershell -ExecutionPolicy Bypass -File {dir}\Win11Debloat.ps1 -Silent -RunDefaults",),
+		commands=(r"powershell -ExecutionPolicy Bypass -File {dir}\Win11Debloat.ps1 -Silent -RunDefaults <nul",),
 	),
 )
 APP_NAMES = tuple(app.name for app in APPS)

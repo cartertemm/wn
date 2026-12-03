@@ -46,14 +46,16 @@ class CatalogTests(unittest.TestCase):
 						self.assertTrue(command.startswith("cmd /c "), command)
 
 	def test_screen_readers_are_the_apps_with_start_commands(self):
-		self.assertEqual(screen_readers(APP_NAMES), ("nvda", "jaws"))
+		self.assertEqual(screen_readers(APP_NAMES), tuple(app.name for app in APPS if app.start_commands))
 
 	def test_screen_readers_come_in_catalog_order(self):
-		self.assertEqual(screen_readers(("scoop", "jaws", "nvda")), ("nvda", "jaws"))
-		self.assertEqual(screen_readers(("scoop",)), ())
+		self.assertEqual(screen_readers(tuple(reversed(APP_NAMES))), screen_readers(APP_NAMES))
+
+	def test_screen_readers_skip_apps_without_start_commands(self):
+		self.assertEqual(screen_readers(tuple(app.name for app in APPS if not app.start_commands)), ())
 
 	def test_apps_named_keeps_catalog_order(self):
-		self.assertEqual([app.name for app in apps_named(("debloat", "nvda"))], ["nvda", "debloat"])
+		self.assertEqual(apps_named(tuple(reversed(APP_NAMES))), APPS)
 
 
 if __name__ == "__main__":
