@@ -330,6 +330,12 @@ class SourceTests(unittest.TestCase):
 		self.assertEqual(source, downloads._Source(READER_URL, "Reader2026.2511.4-arm64.exe", sha256_of(READER_DATA)))
 		self.assertEqual(self.opener.requested(winget_manifest_url("2026.999.1")), [])
 
+	def test_winget_manifest_with_a_quoted_url_resolves_to_the_unquoted_url(self):
+		arm64_line = "InstallerUrl: " + READER_URL
+		self.opener.routes[winget_manifest_url(WINGET_VERSION)] = winget_manifest().replace(arm64_line.encode("utf-8"), ('InstallerUrl: "' + READER_URL + '"').encode("utf-8"))
+		source = WingetPackage(WINGET_PACKAGE).resolve(self.http)
+		self.assertEqual(source.url, READER_URL)
+
 	def test_winget_listing_without_versions_raises(self):
 		self.opener.set_json(WINGET_LISTING_URL, [{"name": ".validation", "type": "file"}])
 		with self.assertRaises(DownloadError) as caught:

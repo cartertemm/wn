@@ -412,8 +412,11 @@ def _windows_source(http, edition_id, sha256):
 		"Locale": MICROSOFT_LOCALE,
 		"sessionID": session_id,
 	}), {"Referer": WINDOWS_REFERER}))
-	file_name = _safe_file_name(urllib.parse.urlsplit(link).path.split("/")[-1])
-	return _Source(link, file_name, sha256)
+	return _Source(link, _url_file_name(link), sha256)
+
+
+def _github_asset_source(asset):
+	return _Source(asset["browser_download_url"], _safe_file_name(asset["name"]), parse_github_digest(asset))
 
 
 def _release_asset(release, name):
@@ -429,8 +432,7 @@ def _virtio_source(http):
 	versioned = [asset for asset in isos if VIRTIO_VERSIONED_ISO_PATTERN.match(asset["name"])]
 	if not isos:
 		raise DownloadError("virtio-win release {} has no ISO".format(release.get("tag_name")))
-	asset = (versioned or isos)[0]
-	return _Source(asset["browser_download_url"], _safe_file_name(asset["name"]), parse_github_digest(asset))
+	return _github_asset_source((versioned or isos)[0])
 
 
 def _guest_tools_source(http):
@@ -474,8 +476,7 @@ class GitHubAsset:
 
 	def resolve(self, http):
 		release = http.read_json(GITHUB_LATEST_RELEASE_URL.format(owner=self.owner, repo=self.repo), GITHUB_API_HEADERS)
-		asset = _release_asset(release, self.asset)
-		return _Source(asset["browser_download_url"], _safe_file_name(asset["name"]), parse_github_digest(asset))
+		return _github_asset_source(_release_asset(release, self.asset))
 
 
 def _winget_folder(package_id):
@@ -498,6 +499,7 @@ def _winget_installer(manifest, package_id):
 		if match is None:
 			continue
 		key, value = match.groups()
+		value = value.strip("'\"")
 		if key == "Architecture":
 			current = installers.setdefault(value, {})
 		elif current is not None:
@@ -528,10 +530,10 @@ class Url:
 	"""A fixed link checked against a fixed SHA256. ``headers`` are sent with the request."""
 	url: str
 	sha256: str
-	headers: Optional[Mapping[str, str]] = None
+	headers: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 	def resolve(self, http):
-		return _Source(self.url, _url_file_name(self.url), self.sha256, headers=self.headers or {})
+		return _Source(self.url, _url_file_name(self.url), self.sha256, headers=self.headers)
 
 
 def sha256_of_file(path):
