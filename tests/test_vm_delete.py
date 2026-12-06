@@ -70,6 +70,11 @@ class PlanDeleteTests(DeleteTestCase):
 		touch(launch_agent_path())
 		self.assertEqual(self.labels("Work", in_utm=False), ["the settings for Work in {}".format(config_path())])
 
+	def test_the_agent_stays_for_the_key_map(self):
+		write_config(self.home.name, {"default_vm": "Work", "vms": {"Work": {}}, "keymap": {"caps_lock": "kp_0"}})
+		touch(launch_agent_path())
+		self.assertEqual(self.labels("Work", in_utm=False), ["the settings for Work in {}".format(config_path())])
+
 	def test_other_vms_keep_their_files_and_the_shared_key_lock(self):
 		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {}, "Work": {}}})
 		paths = share_paths()
