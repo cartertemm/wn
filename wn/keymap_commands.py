@@ -3,6 +3,7 @@
 import os
 
 from wn.agent import launch_agent_path, start_stopped_agent
+from wn.appbundle import keymap_executable_path
 from wn.config import REMOVE_SETTING, load_config, update_config_file
 from wn.errors import WnError
 from wn.invocation import wn_command
@@ -24,9 +25,10 @@ def _mapping_line(source, target):
 
 def _save(keymap, output):
 	update_config_file({"keymap": keymap or REMOVE_SETTING})
-	if os.path.exists(launch_agent_path()):
+	installed = os.path.exists(launch_agent_path())
+	if installed:
 		start_stopped_agent(output)
-	else:
+	if not installed or not os.path.exists(keymap_executable_path()):
 		_print(output, INSTALL_HINT.format(wn=wn_command()))
 
 

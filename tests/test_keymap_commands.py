@@ -6,6 +6,7 @@ from unittest import mock
 
 from fakes import pin_wn_command, short_temporary_directory, write_one_vm_config
 from wn.agent import launch_agent_path
+from wn.appbundle import keymap_executable_path
 from wn.cli import main
 
 NUM_LOCK_NOTE = "Keep Num Lock off in Windows, or this key types a digit."
@@ -44,9 +45,12 @@ class KeymapCommandTests(unittest.TestCase):
 		exit_code = main(["keymap"] + list(argv), stdout=stdout, stderr=stderr)
 		return exit_code, stdout.getvalue(), stderr.getvalue()
 
-	def install_agent_file(self):
+	def install_agent_file(self, helper=True):
 		os.makedirs(os.path.dirname(launch_agent_path()))
 		open(launch_agent_path(), "w").close()
+		if helper:
+			os.makedirs(os.path.dirname(keymap_executable_path()))
+			open(keymap_executable_path(), "w").close()
 
 	def test_no_subcommand_prints_help(self):
 		exit_code, stdout, _ = self.run_cli()
@@ -119,6 +123,12 @@ class KeymapCommandTests(unittest.TestCase):
 	def test_missing_agent_prints_install_hint(self):
 		_, stdout, _ = self.run_cli("set", "f1", "esc")
 		self.start_agent.assert_not_called()
+		self.assertIn(INSTALL_HINT, stdout)
+
+	def test_agent_without_keymap_helper_prints_install_hint(self):
+		self.install_agent_file(helper=False)
+		_, stdout, _ = self.run_cli("set", "f1", "esc")
+		self.start_agent.assert_called_once()
 		self.assertIn(INSTALL_HINT, stdout)
 
 	def test_unset_starts_installed_agent(self):
