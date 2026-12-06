@@ -24,9 +24,10 @@ from wn.agent import (
 	OLD_CAMERA_PID_FILE,
 	AgentError,
 	AgentServices,
-	CameraSupervisor,
+	HelperSupervisor,
 	battery_status,
 	camera_pid_file_path,
+	keymap_pid_file_path,
 	install_launch_agent,
 	launch_agent_path,
 	parse_pmset,
@@ -35,7 +36,7 @@ from wn.agent import (
 	run_agent_command,
 	uninstall_launch_agent,
 )
-from wn.appbundle import AppBundleError, app_path, camera_executable_path, executable_path
+from wn.appbundle import AppBundleError, app_path, camera_executable_path, executable_path, keymap_executable_path
 from wn.battery_file import BatteryFile, prepare_battery_file
 from wn.battery_sync import BLOCK_SIZE, decode_block
 from wn.cli import main
@@ -412,7 +413,7 @@ class AgentCommandTests(unittest.TestCase):
 		with mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, stdout, stderr = self.run_cli("start")
 		self.assertEqual((exit_code, stderr), (0, ""))
-		self.assertIn("No VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do\n", stdout)
+		self.assertIn("No VM in the config has battery_sync, camera, clipboard, or shares, and the key map is empty, so the agent has nothing to do\n", stdout)
 		loop.assert_not_called()
 
 	def test_ctrl_c_stops_the_agent_with_exit_code_1(self):
@@ -726,6 +727,10 @@ class BlockingCameraProcess:
 		self.terminated.set()
 
 
+def camera_supervisor(vm_name, command, log, *arguments):
+	return HelperSupervisor(vm_name, command, log, camera_pid_file_path(vm_name), "wn-camera", "camera: ", *arguments)
+
+
 class CameraSupervisorTests(unittest.TestCase):
 	def setUp(self):
 		self.home = tempfile.TemporaryDirectory()
@@ -743,7 +748,7 @@ class CameraSupervisorTests(unittest.TestCase):
 			spawned.append(command)
 			return FakeCameraProcess()
 
-		supervisor = CameraSupervisor("Windows", ["/app/wn-camera", "--socket", "/s.sock"], self.log, popen)
+		supervisor = camera_supervisor("Windows", ["/app/wn-camera", "--socket", "/s.sock"], self.log, popen)
 
 		def wait(seconds):
 			waits.append(seconds)
@@ -758,13 +763,13 @@ class CameraSupervisorTests(unittest.TestCase):
 		self.assertFalse(os.path.exists(camera_pid_file_path("Windows")))
 
 	def test_reports_a_missing_binary_and_tries_again(self):
-		supervisor = CameraSupervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
+		supervisor = camera_supervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
 		supervisor.wait = lambda seconds: supervisor.stopping.set()
 		supervisor.run()
 		self.assertIn("camera: cannot start /missing/wn-camera", self.log.getvalue())
 
 	def test_reports_a_missing_binary_once(self):
-		supervisor = CameraSupervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
+		supervisor = camera_supervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=FileNotFoundError(2, "No such file or directory")))
 		waits = []
 
 		def wait(seconds):
@@ -778,7 +783,7 @@ class CameraSupervisorTests(unittest.TestCase):
 
 	def test_reports_a_missing_binary_again_after_it_ran(self):
 		results = [FileNotFoundError(2, "No such file or directory"), FakeCameraProcess(), FileNotFoundError(2, "No such file or directory")]
-		supervisor = CameraSupervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=results))
+		supervisor = camera_supervisor("Windows", ["/missing/wn-camera"], self.log, mock.Mock(side_effect=results))
 		waits = []
 
 		def wait(seconds):
@@ -791,7 +796,7 @@ class CameraSupervisorTests(unittest.TestCase):
 		self.assertEqual(self.log.getvalue().count("cannot start"), 2)
 
 	def test_stop_sends_sigterm_and_waits(self):
-		supervisor = CameraSupervisor("Windows", ["/bin/sleep", "30"], self.log)
+		supervisor = camera_supervisor("Windows", ["/bin/sleep", "30"], self.log)
 		supervisor.start()
 		deadline = time.monotonic() + 5
 		while agent.camera_pid("Windows") is None and time.monotonic() < deadline:
@@ -808,7 +813,7 @@ class CameraSupervisorTests(unittest.TestCase):
 		self.assertEqual(os.path.basename(camera_pid_file_path("Windows")), "camera-Windows.pid")
 
 	def test_wn_camera_output_lands_in_the_log_with_the_vm_name(self):
-		supervisor = CameraSupervisor("Work", [sys.executable, "-c", "import sys; sys.stderr.write('wn-camera: access: allowed\\n')"], self.log)
+		supervisor = camera_supervisor("Work", [sys.executable, "-c", "import sys; sys.stderr.write('wn-camera: access: allowed\\n')"], self.log)
 		supervisor.wait = lambda seconds: supervisor.stopping.set()
 		supervisor.run()
 		deadline = time.monotonic() + 5
@@ -820,7 +825,7 @@ class CameraSupervisorTests(unittest.TestCase):
 	def test_stop_kills_wn_camera_when_sigterm_is_ignored(self):
 		ready = os.path.join(self.home.name, "ready")
 		script = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nopen({!r}, 'w').close()\ntime.sleep(30)\n".format(ready)
-		supervisor = CameraSupervisor("Windows", [sys.executable, "-c", script], self.log)
+		supervisor = camera_supervisor("Windows", [sys.executable, "-c", script], self.log)
 		supervisor.start()
 		deadline = time.monotonic() + 10
 		while not os.path.exists(ready) and time.monotonic() < deadline:
@@ -830,11 +835,22 @@ class CameraSupervisorTests(unittest.TestCase):
 		self.assertEqual(supervisor.process.returncode, -signal.SIGKILL)
 
 	def test_stop_does_not_fail_when_wn_camera_exits_before_the_signal(self):
-		supervisor = CameraSupervisor("Windows", ["/app/wn-camera"], self.log)
+		supervisor = camera_supervisor("Windows", ["/app/wn-camera"], self.log)
 		supervisor.process = FakeCameraProcess(returncode=None)
 		with mock.patch("wn.agent.os.kill", side_effect=ProcessLookupError(3, "No such process")):
 			supervisor.stop()
 		self.assertTrue(supervisor.stopping.is_set())
+
+	def test_wn_keymap_lines_use_its_label_and_name(self):
+		supervisor = HelperSupervisor("keymap", [sys.executable, "-c", "print('wn-keymap: map on')"], self.log, keymap_pid_file_path(), "wn-keymap")
+		supervisor.wait = lambda seconds: supervisor.stopping.set()
+		supervisor.run()
+		deadline = time.monotonic() + 5
+		while "keymap: wn-keymap: map on\n" not in self.log.getvalue() and time.monotonic() < deadline:
+			time.sleep(0.01)
+		self.assertIn("keymap: wn-keymap: map on\n", self.log.getvalue())
+		self.assertIn("keymap: wn-keymap exited with code 0. Starting it again in 5 s\n", self.log.getvalue())
+		self.assertFalse(os.path.exists(keymap_pid_file_path()))
 
 
 class AgentCameraTests(unittest.TestCase):
@@ -856,7 +872,7 @@ class AgentCameraTests(unittest.TestCase):
 
 	def test_starts_wn_camera_with_the_vm_camera_socket(self):
 		write_one_vm_config(self.home.name, "Win11", vm={"camera": True})
-		with mock.patch("wn.agent.CameraSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop"):
+		with mock.patch("wn.agent.HelperSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop"):
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
 		socket_path = os.path.join(self.home.name, "Library", "Group Containers", "WDNLXAD4W8.com.utmapp.UTM", "wn-Win11-camera.sock")
@@ -865,13 +881,13 @@ class AgentCameraTests(unittest.TestCase):
 		supervisor_class.return_value.stop.assert_called_once_with()
 
 	def test_no_wn_camera_when_the_camera_is_off(self):
-		with mock.patch("wn.agent.CameraSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop"):
+		with mock.patch("wn.agent.HelperSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop"):
 			self.run_cli("start", "--foreground")
 		supervisor_class.assert_not_called()
 
 	def test_camera_only_agent_runs_the_loop_with_no_battery_files(self):
 		write_one_vm_config(self.home.name, vm={"camera": True, "battery_sync": False})
-		with mock.patch("wn.agent.CameraSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop") as loop:
+		with mock.patch("wn.agent.HelperSupervisor") as supervisor_class, mock.patch("wn.agent.run_sync_loop") as loop:
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0)
 		self.assertEqual(loop.call_args.args[0](), {})
@@ -919,7 +935,7 @@ class AgentCameraTests(unittest.TestCase):
 		write_one_vm_config(self.home.name, vm={"battery_sync": False, "qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
 		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
 			stdout = self.run_cli("status")[1]
-		self.assertIn("Running: no\nNo VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do\n", stdout)
+		self.assertIn("Running: no\nNo VM in the config has battery_sync, camera, clipboard, or shares, and the key map is empty, so the agent has nothing to do\n", stdout)
 
 
 class AgentShareTests(unittest.TestCase):
@@ -965,7 +981,7 @@ class AgentShareTests(unittest.TestCase):
 
 	def test_invalid_share_does_not_stop_battery_sync_or_the_camera(self):
 		write_one_vm_config(self.home.name, vm={"camera": True}, shares=[share_item(), share_item(name="Bad", port=1)])
-		with mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.CameraSupervisor") as camera:
+		with mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.HelperSupervisor") as camera:
 			exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0, stderr)
 		loop.assert_called_once()
@@ -983,7 +999,7 @@ class AgentShareTests(unittest.TestCase):
 
 	def test_invalid_vm_does_not_stop_the_other_vms(self):
 		write_config(self.home.name, {"default_vm": "Work", "vms": {"Windows": {"camera": True}, "Work": {"camara": True}}})
-		with mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.CameraSupervisor") as camera:
+		with mock.patch("wn.agent.run_sync_loop") as loop, mock.patch("wn.agent.HelperSupervisor") as camera:
 			exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(camera.call_args.args[0], "Windows")
@@ -1006,7 +1022,7 @@ class AgentShareTests(unittest.TestCase):
 		def loop(*_):
 			os.kill(os.getpid(), signal.SIGTERM)
 			time.sleep(1)
-		with mock.patch("wn.agent.CameraSupervisor") as camera_class, mock.patch("wn.agent.run_sync_loop", side_effect=loop):
+		with mock.patch("wn.agent.HelperSupervisor") as camera_class, mock.patch("wn.agent.run_sync_loop", side_effect=loop):
 			camera_class.return_value.stop.side_effect = lambda: calls.camera_stop()
 			exit_code, _, _ = self.run_cli("start", "--foreground")
 		self.assertEqual(exit_code, 1)
@@ -1123,7 +1139,7 @@ class AgentTwoVMTests(unittest.TestCase):
 
 	def test_runs_one_camera_helper_per_vm(self):
 		self.write_vms({"Windows": {"camera": True}, "Work": {"camera": True}, "Lab": {}})
-		with mock.patch("wn.agent.CameraSupervisor") as camera_class, mock.patch("wn.agent.run_sync_loop"):
+		with mock.patch("wn.agent.HelperSupervisor") as camera_class, mock.patch("wn.agent.run_sync_loop"):
 			self.run_cli("start", "--foreground")
 		self.assertEqual([call.args[0] for call in camera_class.call_args_list], ["Windows", "Work"])
 		self.assertEqual(camera_class.return_value.stop.call_count, 2)
@@ -1136,7 +1152,7 @@ class AgentTwoVMTests(unittest.TestCase):
 			seen.append(list(battery_files()))
 			self.write_vms({"Windows": {}, "Work": {"camera": True}})
 			seen.append(list(battery_files()))
-		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.CameraSupervisor") as camera_class:
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.HelperSupervisor") as camera_class:
 			self.run_cli("start", "--foreground")
 		self.assertEqual(seen, [["Windows"], ["Windows", "Work"]])
 		self.assertEqual(camera_class.call_args.args[0], "Work")
@@ -1150,7 +1166,7 @@ class AgentTwoVMTests(unittest.TestCase):
 			self.write_vms({"Windows": {}})
 			battery_files()
 			stops.append(camera_class.return_value.stop.call_count)
-		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.CameraSupervisor") as camera_class:
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.HelperSupervisor") as camera_class:
 			self.run_cli("start", "--foreground")
 		self.assertEqual(stops, [1])
 
@@ -1187,7 +1203,7 @@ class AgentTwoVMTests(unittest.TestCase):
 		services.start(load_config())
 		self.write_vms({"Windows": {}, "Work": {"camera": True}})
 		camera = mock.Mock()
-		with mock.patch("wn.agent.CameraSupervisor", side_effect=[OSError("boom"), camera]) as camera_class:
+		with mock.patch("wn.agent.HelperSupervisor", side_effect=[OSError("boom"), camera]) as camera_class:
 			for _ in range(3):
 				services.refresh()
 		self.assertEqual(output.getvalue(), "config: cannot apply the config, trying again: boom\n")
@@ -1224,7 +1240,7 @@ class AgentTwoVMTests(unittest.TestCase):
 			seen.append(battery_files())
 			seen.append(camera_class.return_value.stop.call_count)
 			seen.append(battery_files())
-		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.CameraSupervisor") as camera_class:
+		with mock.patch("wn.agent.run_sync_loop", side_effect=loop), mock.patch("wn.agent.HelperSupervisor") as camera_class:
 			exit_code, _, stderr = self.run_cli("start", "--foreground")
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(seen, [{}, 1, {}])
@@ -1290,6 +1306,88 @@ class AgentTwoVMTests(unittest.TestCase):
 	def test_status_with_no_vms(self):
 		write_config(self.home.name, {"vms": {}})
 		self.assertIn("VMs: none in the config\n", self.status())
+
+
+class AgentKeymapTests(unittest.TestCase):
+	def setUp(self):
+		self.home = tempfile.TemporaryDirectory()
+		self.addCleanup(self.home.cleanup)
+		patcher = mock.patch.dict(os.environ, {"HOME": self.home.name})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		patcher = mock.patch("wn.agent.HelperSupervisor", side_effect=lambda *arguments, **_: mock.Mock(arguments=arguments))
+		self.supervisor_class = patcher.start()
+		self.addCleanup(patcher.stop)
+		self.services = AgentServices(io.StringIO())
+
+	def apply(self, keymap):
+		self.services.apply(Config(keymap=keymap))
+		return self.services.keymap
+
+	def test_starts_wn_keymap_with_the_map(self):
+		keymap = self.apply({"caps_lock": "kp_0"})
+		self.assertEqual(keymap.arguments[:2], ("keymap", [keymap_executable_path(), "--map", "0x700000039:0x700000062"]))
+		self.assertEqual(keymap.arguments[3], keymap_pid_file_path())
+		keymap.start.assert_called_once_with()
+
+	def test_no_wn_keymap_when_the_map_is_empty(self):
+		self.assertIsNone(self.apply({}))
+		self.supervisor_class.assert_not_called()
+
+	def test_stops_wn_keymap_when_the_map_becomes_empty(self):
+		keymap = self.apply({"caps_lock": "kp_0"})
+		self.assertIsNone(self.apply({}))
+		keymap.stop.assert_called_once_with()
+
+	def test_starts_wn_keymap_again_when_the_map_changes(self):
+		old = self.apply({"caps_lock": "kp_0"})
+		new = self.apply({"caps_lock": "kp_1"})
+		old.stop.assert_called_once_with()
+		self.assertEqual(new.arguments[1], [keymap_executable_path(), "--map", "0x700000039:0x700000059"])
+		new.start.assert_called_once_with()
+
+	def test_leaves_wn_keymap_alone_when_the_map_does_not_change(self):
+		keymap = self.apply({"caps_lock": "kp_0"})
+		self.assertIs(self.apply({"caps_lock": "kp_0"}), keymap)
+		keymap.stop.assert_not_called()
+		self.assertEqual(self.supervisor_class.call_count, 1)
+
+	def test_stop_stops_wn_keymap(self):
+		keymap = self.apply({"caps_lock": "kp_0"})
+		self.services.stop()
+		keymap.stop.assert_called_once_with()
+		self.assertIsNone(self.services.keymap)
+
+	def test_pid_file(self):
+		self.assertEqual(keymap_pid_file_path(), os.path.join(self.home.name, "Library", "Application Support", "wn", "keymap.pid"))
+
+
+class AgentKeymapStatusTests(unittest.TestCase):
+	def setUp(self):
+		self.home = tempfile.TemporaryDirectory()
+		self.addCleanup(self.home.cleanup)
+		patcher = mock.patch.dict(os.environ, {"HOME": self.home.name})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def status(self, keymap):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())}}, "keymap": keymap})
+		stdout = io.StringIO()
+		with mock.patch("wn.agent.subprocess.run", FakeLaunchctl()):
+			main(["agent", "status"], stdout=stdout, stderr=io.StringIO())
+		return stdout.getvalue()
+
+	def test_no_key_map(self):
+		self.assertIn("Running: no\nKey map: none in the config\nWindows:\n", self.status({}))
+
+	def test_running_wn_keymap(self):
+		os.makedirs(os.path.dirname(keymap_pid_file_path()), exist_ok=True)
+		with open(keymap_pid_file_path(), "w") as pid_file:
+			pid_file.write("{}\n".format(os.getpid()))
+		self.assertIn("Key map: 1 mapping, wn-keymap running, PID {}\nWindows:\n".format(os.getpid()), self.status({"caps_lock": "kp_0"}))
+
+	def test_stopped_wn_keymap(self):
+		self.assertIn("Key map: 2 mappings, wn-keymap stopped\n", self.status({"caps_lock": "kp_0", "pause": "kp_1"}))
 
 
 if __name__ == "__main__":
