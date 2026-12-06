@@ -20,6 +20,8 @@ from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_na
 from wn.downloads import DEFAULT_DOWNLOADS_DIR, sha256_of_file
 from wn.errors import WnError
 from wn.invocation import wn_command
+from wn.keymap import apply_to_keycode_table
+from wn.keymap_commands import KEYMAP_COMMAND, list_mappings, set_mapping, unset_mapping
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
@@ -139,6 +141,7 @@ def build_parser():
 	_add_battery_parser(subcommands, vm_option)
 	_add_share_parsers(subcommands, vm_option, vm_filter)
 	_add_clipboard_parser(subcommands, vm_option)
+	_add_keymap_parser(subcommands)
 	return parser
 
 
@@ -213,6 +216,19 @@ def _add_clipboard_parser(subcommands, vm_option):
 	actions.add_parser("on", parents=[vm_option], help="install wn-clipboard in Windows and start sending the Mac's text. The VM must be running")
 	actions.add_parser("off", parents=[vm_option], help="stop sending the Mac's text and remove wn-clipboard from Windows")
 	actions.add_parser("status", parents=[vm_option], help="show whether Windows is connected")
+
+
+def _add_keymap_parser(subcommands):
+	keymap = subcommands.add_parser(KEYMAP_COMMAND, help="make Mac keys reach the VM as other keys, such as Caps Lock as keypad 0",
+		description="Make Mac keys reach the VM as other keys. The key map works while a UTM window is in front, with the wn agent installed, and in wn grab.")
+	actions = keymap.add_subparsers(dest="keymap_command", metavar="action")
+	actions.add_parser("list", help="show the key mappings")
+	set_parser = actions.add_parser("set", help="map a Mac key to another key")
+	set_parser.add_argument("source", metavar="FROM", help="the Mac key, as a wn key name, such as capslock")
+	set_parser.add_argument("target", metavar="TO", help="the key the VM gets, such as kp_0")
+	unset = actions.add_parser("unset", help="remove the mapping of a Mac key")
+	unset.add_argument("source", metavar="FROM", help="the Mac key, as a wn key name")
+	keymap.set_defaults(keymap_parser=keymap)
 
 
 def _add_mouse_parser(subcommands, vm_option):
@@ -501,7 +517,7 @@ class DryRunQMPClient:
 def _grab_with(context, client):
 	config = context.config
 	arguments = context.arguments
-	keycode_table = keygrab.load_keycode_table(config.keygrab_keycodes or keygrab.default_keycodes_path())
+	keycode_table = apply_to_keycode_table(keygrab.load_keycode_table(config.keygrab_keycodes or keygrab.default_keycodes_path()), config.keymap)
 	keygrab.run_grab(
 		client,
 		config.keygrab_binary or keygrab.build_helper(),
@@ -918,6 +934,18 @@ def run_clipboard(context):
 		commands.status()
 
 
+def run_keymap(context):
+	arguments = context.arguments
+	if arguments.keymap_command == "list":
+		list_mappings(context.stdout)
+	elif arguments.keymap_command == "set":
+		set_mapping(arguments.source, arguments.target, context.stdout)
+	elif arguments.keymap_command == "unset":
+		unset_mapping(arguments.source, context.stdout)
+	else:
+		arguments.keymap_parser.print_help(context.stdout)
+
+
 def run_delete(context):
 	arguments = context.arguments
 	named = arguments.vm is not None or arguments.vm_argument is not None
@@ -992,6 +1020,7 @@ COMMANDS = {
 	LIST_COMMAND: run_list_shares,
 	REMOVE_COMMAND: run_remove_share,
 	CLIPBOARD_COMMAND: run_clipboard,
+	KEYMAP_COMMAND: run_keymap,
 }
 
 

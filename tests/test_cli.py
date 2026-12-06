@@ -715,6 +715,12 @@ class GrabCommandTests(CLITestCase):
 		_, stdout, _ = self.run_cli("grab", "--dry-run")
 		self.assertIn('"meta_r"', stdout)
 
+	def test_keymap_changes_grabbed_keys(self):
+		write_one_vm_config(self.home.name, keygrab_binary=self.helper_path, keymap={"meta_l": "meta_r"})
+		_, stdout, _ = self.run_cli("grab", "--dry-run")
+		self.assertIn('"meta_r"', stdout)
+		self.assertNotIn('"meta_l"', stdout)
+
 
 OLD_ARGUMENTS = ["-qmp", "tcp:127.0.0.1:4444,server=on,wait=off", "-audiodev", "coreaudio,id=ca0,out.buffer-length=20000", "-device", "intel-hda", "-device", "hda-output,audiodev=ca0"]
 
