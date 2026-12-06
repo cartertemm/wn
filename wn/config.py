@@ -11,6 +11,7 @@ from typing import Dict, Optional, Tuple
 from wn.backends.utm import DEFAULT_UTMCTL_PATH
 from wn.errors import WnError
 from wn.invocation import wn_command
+from wn.keymap import KeymapError, check_keymap
 from wn.shares import CONFIG_DIRECTORY, Share, split_shares
 from wn.text_input import DEFAULT_KEY_DELAY_MS
 from wn.utm_config import QMP_SESSION_SUFFIX
@@ -48,6 +49,7 @@ class Config:
 	shares: Tuple[Share, ...] = ()
 	default_vm: Optional[str] = None
 	vms: Dict[str, VMSettings] = dataclasses.field(default_factory=dict)
+	keymap: Dict[str, str] = dataclasses.field(default_factory=dict)
 
 	def vm(self, name):
 		"""Return the settings of VM ``name``, or the defaults when the config does not list it."""
@@ -64,6 +66,7 @@ FIELD_TYPES = {
 	"shares": (list,),
 	"default_vm": (str, type(None)),
 	"vms": (dict,),
+	"keymap": (dict,),
 }
 VM_FIELD_TYPES = {
 	"camera": (bool,),
@@ -149,6 +152,10 @@ def _validate(path, values):
 	default = values.get("default_vm")
 	if default is not None and default not in values.get("vms", {}):
 		raise ConfigError("{}: default_vm '{}' is not in vms".format(path, default))
+	try:
+		check_keymap(values.get("keymap", {}), path)
+	except KeymapError as error:
+		raise ConfigError(str(error)) from None
 	if "shares" in values:
 		problems = split_shares(path, values["shares"])[1]
 		if problems:
@@ -289,7 +296,9 @@ def remove_vm_settings(name, path=None):
 
 
 def agent_has_work(config):
-	"""Return True when a VM in the config has battery_sync, camera, or clipboard on, or has shares, so the agent has something to serve."""
+	"""Return True when a VM in the config has battery_sync, camera, or clipboard on, or has shares, or the key map is not empty, so the agent has something to serve."""
+	if config.keymap:
+		return True
 	if any(settings.battery_sync or settings.camera or settings.clipboard for settings in config.vms.values()):
 		return True
 	return any(share.vm in config.vms for share in config.shares)

@@ -297,6 +297,22 @@ class ConfigTests(unittest.TestCase):
 		self.assertTrue(agent_has_work(Config(vms={"W": VMSettings(battery_sync=False, camera=True)})))
 		self.assertTrue(agent_has_work(Config(vms={"W": quiet}, shares=(share,))))
 		self.assertFalse(agent_has_work(Config(vms={"X": quiet}, shares=(share,))))
+		self.assertTrue(agent_has_work(Config(keymap={"caps_lock": "kp_0"})))
+
+	def test_keymap_defaults_to_empty(self):
+		self.assertEqual(load_config().keymap, {})
+
+	def test_keymap_is_loaded(self):
+		self.write_config(json.dumps({"keymap": {"caps_lock": "kp_0"}}))
+		self.assertEqual(load_config().keymap, {"caps_lock": "kp_0"})
+
+	def test_bad_keymap_raises_config_error(self):
+		for keymap in ([], {"capslock": "kp_0"}, {"caps_lock": "nokey"}):
+			with self.subTest(keymap=keymap):
+				self.write_config(json.dumps({"keymap": keymap}))
+				for load in (load_config, load_config_skipping_bad_entries):
+					with self.assertRaisesRegex(ConfigError, "keymap"):
+						load()
 
 	def test_shares_default_to_none(self):
 		self.assertEqual(load_config().shares, ())

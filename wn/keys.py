@@ -94,7 +94,7 @@ def _unknown_name_message(name):
 	return message
 
 
-def _name_to_qcode(name):
+def name_to_qcode(name):
 	if not name:
 		raise KeyNameError("empty key name in combo")
 	try:
@@ -106,7 +106,7 @@ def _name_to_qcode(name):
 def parse_combo(combo):
 	"""Return the qcodes in ``combo``, modifiers first, other keys in the given order."""
 	names = [part.strip().lower() for part in combo.split(COMBO_SEPARATOR)]
-	qcodes = [_name_to_qcode(name) for name in names]
+	qcodes = [name_to_qcode(name) for name in names]
 	if len(set(qcodes)) != len(qcodes):
 		raise KeyNameError("combo '{}' names the same key twice".format(combo))
 	modifiers = [qcode for qcode in qcodes if qcode in MODIFIER_QCODES]
