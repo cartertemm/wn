@@ -9,6 +9,7 @@ from unittest import mock
 from wn.appbundle import (
 	BUNDLE_IDENTIFIER,
 	CAMERA_DIRECTORY,
+	KEYMAP_SOURCE,
 	STUB_SOURCE,
 	AppBundleError,
 	app_path,
@@ -16,6 +17,8 @@ from wn.appbundle import (
 	camera_build_command,
 	camera_executable_path,
 	executable_path,
+	keymap_build_command,
+	keymap_executable_path,
 	remove_app,
 	source_hash,
 )
@@ -47,16 +50,21 @@ class AppBundleTests(unittest.TestCase):
 		self.assertEqual(app_path(), self.app)
 		self.assertEqual(executable_path(), os.path.join(self.app, "Contents", "MacOS", "wn-agent"))
 		self.assertEqual(camera_executable_path(), os.path.join(self.app, "Contents", "MacOS", "wn-camera"))
+		self.assertEqual(keymap_executable_path(), os.path.join(self.app, "Contents", "MacOS", "wn-keymap"))
 
 	def test_stub_source_ships_with_the_package(self):
 		self.assertTrue(os.path.isfile(STUB_SOURCE))
 		for path in CAMERA_SOURCES:
 			self.assertTrue(os.path.isfile(path), path)
+		self.assertTrue(os.path.isfile(KEYMAP_SOURCE))
 
 	def test_camera_build_command(self):
 		self.assertEqual(camera_build_command("/out/wn-camera"), ["/usr/bin/clang", "-O2", "-fobjc-arc", "-Wall", "-o", "/out/wn-camera"] + CAMERA_SOURCES + [
 			"-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "CoreVideo", "-framework", "Foundation", "-framework", "VideoToolbox",
 		])
+
+	def test_keymap_build_command(self):
+		self.assertEqual(keymap_build_command("/out/wn-keymap"), ["/usr/bin/swiftc", "-O", "-o", "/out/wn-keymap", KEYMAP_SOURCE])
 
 	def test_build_writes_info_plist(self):
 		self.assertEqual(build_app(run=self.run), self.app)
@@ -72,11 +80,12 @@ class AppBundleTests(unittest.TestCase):
 		self.assertIn("battery", info["NSAppDataUsageDescription"])
 		self.assertEqual(info["NSCameraUsageDescription"], "wn-agent shows the Mac's camera to the Windows VM as a USB webcam.")
 
-	def test_build_compiles_the_stub_and_the_camera_then_signs_the_bundle(self):
+	def test_build_compiles_the_stub_the_camera_and_the_keymap_then_signs_the_bundle(self):
 		build_app(run=self.run)
 		self.assertEqual(self.run.call_args_list, [
 			mock.call(["/usr/bin/clang", "-O2", "-o", executable_path(), STUB_SOURCE], capture_output=True, text=True),
 			mock.call(camera_build_command(camera_executable_path()), capture_output=True, text=True),
+			mock.call(keymap_build_command(keymap_executable_path()), capture_output=True, text=True),
 			mock.call(["/usr/bin/codesign", "--sign", "-", "--force", "--deep", self.app], capture_output=True, text=True),
 		])
 
@@ -88,15 +97,21 @@ class AppBundleTests(unittest.TestCase):
 		self.assertIn("invalid active developer path", str(caught.exception))
 		self.assertEqual(self.run.call_count, 1)
 
+	def test_build_names_swiftc_when_the_keymap_fails(self):
+		self.run.side_effect = [completed(), completed(), completed(1, "main.swift: error")]
+		with self.assertRaises(AppBundleError) as caught:
+			build_app(run=self.run)
+		self.assertIn("swiftc failed", str(caught.exception))
+
 	def test_build_reports_a_signing_failure(self):
-		self.run.side_effect = [completed(), completed(), completed(1, "resource fork not allowed")]
+		self.run.side_effect = [completed(), completed(), completed(), completed(1, "resource fork not allowed")]
 		with self.assertRaises(AppBundleError) as caught:
 			build_app(run=self.run)
 		self.assertIn("codesign", str(caught.exception))
 		self.assertFalse(os.path.exists(self.app))
 
 	def test_build_removes_the_bundle_when_interrupted_while_signing(self):
-		self.run.side_effect = [completed(), completed(), KeyboardInterrupt()]
+		self.run.side_effect = [completed(), completed(), completed(), KeyboardInterrupt()]
 		with self.assertRaises(KeyboardInterrupt):
 			build_app(run=self.run)
 		self.assertFalse(os.path.exists(self.app))
@@ -120,12 +135,12 @@ class AppBundleTests(unittest.TestCase):
 		self.run.assert_not_called()
 
 	def test_build_runs_again_when_an_executable_is_missing(self):
-		for path in (executable_path, camera_executable_path):
+		for path in (executable_path, camera_executable_path, keymap_executable_path):
 			build_app(run=self.run)
 			os.remove(path())
 			self.run.reset_mock()
 			build_app(run=self.run)
-			self.assertEqual(self.run.call_count, 3)
+			self.assertEqual(self.run.call_count, 4)
 			self.assertTrue(os.path.exists(path()))
 
 	def test_source_hash_changes_with_info_plist(self):
@@ -141,6 +156,17 @@ class AppBundleTests(unittest.TestCase):
 		with open(STUB_SOURCE, "rb") as original, open(stub, "wb") as copy:
 			copy.write(original.read() + b"\n")
 		with mock.patch("wn.appbundle.STUB_SOURCE", stub):
+			self.assertNotEqual(source_hash(), before)
+
+	def test_source_hash_changes_with_the_keymap_source(self):
+		sources = tempfile.TemporaryDirectory()
+		self.addCleanup(sources.cleanup)
+		keymap = os.path.join(sources.name, os.path.basename(KEYMAP_SOURCE))
+		shutil.copyfile(KEYMAP_SOURCE, keymap)
+		with mock.patch("wn.appbundle.KEYMAP_SOURCE", keymap):
+			before = source_hash()
+			with open(keymap, "a") as source:
+				source.write("\n")
 			self.assertNotEqual(source_hash(), before)
 
 	def test_source_hash_changes_with_a_build_command(self):
@@ -159,7 +185,7 @@ class AppBundleTests(unittest.TestCase):
 				header.write("\n")
 			self.run.reset_mock()
 			build_app(run=self.run)
-		self.assertEqual(self.run.call_count, 3)
+		self.assertEqual(self.run.call_count, 4)
 
 	def test_build_runs_again_after_a_failed_build(self):
 		self.run.side_effect = None
@@ -169,7 +195,7 @@ class AppBundleTests(unittest.TestCase):
 		self.run.side_effect = build_outputs
 		self.run.reset_mock()
 		build_app(run=self.run)
-		self.assertEqual(self.run.call_count, 3)
+		self.assertEqual(self.run.call_count, 4)
 
 	def test_remove(self):
 		build_app(run=self.run)
