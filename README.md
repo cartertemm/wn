@@ -272,6 +272,7 @@ When you map a key to a keypad key, keep Num Lock off in Windows. If Num Lock
 is on, the key types a digit. If your keyboard doesn't have a Num Lock key,
 press Windows+Ctrl+O to open the On-Screen Keyboard, choose **Options**, turn
 on the numeric keypad, and then press **NumLock** on the On-Screen Keyboard.
+Also make sure that **Num Lock is forced on** is turned off in UTM's settings.
 
 Older versions of wn told you to set up the screen reader key with Karabiner-Elements. However, you no longer need to do this. If you followed those steps, set Caps Lock back to Caps Lock in System Settings > Keyboard > Keyboard Shortcuts > Modifier Keys.
 
