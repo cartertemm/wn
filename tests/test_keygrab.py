@@ -281,7 +281,7 @@ class RunGrabTests(unittest.TestCase):
 
 		sent = self.run_against_fake_server(helper_path, on_send=signal_on_first_send)
 		self.assertEqual(sent, [send_arguments(key_event("a", True)), send_arguments(key_event("a", False))])
-		self.assertEqual(read_log(log_path)[1], ["quit"])
+		self.assertEqual(read_log(log_path)[1], ["quit", ["--cleanup"]])
 
 	def test_sigterm_sends_quit_and_releases_keys(self):
 		self.assert_signal_stops_helper(signal.SIGTERM)
@@ -302,7 +302,7 @@ class RunGrabTests(unittest.TestCase):
 		with mock.patch.object(keygrab, "QUIT_TIMEOUT_SECONDS", FAST_QUIT_TIMEOUT_SECONDS):
 			run_grab(RecordingQMPClient([]), helper_path, TABLE, RELEASE_HOTKEY, False, stdout)
 		self.assertLess(time.monotonic() - started_at, SLOW_TEST_SECONDS)
-		self.assertEqual(read_log(log_path)[1], ["quit"])
+		self.assertEqual(read_log(log_path)[1], ["quit", ["--cleanup"]])
 
 	def test_permission_error(self):
 		helper_path, _ = self.make_helper([{"type": "error", "reason": "accessibility-permission"}], exit_code=keygrab.EXIT_NO_PERMISSION)
@@ -310,6 +310,13 @@ class RunGrabTests(unittest.TestCase):
 			run_grab(RecordingQMPClient([]), helper_path, TABLE, RELEASE_HOTKEY, False, self.stdout)
 		self.assertIn("Privacy & Security > Accessibility", str(context.exception))
 		self.assertIn("permission needed", self.stdout.getvalue())
+
+	def test_cleanup_runs_after_helper_exits_with_error(self):
+		helper_path, log_path = self.make_helper([], exit_code=keygrab.EXIT_NO_PERMISSION)
+		with self.assertRaises(WnError) as context:
+			run_grab(RecordingQMPClient([]), helper_path, TABLE, RELEASE_HOTKEY, False, self.stdout)
+		self.assertIn("Privacy & Security > Accessibility", str(context.exception))
+		self.assertEqual(read_log(log_path), (["--release-hotkey", RELEASE_HOTKEY], [["--cleanup"]]))
 
 	def test_other_helper_failure(self):
 		helper_path, _ = self.make_helper([], exit_code=keygrab.EXIT_USAGE)

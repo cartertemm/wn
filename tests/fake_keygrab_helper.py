@@ -2,7 +2,8 @@
 
 Run as a script, it reads a JSON settings file named by its first argument,
 prints the scripted lines, and logs its other arguments and every stdin command
-to a log file. ``write_fake_helper`` builds an executable wrapper that runs it.
+to a log file. Run with ``--cleanup``, it appends that argument list to the log
+and exits 0. ``write_fake_helper`` builds an executable wrapper that runs it.
 """
 
 import json
@@ -62,6 +63,10 @@ def _read_commands(log_file, ignore_quit):
 def main():
 	with open(sys.argv[1]) as settings_file:
 		settings = json.load(settings_file)
+	if sys.argv[2:] == ["--cleanup"]:
+		with open(settings["log_path"], "a") as log_file:
+			_log(log_file, sys.argv[2:])
+		sys.exit(0)
 	with open(settings["log_path"], "w") as log_file:
 		_log(log_file, sys.argv[2:])
 		for line in settings["lines"]:
