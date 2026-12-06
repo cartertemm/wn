@@ -109,7 +109,20 @@ final class KeyMapper {
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+signal(SIGPIPE, SIG_IGN)
 let mapper = KeyMapper(mappings: parseMappings(Array(CommandLine.arguments.dropFirst())))
+var signalSources: [DispatchSourceSignal] = []
+for signalNumber in [SIGINT, SIGTERM] {
+	signal(signalNumber, SIG_IGN)
+	let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
+	source.setEventHandler {
+		mapper.deactivate()
+		exit(0)
+	}
+	source.resume()
+	signalSources.append(source)
+}
+
 mapper.removeOwnEntries()
 
 func update(frontmost application: NSRunningApplication?) {
@@ -123,18 +136,6 @@ func update(frontmost application: NSRunningApplication?) {
 update(frontmost: NSWorkspace.shared.frontmostApplication)
 let activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { notification in
 	update(frontmost: notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
-}
-
-var signalSources: [DispatchSourceSignal] = []
-for signalNumber in [SIGINT, SIGTERM] {
-	signal(signalNumber, SIG_IGN)
-	let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
-	source.setEventHandler {
-		mapper.deactivate()
-		exit(0)
-	}
-	source.resume()
-	signalSources.append(source)
 }
 
 RunLoop.main.run()
