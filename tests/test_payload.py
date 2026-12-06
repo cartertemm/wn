@@ -126,6 +126,15 @@ class PayloadImageTests(unittest.TestCase):
 		command_lines = [element.text for element in root.iter("{urn:schemas-microsoft-com:unattend}CommandLine")]
 		self.assertFalse(any("install-wn-acpi" in line for line in command_lines))
 
+	def test_build_payload_iso_with_num_lock_off(self):
+		image = os.path.join(self.directory.name, "wnsetup.iso")
+		build_payload_iso(image, UnattendOptions(username="carter", num_lock_off=True), self.virtio_iso, self.guest_tools_iso, None)
+		with mounted(image) as mount_point:
+			with open(os.path.join(mount_point, "autounattend.xml"), "rb") as answer_file:
+				root = ET.fromstring(answer_file.read())
+		command_lines = [element.text for element in root.iter("{urn:schemas-microsoft-com:unattend}CommandLine")]
+		self.assertTrue(any("HKCU\\Control Panel\\Keyboard" in line for line in command_lines))
+
 	def test_build_payload_iso_without_nvda(self):
 		image = os.path.join(self.directory.name, "wnsetup.iso")
 		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, None)

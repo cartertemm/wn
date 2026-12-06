@@ -26,7 +26,7 @@ from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, se
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
+from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, SOFTWARE_CHOICES, SOFTWARE_NVDA, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
@@ -159,6 +159,7 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--edition", default=DEFAULT_EDITION, help="Windows 11 edition (default: %(default)s)")
 	setup.add_argument("--no-battery", action="store_true", help="do not add the native battery: no firmware driver, no Secure Boot certificate, no NVDIMM, and no wn agent")
 	setup.add_argument("--no-camera", action="store_true", help="do not show the Mac's camera to Windows as a USB webcam")
+	setup.add_argument("--remap-capslock", action="store_true", help="map Caps Lock to keypad 0 so it works as the screen reader key")
 	setup.add_argument("--iso", metavar="PATH", help="install from this Windows ISO instead of downloading one")
 	setup.add_argument("--downloads-dir", default=DEFAULT_DOWNLOADS_DIR, metavar="DIR", help="where to keep the downloaded ISOs and installers (default: %(default)s)")
 	setup.add_argument("--output", metavar="DIR", default=DEFAULT_BUNDLE_DIRECTORY, help="directory for the bundle (default: %(default)s)")
@@ -817,6 +818,7 @@ def _check_setup_name(arguments, name):
 
 
 def _setup_answers(arguments, stdin, stdout):
+	caps_lock_target = load_config().keymap.get("caps_lock")
 	answers = {
 		"name": arguments.name,
 		"username": arguments.username or getpass.getuser(),
@@ -827,6 +829,7 @@ def _setup_answers(arguments, stdin, stdout):
 		"headless": arguments.headless,
 		"software": _parse_software(arguments.software),
 		"edition": _check_edition(arguments.edition),
+		"remap_caps_lock": arguments.remap_capslock or caps_lock_target == CAPS_LOCK_TARGET,
 	}
 	if arguments.yes:
 		_check_setup_name(arguments, answers["name"])
@@ -840,11 +843,18 @@ def _setup_answers(arguments, stdin, stdout):
 	answers["memory_mib"] = prompter.ask("Memory in MiB", answers["memory_mib"], _whole_number)
 	answers["disk_gib"] = prompter.ask("Disk size in GiB", answers["disk_gib"], _whole_number)
 	answers["headless"] = prompter.ask("Run without a display window (yes or no)", answers["headless"], _yes_or_no, default_text="yes" if answers["headless"] else "no")
+	_ask_software_and_edition(answers, prompter, stdin, stdout)
+	if not answers["remap_caps_lock"] and SOFTWARE_NVDA in answers["software"] and caps_lock_target is None:
+		answers["remap_caps_lock"] = prompter.ask("Remap the capslock key to numpad zero as to use it as a screen reader modifier?", True, _yes_or_no, default_text="yes")
+	return answers
+
+
+def _ask_software_and_edition(answers, prompter, stdin, stdout):
 	if stdin.isatty() and stdout.isatty():
 		try:
 			answers["software"] = _choose_software(answers["software"], stdout)
 			answers["edition"] = _choose_edition(answers["edition"], stdout)
-			return answers
+			return
 		except MenuCanceledError:
 			raise WnError("setup was canceled. No VM was created") from None
 		except MenuUnavailableError as error:
@@ -853,7 +863,6 @@ def _setup_answers(arguments, stdin, stdout):
 	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]))
 	stdout.write("Windows 11 editions:\n" + _edition_list())
 	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition)
-	return answers
 
 
 def run_agent(context):

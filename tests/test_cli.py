@@ -27,6 +27,7 @@ from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_
 
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
+REMAP_QUESTION = "Remap the capslock key to numpad zero as to use it as a screen reader modifier?"
 
 
 def setUpModule():
@@ -1821,7 +1822,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(menus[0].settings["preselected_entries"], [0])
 		self.assertEqual(menus[1].settings["title"], "Windows 11 edition. Use the arrow keys, then press Enter.")
 		self.assertEqual(menus[1].settings["cursor_index"], EDITIONS.index("Pro"))
-		self.assertTrue(stdout.endswith("[no]: Software: NVDA screen reader\nEdition: Pro\n"), stdout)
+		self.assertIn("[no]: Software: NVDA screen reader\nEdition: Pro\n", stdout)
 
 	def test_menus_start_with_the_flags(self):
 		menus, (_, options, stdout, _) = self.run_setup_in_terminal("--software", "none", "--edition", "Home N", menu_answers=[(), EDITIONS.index("Home N")])
@@ -1892,6 +1893,62 @@ class SetupCommandTests(CLITestCase):
 				self.assertEqual(exit_code, 0, stderr)
 				self.assertEqual((options.software, options.edition), (("nvda",), "Pro"))
 				self.assertIn("Numbers separated by commas, 0 for none [1]: " + edition_list + "Windows 11 edition [Pro]: ", stdout)
+
+	def test_remap_question_defaults_to_yes(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="\n" * 10)
+		self.assertEqual(exit_code, 0)
+		self.assertTrue(options.remap_caps_lock)
+		self.assertTrue(stdout.endswith("Windows 11 edition [Pro]: " + REMAP_QUESTION + " [yes]: "), stdout)
+
+	def test_remap_question_takes_no(self):
+		_, options, _, _ = self.run_setup(answers="\n" * 9 + "no\n")
+		self.assertFalse(options.remap_caps_lock)
+
+	def test_remap_question_is_skipped_without_nvda(self):
+		_, options, stdout, _ = self.run_setup(answers="\n" * 7 + "0\n\n")
+		self.assertFalse(options.remap_caps_lock)
+		self.assertNotIn(REMAP_QUESTION, stdout)
+
+	def test_remap_question_is_skipped_when_caps_lock_is_mapped(self):
+		write_config(self.home.name, {"keymap": {"caps_lock": "kp_1"}})
+		_, options, stdout, _ = self.run_setup(answers="\n" * 9)
+		self.assertFalse(options.remap_caps_lock)
+		self.assertNotIn(REMAP_QUESTION, stdout)
+
+	def test_existing_caps_lock_to_keypad_0_counts_as_yes(self):
+		write_config(self.home.name, {"keymap": {"caps_lock": "kp_0"}})
+		for arguments in ((), ("--yes",)):
+			with self.subTest(arguments=arguments):
+				_, options, stdout, _ = self.run_setup(*arguments, answers="\n" * 9)
+				self.assertTrue(options.remap_caps_lock)
+				self.assertNotIn(REMAP_QUESTION, stdout)
+
+	def test_remap_flag_skips_the_question(self):
+		_, options, stdout, _ = self.run_setup("--remap-capslock", answers="\n" * 9)
+		self.assertTrue(options.remap_caps_lock)
+		self.assertNotIn(REMAP_QUESTION, stdout)
+
+	def test_yes_does_not_remap(self):
+		_, options, stdout, _ = self.run_setup("--yes")
+		self.assertFalse(options.remap_caps_lock)
+		self.assertNotIn(REMAP_QUESTION, stdout)
+
+	def test_yes_with_remap_flag(self):
+		_, options, _, _ = self.run_setup("--yes", "--remap-capslock")
+		self.assertTrue(options.remap_caps_lock)
+
+	def test_remap_question_after_the_menus(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(0,), EDITIONS.index("Pro")], answers="\n" * 6 + "no\n")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertFalse(options.remap_caps_lock)
+		self.assertTrue(stdout.endswith("Edition: Pro\n" + REMAP_QUESTION + " [yes]: "), stdout)
+		self.assertEqual(stdout.count(REMAP_QUESTION), 1)
+
+	def test_remap_question_after_the_typed_answers_when_menus_fail(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[OSError(6, "Device not configured")], answers="\n" * 8 + "no\n")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertFalse(options.remap_caps_lock)
+		self.assertEqual(stdout.count(REMAP_QUESTION), 1)
 
 	def test_iot_enterprise_ltsc_is_in_the_menu_and_the_typed_list(self):
 		self.assertEqual(EDITIONS[-1], LTSC)
@@ -2007,14 +2064,14 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Found SHA256:    {}\n".format(hashlib.sha256(b"my windows iso").hexdigest()), stdout)
 
 	def test_iso_with_another_hash_continues_after_yes(self):
-		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 8 + "y\n")
+		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 9 + "y\n")
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(options.iso, iso)
 		self.assert_mismatch_shown(iso, stdout)
 		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: "), stdout)
 
 	def test_iso_with_another_hash_stops_after_no(self):
-		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 8 + "n\n")
+		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 9 + "n\n")
 		self.assertEqual((exit_code, options, stderr), (1, None, ""))
 		self.assert_mismatch_shown(iso, stdout)
 		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: setup was canceled. No VM was created\n"), stdout)
