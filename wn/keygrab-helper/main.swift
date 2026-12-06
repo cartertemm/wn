@@ -1,7 +1,10 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
+import IOKit
+import IOKit.hid
 
 let programName = "wn-keygrab"
 
@@ -19,6 +22,7 @@ enum Keycode {
 	static let rightOption: Int64 = 61
 	static let capsLock: Int64 = 57
 	static let function: Int64 = 63
+	static let f20: Int64 = 90
 }
 
 /// Per-key bits that AppKit calls device dependent. CGEventFlags only tells us
@@ -71,6 +75,145 @@ let hotkeyModifierMasks: [String: UInt64] = [
 
 let defaultReleaseHotkey = "control,option,command"
 
+/// Time for a new keyboard to show up in the HID event system after it matches.
+let keyboardSettleSeconds = 0.5
+
+/// HID usages in the form UserKeyMapping takes: usage page in the high 32 bits.
+enum HIDKeyUsage {
+	static let capsLock: UInt64 = 0x7_0000_0039
+	static let f20: UInt64 = 0x7_0000_006F
+}
+
+let userKeyMappingKey = "UserKeyMapping" as CFString
+let mappingSourceKey = "HIDKeyboardModifierMappingSrc"
+let mappingDestinationKey = "HIDKeyboardModifierMappingDst"
+
+/// Which helpers are grabbing and on which keyboards a helper added the Caps
+/// Lock entry. The mapping is global, so helpers for different VMs share this
+/// record and only the last one to stop removes the entries.
+struct RemapRecord: Codable {
+	var boot: Int
+	var owners: Set<pid_t> = []
+	var services: Set<UInt64> = []
+}
+
+let supportDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/wn")
+let remapRecordURL = supportDirectory.appendingPathComponent("capslock-remap.json")
+let remapLockPath = supportDirectory.appendingPathComponent("capslock-remap.lock").path
+
+func bootTime() -> Int {
+	var time = timeval()
+	var size = MemoryLayout<timeval>.size
+	sysctlbyname("kern.boottime", &time, &size, nil, 0)
+	return time.tv_sec
+}
+
+func isAlive(_ pid: pid_t) -> Bool {
+	return kill(pid, 0) == 0 || errno != ESRCH
+}
+
+/// Run body on the shared record with dead owners removed, holding the lock.
+func withRemapRecord<T>(_ body: (inout RemapRecord) -> T) -> T {
+	try? FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
+	let lock = open(remapLockPath, O_RDWR | O_CREAT, 0o644)
+	flock(lock, LOCK_EX)
+	defer { close(lock) }
+	let boot = bootTime()
+	var record = RemapRecord(boot: boot)
+	if let data = try? Data(contentsOf: remapRecordURL),
+		let saved = try? JSONDecoder().decode(RemapRecord.self, from: data),
+		saved.boot == boot {
+		record = saved
+	}
+	record.owners = record.owners.filter(isAlive)
+	let result = body(&record)
+	try? JSONEncoder().encode(record).write(to: remapRecordURL)
+	return result
+}
+
+/// Turns the physical Caps Lock key into F20 while the grab is on.
+///
+/// macOS reports Caps Lock only as the lock state, which flips when the key
+/// goes down and says nothing when it comes up, and Apple keyboards ignore a
+/// short tap that would turn the lock on. A screen reader in the guest that
+/// uses Caps Lock as a modifier then sees the key held between one press and
+/// the next. F20 sends a real down and up with no delay, and the grabber
+/// forwards it as Caps Lock. The mapping is the same one `hidutil property
+/// --set UserKeyMapping` makes, and it lasts until it is removed or the Mac
+/// restarts.
+final class CapsLockRemapper {
+	private let client = IOHIDEventSystemClientCreateSimpleClient(kCFAllocatorDefault)
+	private(set) var active = false
+
+	/// Map Caps Lock to F20 on every keyboard that does not already remap Caps Lock.
+	func acquire() {
+		active = withRemapRecord { record in
+			record.owners.insert(getpid())
+			var mapped = false
+			for service in keyboards() {
+				let entries = mapping(of: service)
+				if entries.contains(where: isRemapEntry) {
+					mapped = true
+					continue
+				}
+				guard !entries.contains(where: { usage($0, mappingSourceKey) == HIDKeyUsage.capsLock }) else { continue }
+				let entry: [String: Any] = [
+					mappingSourceKey: NSNumber(value: HIDKeyUsage.capsLock),
+					mappingDestinationKey: NSNumber(value: HIDKeyUsage.f20)
+				]
+				if IOHIDServiceClientSetProperty(service, userKeyMappingKey, (entries + [entry]) as CFArray) {
+					record.services.insert(registryID(of: service))
+					mapped = true
+				}
+			}
+			return mapped
+		}
+	}
+
+	/// Remove the entries helpers added once no helper is grabbing. Pass nil
+	/// to clean up after helpers that exited without releasing.
+	func release(owner: pid_t? = getpid()) {
+		withRemapRecord { record in
+			if let owner {
+				record.owners.remove(owner)
+			}
+			guard record.owners.isEmpty else { return }
+			for service in keyboards() where record.services.contains(registryID(of: service)) {
+				let entries = mapping(of: service)
+				let kept = entries.filter { !isRemapEntry($0) }
+				if kept.count != entries.count {
+					IOHIDServiceClientSetProperty(service, userKeyMappingKey, kept as CFArray)
+				}
+			}
+			record.services.removeAll()
+		}
+		active = false
+	}
+
+	private func keyboards() -> [IOHIDServiceClient] {
+		let services = IOHIDEventSystemClientCopyServices(client) as? [IOHIDServiceClient] ?? []
+		return services.filter {
+			IOHIDServiceClientConformsTo($0, UInt32(kHIDPage_GenericDesktop), UInt32(kHIDUsage_GD_Keyboard)) != 0
+		}
+	}
+
+	private func registryID(of service: IOHIDServiceClient) -> UInt64 {
+		return (IOHIDServiceClientGetRegistryID(service) as? NSNumber)?.uint64Value ?? 0
+	}
+
+	private func mapping(of service: IOHIDServiceClient) -> [[String: Any]] {
+		return IOHIDServiceClientCopyProperty(service, userKeyMappingKey) as? [[String: Any]] ?? []
+	}
+
+	private func usage(_ entry: [String: Any], _ key: String) -> UInt64? {
+		return (entry[key] as? NSNumber)?.uint64Value
+	}
+
+	private func isRemapEntry(_ entry: [String: Any]) -> Bool {
+		return usage(entry, mappingSourceKey) == HIDKeyUsage.capsLock && usage(entry, mappingDestinationKey) == HIDKeyUsage.f20
+	}
+}
+
 func monotonicSeconds() -> Double {
 	return ProcessInfo.processInfo.systemUptime
 }
@@ -101,10 +244,16 @@ final class KeyGrabber {
 	private var heldKeycodes: Set<Int64> = []
 	private var hotkeyHeld = false
 	private var grabbing: Bool
+	private let capsLockRemapper = CapsLockRemapper()
+	/// False when the release hotkey uses Caps Lock, because the hotkey reads the lock state.
+	private let remapsCapsLock: Bool
+	private let keyboardMonitor = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+	private var wakeObserver: NSObjectProtocol?
 
 	init(hotkeyMask: UInt64, startGrabbed: Bool) {
 		self.hotkeyMask = hotkeyMask
 		self.grabbing = startGrabbed
+		self.remapsCapsLock = hotkeyMask & CGEventFlags.maskAlphaShift.rawValue == 0
 	}
 
 	func start() -> Bool {
@@ -131,14 +280,52 @@ final class KeyGrabber {
 		CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
 		CGEvent.tapEnable(tap: tap, enable: true)
 		previousFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
+		capsLockRemapper.release(owner: nil)
+		if grabbing {
+			remapCapsLock()
+		}
+		watchForKeyboards()
 		emitGrabState(grabbing)
 		return true
 	}
 
+	private func remapCapsLock() {
+		guard remapsCapsLock else { return }
+		capsLockRemapper.acquire()
+		if !capsLockRemapper.active {
+			writeStderr("\(programName): could not remap Caps Lock, so it will not work as a screen reader modifier in this grab")
+		}
+	}
+
+	/// A keyboard that connects or wakes during the grab has no mapping yet.
+	private func watchForKeyboards() {
+		guard remapsCapsLock else { return }
+		let matching = [kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: kHIDUsage_GD_Keyboard]
+		IOHIDManagerSetDeviceMatching(keyboardMonitor, matching as CFDictionary)
+		IOHIDManagerRegisterDeviceMatchingCallback(keyboardMonitor, { context, _, _, _ in
+			guard let context else { return }
+			Unmanaged<KeyGrabber>.fromOpaque(context).takeUnretainedValue().remapNewKeyboards()
+		}, Unmanaged.passUnretained(self).toOpaque())
+		IOHIDManagerScheduleWithRunLoop(keyboardMonitor, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+		wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+			self?.remapNewKeyboards()
+		}
+	}
+
+	private func remapNewKeyboards() {
+		DispatchQueue.main.asyncAfter(deadline: .now() + keyboardSettleSeconds) { [weak self] in
+			guard let self, self.grabbing else { return }
+			self.capsLockRemapper.acquire()
+		}
+	}
+
 	func setGrabbing(_ active: Bool) {
 		guard active != grabbing else { return }
-		if !active {
+		if active {
+			remapCapsLock()
+		} else {
 			releaseHeldKeys()
+			capsLockRemapper.release()
 		}
 		grabbing = active
 		emitGrabState(active)
@@ -146,6 +333,7 @@ final class KeyGrabber {
 
 	func shutDown() {
 		releaseHeldKeys()
+		capsLockRemapper.release()
 		if let tap {
 			CGEvent.tapEnable(tap: tap, enable: false)
 			if let runLoopSource {
@@ -186,7 +374,10 @@ final class KeyGrabber {
 
 	private func handleKey(type: CGEventType, event: CGEvent) {
 		guard grabbing else { return }
-		let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+		var keycode = event.getIntegerValueField(.keyboardEventKeycode)
+		if keycode == Keycode.f20 && capsLockRemapper.active {
+			keycode = Keycode.capsLock
+		}
 		let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 		if type == .keyDown {
 			heldKeycodes.insert(keycode)
@@ -253,13 +444,17 @@ func printUsage(to stream: UnsafeMutablePointer<FILE>) {
 	Taps the keyboard and prints one JSON object per line to stdout, so a
 	terminal driven VM controller can forward keys the terminal never sees,
 	such as Command+D or Command+Tab. While grabbed, keys are consumed and do
-	not reach other applications.
+	not reach other applications. Caps Lock is mapped to F20 during the grab
+	and reported as Caps Lock, so the guest sees it go down and up.
 
 	Options:
 	  --release-hotkey LIST   Modifiers that toggle the grab, comma separated.
 	                          Names: control, option, command, shift, capslock, fn.
 	                          Default: \(defaultReleaseHotkey)
 	  --start-released        Start with the grab off.
+	  --cleanup               Remove a Caps Lock mapping a helper left behind,
+	                          then exit. To remove every mapping by hand, run
+	                          hidutil property --set '{"UserKeyMapping":[]}'
 	  -h, --help              Print this help and exit.
 
 	Stdin commands, one per line: "grab on", "grab off", "quit". Stdin EOF,
@@ -283,6 +478,7 @@ func parseHotkey(_ list: String) -> UInt64? {
 
 var hotkeyMask = parseHotkey(defaultReleaseHotkey)!
 var startGrabbed = true
+var cleanUpOnly = false
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 while let argument = arguments.first {
@@ -293,6 +489,8 @@ while let argument = arguments.first {
 		exit(0)
 	case "--start-released":
 		startGrabbed = false
+	case "--cleanup":
+		cleanUpOnly = true
 	case "--release-hotkey":
 		guard let list = arguments.first else {
 			writeStderr("\(programName): --release-hotkey needs a comma separated modifier list")
@@ -309,6 +507,11 @@ while let argument = arguments.first {
 		printUsage(to: stderr)
 		exit(usageExitCode)
 	}
+}
+
+if cleanUpOnly {
+	CapsLockRemapper().release(owner: nil)
+	exit(0)
 }
 
 let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String

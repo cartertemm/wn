@@ -30,6 +30,7 @@ SWIFTC_PATH = "/usr/bin/swiftc"
 SWIFTC_HINT = "Install the Xcode Command Line Tools with 'xcode-select --install'"
 DEFAULT_RELEASE_HOTKEY = "control,option,command"
 QUIT_TIMEOUT_SECONDS = 2.0
+CLEANUP_TIMEOUT_SECONDS = 5
 EXIT_NO_PERMISSION = 2
 EXIT_USAGE = 64
 
@@ -187,6 +188,14 @@ def _stop_helper(process):
 	return terminated
 
 
+def _cleanup_helper(helper_path):
+	"""Run ``wn-keygrab --cleanup`` to remove a Caps Lock mapping a crashed or killed helper left behind."""
+	try:
+		subprocess.run([helper_path, "--cleanup"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=CLEANUP_TIMEOUT_SECONDS)
+	except (OSError, subprocess.TimeoutExpired):
+		pass
+
+
 def _parse_line(text):
 	try:
 		line = json.loads(text)
@@ -245,6 +254,7 @@ def run_grab(qmp_client, helper_path, keycode_table, release_hotkey, start_relea
 	finally:
 		signal.signal(signal.SIGTERM, previous_sigterm_handler)
 		terminated = _stop_helper(process)
+		_cleanup_helper(helper_path)
 	for arguments in translator.release_all():
 		qmp_client.execute("input-send-event", arguments)
 	if translator.dropped_count:

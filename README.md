@@ -126,7 +126,8 @@ Control and Option together capture or release the keyboard.
 
 If you prefer to grab the Mac keyboard directly, or use the VM headless, run
 `wn grab`. Press Control, Option, and Command together to release or
-grab the keyboard.
+grab the keyboard. During `wn grab`, Caps Lock works as the screen reader
+modifier key, for example in NVDA.
 
 ## Multiple VMs
 
