@@ -58,6 +58,28 @@ class KeymapCommandTests(unittest.TestCase):
 		for action in ("list", "set", "unset"):
 			self.assertIn(action, stdout)
 
+	def test_keys_lists_modifiers_first_with_aliases(self):
+		exit_code, stdout, _ = self.run_cli("keys")
+		self.assertEqual(exit_code, 0)
+		self.assertEqual(stdout.splitlines()[:8], [
+			"ctrl (control, lctrl)",
+			"ctrl_r (rctrl)",
+			"shift (lshift)",
+			"shift_r (rshift)",
+			"alt (option, lalt)",
+			"alt_r (ralt, altgr)",
+			"meta_l (win, meta, cmd, super)",
+			"meta_r (rwin)",
+		])
+
+	def test_keys_lists_other_keys_without_letters_or_digits(self):
+		_, stdout, _ = self.run_cli("keys")
+		lines = stdout.splitlines()
+		self.assertIn("caps_lock (capslock)", lines)
+		self.assertIn("kp_0", lines)
+		self.assertFalse([line for line in lines if len(line) == 1 and line.isalnum()])
+		self.assertEqual(lines[-1], "Any letter or number")
+
 	def test_list_empty(self):
 		exit_code, stdout, _ = self.run_cli("list")
 		self.assertEqual(exit_code, 0)

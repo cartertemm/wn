@@ -21,7 +21,7 @@ from wn.downloads import DEFAULT_DOWNLOADS_DIR, sha256_of_file
 from wn.errors import WnError
 from wn.invocation import wn_command
 from wn.keymap import apply_to_keycode_table
-from wn.keymap_commands import KEYMAP_COMMAND, list_mappings, set_mapping, unset_mapping
+from wn.keymap_commands import KEYMAP_COMMAND, list_keys, list_mappings, set_mapping, unset_mapping
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
@@ -224,6 +224,7 @@ def _add_keymap_parser(subcommands):
 		description="Make Mac keys reach the VM as other keys. The key map works while a UTM window is in front, with the wn agent installed, and in wn grab.")
 	actions = keymap.add_subparsers(dest="keymap_command", metavar="action")
 	actions.add_parser("list", help="show the key mappings")
+	actions.add_parser("keys", help="list the key names you can use with set")
 	set_parser = actions.add_parser("set", help="map a Mac key to another key")
 	set_parser.add_argument("source", metavar="FROM", help="the Mac key, as a wn key name, such as capslock")
 	set_parser.add_argument("target", metavar="TO", help="the key the VM gets, such as kp_0")
@@ -947,6 +948,8 @@ def run_keymap(context):
 	arguments = context.arguments
 	if arguments.keymap_command == "list":
 		list_mappings(context.stdout)
+	elif arguments.keymap_command == "keys":
+		list_keys(context.stdout)
 	elif arguments.keymap_command == "set":
 		set_mapping(arguments.source, arguments.target, context.stdout)
 	elif arguments.keymap_command == "unset":

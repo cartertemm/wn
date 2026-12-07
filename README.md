@@ -262,6 +262,7 @@ NVDA, setup asks whether to set this up for you.
 ```sh
 wn keymap set capslock kp_0   # Caps Lock reaches Windows as keypad 0
 wn keymap list                # show your mappings
+wn keymap keys                # show the key names you can use
 wn keymap unset capslock      # Caps Lock works as normal again
 ```
 

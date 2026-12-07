@@ -1,4 +1,4 @@
-"""The keymap command: list, set, and unset the Mac keys that the VM gets as other keys."""
+"""The keymap command: list the key names, and list, set, and unset the Mac keys that the VM gets as other keys."""
 
 import os
 
@@ -7,7 +7,8 @@ from wn.appbundle import keymap_executable_path
 from wn.config import REMOVE_SETTING, load_config, update_config_file
 from wn.errors import WnError
 from wn.invocation import wn_command
-from wn.keymap import KEYPAD_PREFIX, UTM_DROPPED_TARGETS, canonical_key
+from wn.keymap import HID_USAGES, KEYPAD_PREFIX, UTM_DROPPED_TARGETS, canonical_key
+from wn.keys import ALIASES, DIGIT_QCODES, LETTER_QCODES, MODIFIER_QCODES
 
 KEYMAP_COMMAND = "keymap"
 NUM_LOCK_NOTE = "Keep Num Lock off in Windows, or this key types a digit."
@@ -38,6 +39,14 @@ def list_mappings(output):
 		_print(output, "No key mappings")
 	for source in sorted(keymap):
 		_print(output, _mapping_line(source, keymap[source]))
+
+
+def list_keys(output):
+	others = [name for name in HID_USAGES if name not in MODIFIER_QCODES + LETTER_QCODES + DIGIT_QCODES]
+	for name in MODIFIER_QCODES + tuple(others):
+		aliases = [alias for alias, target in ALIASES.items() if target == name]
+		_print(output, "{} ({})".format(name, ", ".join(aliases)) if aliases else name)
+	_print(output, "Any letter or number")
 
 
 def set_mapping(source, target, output):
