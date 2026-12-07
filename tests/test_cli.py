@@ -27,7 +27,7 @@ from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_
 
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
-REMAP_QUESTION = "Remap the capslock key to numpad zero as to use it as a screen reader modifier?"
+REMAP_QUESTION = "Remap the capslock key to numpad zero so it can be used as the screen reader modifier?"
 
 
 def setUpModule():

@@ -846,7 +846,7 @@ def _setup_answers(arguments, stdin, stdout):
 	answers["headless"] = prompter.ask("Run without a display window (yes or no)", answers["headless"], _yes_or_no, default_text="yes" if answers["headless"] else "no")
 	_ask_software_and_edition(answers, prompter, stdin, stdout)
 	if not answers["remap_caps_lock"] and SOFTWARE_NVDA in answers["software"] and caps_lock_target is None:
-		answers["remap_caps_lock"] = prompter.ask("Remap the capslock key to numpad zero as to use it as a screen reader modifier?", True, _yes_or_no, default_text="yes")
+		answers["remap_caps_lock"] = prompter.ask("Remap the capslock key to numpad zero so it can be used as the screen reader modifier?", True, _yes_or_no, default_text="yes")
 	return answers
 
 
