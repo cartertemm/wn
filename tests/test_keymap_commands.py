@@ -90,6 +90,20 @@ class KeymapCommandTests(unittest.TestCase):
 		_, stdout, _ = self.run_cli("list")
 		self.assertEqual(stdout, "caps_lock -> kp_0\nf1 -> esc\n")
 
+	def test_list_skips_a_bad_entry_and_names_it(self):
+		self.write_keymap({"f1": "esc", "capslock": "kp_0"})
+		exit_code, stdout, stderr = self.run_cli("list")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertIn("Ignoring a bad entry: ", stdout)
+		self.assertIn("use the key name 'caps_lock' in place of 'capslock'", stdout)
+		self.assertTrue(stdout.endswith("f1 -> esc\n"), stdout)
+
+	def test_set_drops_a_bad_entry(self):
+		self.write_keymap({"f1": "esc", "capslock": "kp_0"})
+		exit_code, _, stderr = self.run_cli("set", "capslock", "kp_0")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(self.read_config()["keymap"], {"f1": "esc", "caps_lock": "kp_0"})
+
 	def test_set_saves_canonical_names(self):
 		self.write_keymap({"f1": "esc"})
 		exit_code, stdout, stderr = self.run_cli("set", "capslock", "kp_0")

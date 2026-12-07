@@ -4,7 +4,7 @@ import os
 
 from wn.agent import launch_agent_path, start_stopped_agent
 from wn.appbundle import keymap_executable_path
-from wn.config import REMOVE_SETTING, load_config, update_config_file
+from wn.config import REMOVE_SETTING, load_config_skipping_bad_entries, update_config_file
 from wn.errors import WnError
 from wn.invocation import wn_command
 from wn.keymap import HID_USAGES, KEYPAD_PREFIX, UTM_DROPPED_TARGETS, canonical_key
@@ -14,6 +14,7 @@ KEYMAP_COMMAND = "keymap"
 NUM_LOCK_NOTE = "Keep Num Lock off in Windows, or this key types a digit."
 DROPPED_TARGET_WARNING = "UTM drops {}. The mapping works only in wn grab."
 INSTALL_HINT = "Run {wn} agent --install so the key map works in the UTM window."
+SKIPPED_ENTRY_NOTE = "Ignoring a bad entry: {}. The next change made with wn keymap set or unset drops it."
 
 
 def _print(output, line):
@@ -22,6 +23,13 @@ def _print(output, line):
 
 def _mapping_line(source, target):
 	return "{} -> {}".format(source, target)
+
+
+def _load_keymap(output):
+	config, problems = load_config_skipping_bad_entries()
+	for problem in problems:
+		_print(output, SKIPPED_ENTRY_NOTE.format(problem))
+	return dict(config.keymap)
 
 
 def _save(keymap, output):
@@ -34,7 +42,7 @@ def _save(keymap, output):
 
 
 def list_mappings(output):
-	keymap = load_config().keymap
+	keymap = _load_keymap(output)
 	if not keymap:
 		_print(output, "No key mappings")
 	for source in sorted(keymap):
@@ -52,7 +60,7 @@ def list_keys(output):
 def set_mapping(source, target, output):
 	source = canonical_key(source)
 	target = canonical_key(target)
-	keymap = dict(load_config().keymap, **{source: target})
+	keymap = dict(_load_keymap(output), **{source: target})
 	_print(output, _mapping_line(source, target))
 	if target.startswith(KEYPAD_PREFIX):
 		_print(output, NUM_LOCK_NOTE)
@@ -63,7 +71,7 @@ def set_mapping(source, target, output):
 
 def unset_mapping(source, output):
 	source = canonical_key(source)
-	keymap = dict(load_config().keymap)
+	keymap = _load_keymap(output)
 	if source not in keymap:
 		raise WnError("{} is not in the key map. Run {wn} {} list to see the mappings".format(source, KEYMAP_COMMAND, wn=wn_command()))
 	_print(output, "Removed {}".format(_mapping_line(source, keymap.pop(source))))

@@ -41,19 +41,27 @@ def canonical_key(name):
 	return qcode
 
 
+def keymap_entry_problem(source, target):
+	"""Return what is wrong with the key map entry ``source``: ``target``, or None when both are canonical key names that have HID usages."""
+	if not isinstance(target, str):
+		return "the value for '{}' must be a key name".format(source)
+	for name in (source, target):
+		if name in HID_USAGES:
+			continue
+		try:
+			return "use the key name '{}' in place of '{}'".format(canonical_key(name), name)
+		except KeyNameError as error:
+			return str(error)
+	return None
+
+
 def _keymap_problem(mapping):
 	if not isinstance(mapping, dict):
 		return "must be an object"
 	for source, target in mapping.items():
-		if not isinstance(target, str):
-			return "the value for '{}' must be a key name".format(source)
-		for name in (source, target):
-			if name in HID_USAGES:
-				continue
-			try:
-				return "use the key name '{}' in place of '{}'".format(canonical_key(name), name)
-			except KeyNameError as error:
-				return str(error)
+		problem = keymap_entry_problem(source, target)
+		if problem:
+			return problem
 	return None
 
 

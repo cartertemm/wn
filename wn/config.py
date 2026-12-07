@@ -11,7 +11,7 @@ from typing import Dict, Optional, Tuple
 from wn.backends.utm import DEFAULT_UTMCTL_PATH
 from wn.errors import WnError
 from wn.invocation import wn_command
-from wn.keymap import KeymapError, check_keymap
+from wn.keymap import KeymapError, check_keymap, keymap_entry_problem
 from wn.shares import CONFIG_DIRECTORY, Share, split_shares
 from wn.text_input import DEFAULT_KEY_DELAY_MS
 from wn.utm_config import QMP_SESSION_SUFFIX
@@ -197,7 +197,7 @@ def load_config(path=None):
 
 
 def load_config_skipping_bad_entries(path=None):
-	"""Return the config without its invalid VMs and shares, and a message for each one left out. When default_vm names a VM left out, default_vm is left out too. Every other setting is checked as load_config checks it."""
+	"""Return the config without its invalid VMs, shares, and key map entries, and a message for each one left out. When default_vm names a VM left out, default_vm is left out too. Every other setting is checked as load_config checks it."""
 	path = path or config_path()
 	if not os.path.exists(path):
 		return Config(), []
@@ -221,7 +221,23 @@ def load_config_skipping_bad_entries(path=None):
 				del values["vms"][name]
 				if values.get("default_vm") == name:
 					del values["default_vm"]
+	if isinstance(values, dict) and "keymap" in values:
+		problems += _skip_bad_keymap_entries(path, values)
 	return _build(path, values), problems
+
+
+def _skip_bad_keymap_entries(path, values):
+	keymap = values["keymap"]
+	if not isinstance(keymap, dict):
+		del values["keymap"]
+		return ["{}: setting 'keymap' has the wrong type".format(path)]
+	problems = []
+	for source, target in list(keymap.items()):
+		problem = keymap_entry_problem(source, target)
+		if problem:
+			problems.append("{}: keymap: {}".format(path, problem))
+			del keymap[source]
+	return problems
 
 
 def update_config_file(values, path=None):

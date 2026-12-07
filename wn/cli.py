@@ -1037,8 +1037,8 @@ COMMANDS = {
 
 
 def _load_command_config(arguments):
-	"""Load the config. wn agent start leaves out invalid VMs and shares, so one bad entry does not stop the other VMs in the agent it starts or serves. Its share supervisor logs them."""
-	if arguments.command == "agent" and arguments.agent_command == "start":
+	"""Load the config. wn agent start leaves out invalid VMs, shares, and key map entries, so one bad entry does not stop the other VMs in the agent it starts or serves. Its share supervisor logs them. wn keymap leaves them out too, so it can fix a bad key map."""
+	if (arguments.command == "agent" and arguments.agent_command == "start") or arguments.command == KEYMAP_COMMAND:
 		return load_config_skipping_bad_entries()[0]
 	return load_config()
 

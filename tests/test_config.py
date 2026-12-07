@@ -310,9 +310,23 @@ class ConfigTests(unittest.TestCase):
 		for keymap in ([], {"capslock": "kp_0"}, {"caps_lock": "nokey"}):
 			with self.subTest(keymap=keymap):
 				self.write_config(json.dumps({"keymap": keymap}))
-				for load in (load_config, load_config_skipping_bad_entries):
-					with self.assertRaisesRegex(ConfigError, "keymap"):
-						load()
+				with self.assertRaisesRegex(ConfigError, "keymap"):
+					load_config()
+
+	def test_skipping_load_leaves_out_bad_keymap_entries(self):
+		self.write_config(json.dumps({"vms": {"Windows": {"camera": True}}, "keymap": {"capslock": "kp_0", "f1": "esc", "f2": "nokey", "f3": 1}}))
+		config, problems = load_config_skipping_bad_entries()
+		self.assertEqual((config.vm("Windows").camera, config.keymap), (True, {"f1": "esc"}))
+		self.assertEqual(len(problems), 3)
+		for problem, text in zip(problems, ("in place of 'capslock'", "nokey", "the value for 'f3' must be a key name")):
+			self.assertTrue(problem.startswith("{}: keymap: ".format(config_path())), problem)
+			self.assertIn(text, problem)
+
+	def test_skipping_load_leaves_out_a_keymap_that_is_not_an_object(self):
+		self.write_config(json.dumps({"vms": {"Windows": {"camera": True}}, "keymap": []}))
+		config, problems = load_config_skipping_bad_entries()
+		self.assertEqual((config.vm("Windows").camera, config.keymap), (True, {}))
+		self.assertEqual(problems, ["{}: setting 'keymap' has the wrong type".format(config_path())])
 
 	def test_shares_default_to_none(self):
 		self.assertEqual(load_config().shares, ())
