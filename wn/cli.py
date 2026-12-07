@@ -20,11 +20,13 @@ from wn.config import NO_VMS_MESSAGE, agent_has_work, check_vm_name, check_vm_na
 from wn.downloads import DEFAULT_DOWNLOADS_DIR, sha256_of_file
 from wn.errors import WnError
 from wn.invocation import wn_command
+from wn.keymap import apply_to_keycode_table
+from wn.keymap_commands import KEYMAP_COMMAND, list_keys, list_mappings, set_mapping, unset_mapping
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import DEFAULT_DISK_GIB, SOFTWARE_CHOICES, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
+from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, SOFTWARE_CHOICES, SOFTWARE_NVDA, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
@@ -139,6 +141,7 @@ def build_parser():
 	_add_battery_parser(subcommands, vm_option)
 	_add_share_parsers(subcommands, vm_option, vm_filter)
 	_add_clipboard_parser(subcommands, vm_option)
+	_add_keymap_parser(subcommands)
 	return parser
 
 
@@ -156,6 +159,7 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--edition", default=DEFAULT_EDITION, help="Windows 11 edition (default: %(default)s)")
 	setup.add_argument("--no-battery", action="store_true", help="do not add the native battery: no firmware driver, no Secure Boot certificate, no NVDIMM, and no wn agent")
 	setup.add_argument("--no-camera", action="store_true", help="do not show the Mac's camera to Windows as a USB webcam")
+	setup.add_argument("--remap-capslock", action="store_true", help="map Caps Lock to keypad 0 so it works as the screen reader key")
 	setup.add_argument("--iso", metavar="PATH", help="install from this Windows ISO instead of downloading one")
 	setup.add_argument("--downloads-dir", default=DEFAULT_DOWNLOADS_DIR, metavar="DIR", help="where to keep the downloaded ISOs and installers (default: %(default)s)")
 	setup.add_argument("--output", metavar="DIR", default=DEFAULT_BUNDLE_DIRECTORY, help="directory for the bundle (default: %(default)s)")
@@ -213,6 +217,20 @@ def _add_clipboard_parser(subcommands, vm_option):
 	actions.add_parser("on", parents=[vm_option], help="install wn-clipboard in Windows and start sending the Mac's text. The VM must be running")
 	actions.add_parser("off", parents=[vm_option], help="stop sending the Mac's text and remove wn-clipboard from Windows")
 	actions.add_parser("status", parents=[vm_option], help="show whether Windows is connected")
+
+
+def _add_keymap_parser(subcommands):
+	keymap = subcommands.add_parser(KEYMAP_COMMAND, help="make Mac keys reach the VM as other keys, such as Caps Lock as keypad 0",
+		description="Make Mac keys reach the VM as other keys. The key map works while a UTM window is in front, with the wn agent installed, and in wn grab.")
+	actions = keymap.add_subparsers(dest="keymap_command", metavar="action")
+	actions.add_parser("list", help="show the key mappings")
+	actions.add_parser("keys", help="list the key names you can use with set")
+	set_parser = actions.add_parser("set", help="map a Mac key to another key")
+	set_parser.add_argument("source", metavar="FROM", help="the Mac key, as a wn key name, such as capslock")
+	set_parser.add_argument("target", metavar="TO", help="the key the VM gets, such as kp_0")
+	unset = actions.add_parser("unset", help="remove the mapping of a Mac key")
+	unset.add_argument("source", metavar="FROM", help="the Mac key, as a wn key name")
+	keymap.set_defaults(keymap_parser=keymap)
 
 
 def _add_mouse_parser(subcommands, vm_option):
@@ -501,7 +519,7 @@ class DryRunQMPClient:
 def _grab_with(context, client):
 	config = context.config
 	arguments = context.arguments
-	keycode_table = keygrab.load_keycode_table(config.keygrab_keycodes or keygrab.default_keycodes_path())
+	keycode_table = apply_to_keycode_table(keygrab.load_keycode_table(config.keygrab_keycodes or keygrab.default_keycodes_path()), config.keymap)
 	keygrab.run_grab(
 		client,
 		config.keygrab_binary or keygrab.build_helper(),
@@ -801,6 +819,7 @@ def _check_setup_name(arguments, name):
 
 
 def _setup_answers(arguments, stdin, stdout):
+	caps_lock_target = load_config().keymap.get("caps_lock")
 	answers = {
 		"name": arguments.name,
 		"username": arguments.username or getpass.getuser(),
@@ -811,6 +830,7 @@ def _setup_answers(arguments, stdin, stdout):
 		"headless": arguments.headless,
 		"software": _parse_software(arguments.software),
 		"edition": _check_edition(arguments.edition),
+		"remap_caps_lock": arguments.remap_capslock or caps_lock_target == CAPS_LOCK_TARGET,
 	}
 	if arguments.yes:
 		_check_setup_name(arguments, answers["name"])
@@ -824,11 +844,18 @@ def _setup_answers(arguments, stdin, stdout):
 	answers["memory_mib"] = prompter.ask("Memory in MiB", answers["memory_mib"], _whole_number)
 	answers["disk_gib"] = prompter.ask("Disk size in GiB", answers["disk_gib"], _whole_number)
 	answers["headless"] = prompter.ask("Run without a display window (yes or no)", answers["headless"], _yes_or_no, default_text="yes" if answers["headless"] else "no")
+	_ask_software_and_edition(answers, prompter, stdin, stdout)
+	if not answers["remap_caps_lock"] and SOFTWARE_NVDA in answers["software"] and caps_lock_target is None:
+		answers["remap_caps_lock"] = prompter.ask("Remap the capslock key to numpad zero so it can be used as the screen reader modifier?", True, _yes_or_no, default_text="yes")
+	return answers
+
+
+def _ask_software_and_edition(answers, prompter, stdin, stdout):
 	if stdin.isatty() and stdout.isatty():
 		try:
 			answers["software"] = _choose_software(answers["software"], stdout)
 			answers["edition"] = _choose_edition(answers["edition"], stdout)
-			return answers
+			return
 		except MenuCanceledError:
 			raise WnError("setup was canceled. No VM was created") from None
 		except MenuUnavailableError as error:
@@ -837,7 +864,6 @@ def _setup_answers(arguments, stdin, stdout):
 	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]))
 	stdout.write("Windows 11 editions:\n" + _edition_list())
 	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition)
-	return answers
 
 
 def run_agent(context):
@@ -918,6 +944,20 @@ def run_clipboard(context):
 		commands.status()
 
 
+def run_keymap(context):
+	arguments = context.arguments
+	if arguments.keymap_command == "list":
+		list_mappings(context.stdout)
+	elif arguments.keymap_command == "keys":
+		list_keys(context.stdout)
+	elif arguments.keymap_command == "set":
+		set_mapping(arguments.source, arguments.target, context.stdout)
+	elif arguments.keymap_command == "unset":
+		unset_mapping(arguments.source, context.stdout)
+	else:
+		arguments.keymap_parser.print_help(context.stdout)
+
+
 def run_delete(context):
 	arguments = context.arguments
 	named = arguments.vm is not None or arguments.vm_argument is not None
@@ -992,12 +1032,13 @@ COMMANDS = {
 	LIST_COMMAND: run_list_shares,
 	REMOVE_COMMAND: run_remove_share,
 	CLIPBOARD_COMMAND: run_clipboard,
+	KEYMAP_COMMAND: run_keymap,
 }
 
 
 def _load_command_config(arguments):
-	"""Load the config. wn agent start leaves out invalid VMs and shares, so one bad entry does not stop the other VMs in the agent it starts or serves. Its share supervisor logs them."""
-	if arguments.command == "agent" and arguments.agent_command == "start":
+	"""Load the config. wn agent start leaves out invalid VMs, shares, and key map entries, so one bad entry does not stop the other VMs in the agent it starts or serves. Its share supervisor logs them. wn keymap leaves them out too, so it can fix a bad key map."""
+	if (arguments.command == "agent" and arguments.agent_command == "start") or arguments.command == KEYMAP_COMMAND:
 		return load_config_skipping_bad_entries()[0]
 	return load_config()
 

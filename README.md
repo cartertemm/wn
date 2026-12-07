@@ -253,24 +253,29 @@ keyboard or mouse input.
 
 No plugin, server, or agent specific configuration is required.
 
-## Use Caps Lock as the Screen Reader Modifier
+## Key map
 
-These steps will map the Caps Lock key to numpad zero so that you can use it as your screen reader modifier (the JAWS or NVDA key).
+`wn keymap` makes a Mac key reach Windows as another key. The most common use
+is Caps Lock as the screen reader key (the NVDA or JAWS key). When you install
+NVDA, setup asks whether to set this up for you.
 
-Note: These same steps can be used for a key other than Caps Lock as well. Setting your modifier to "\`", for example, might be useful if you have gotten accustomed to Caps Lock as your VoiceOver key and you don't want to go back to control+option. If you use a different key, choose it instead of `caps_lock` in step 2 and skip step 3. That key will no longer type its normal character.
+```sh
+wn keymap set capslock kp_0   # Caps Lock reaches Windows as keypad 0
+wn keymap list                # show your mappings
+wn keymap keys                # show the key names you can use
+wn keymap unset capslock      # Caps Lock works as normal again
+```
 
-1. Install [Karabiner-Elements](https://karabiner-elements.pqrs.org) and give
-   it the permissions it asks for.
-2. In Karabiner-Elements, open **Simple Modifications**, choose your keyboard
-   or **For all devices**, and map `caps_lock` to `keypad_0`.
-3. Go to **System Settings > Keyboard > Keyboard Shortcuts >
-   Modifier Keys**. Choose your keyboard, then set Caps Lock to **No Action**.
-   Repeat this step for each keyboard you use (if necessary).
-4. Make sure Num Lock is off in Windows. If it is on, Caps Lock will type 0.
-   If your keyboard doesn't have a Num Lock key, press Windows+Ctrl+O to open
-   the On-Screen Keyboard, choose **Options**, turn on the numeric keypad, and
-   then press **NumLock** on the On-Screen Keyboard. Also make sure that
-   **Num Lock is forced on** is turned off in UTM's settings.
+Mappings work in the UTM window and in `wn grab`. In other Mac apps, your keys
+work as normal.
+
+When you map a key to a keypad key, keep Num Lock off in Windows. If Num Lock
+is on, the key types a digit. If your keyboard doesn't have a Num Lock key,
+press Windows+Ctrl+O to open the On-Screen Keyboard, choose **Options**, turn
+on the numeric keypad, and then press **NumLock** on the On-Screen Keyboard.
+Also make sure that **Num Lock is forced on** is turned off in UTM's settings.
+
+Older versions of wn told you to set up the screen reader key with Karabiner-Elements. However, you no longer need to do this. If you followed those steps, set Caps Lock back to Caps Lock in System Settings > Keyboard > Keyboard Shortcuts > Modifier Keys.
 
 ## Current limitations
 

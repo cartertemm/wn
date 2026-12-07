@@ -13,13 +13,14 @@ import threading
 import time
 from xml.sax.saxutils import escape
 
-from wn.appbundle import build_app, camera_executable_path, executable_path, remove_app
+from wn.appbundle import build_app, camera_executable_path, executable_path, keymap_executable_path, remove_app
 from wn.backend import create_backend
 from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
 from wn.clipboard import CONNECTED_STATE as CLIPBOARD_CONNECTED_STATE, PROTOCOL_VERSION as CLIPBOARD_PROTOCOL_VERSION, ClipboardServer, read_state as read_clipboard_state
 from wn.config import agent_has_work, config_path, load_config_skipping_bad_entries
 from wn.errors import WnError
+from wn.keymap import helper_arguments
 from wn.invocation import wn_command
 from wn.qmp import qmp_client_for
 from wn.share_sftp import SERVING_STATE, SftpServerSupervisor, read_mac_state, remove_file, share_paths, utc_now
@@ -49,17 +50,23 @@ NOTIFY_STATUS_OK = 0
 NOTIFY_READ_BYTES = 4096
 NOTIFIED_POLL_SECONDS = WRITE_INTERVAL_SECONDS
 CAMERA_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "camera-{}.pid")
+KEYMAP_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "keymap.pid")
+KEYMAP_STATE_FILE = os.path.join("~", "Library", "Application Support", "wn", "keymap-applied.txt")
 OLD_CAMERA_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "camera.pid")
 CAMERA_RESTART_SECONDS = 5
 CAMERA_STOP_SECONDS = 3
 CAMERA_LOG_PREFIX = "camera: "
+CAMERA_PROGRAM = "wn-camera"
+KEYMAP_PROGRAM = "wn-keymap"
+KEYMAP_LABEL = "keymap"
+UNINSTALL_KEYMAP_WARNING = "The key map is still in the config. It stops working in the UTM window until you install the agent again. To remove it for good, run {wn} keymap unset FROM for each mapping before you uninstall.\n"
 CAMERA_ACCESS_PREFIX = "wn-camera: access: "
 CAMERA_ACCESS_ALLOWED = "allowed"
 LOG_TAIL_BYTES = 64 * 1024
 BOOTOUT_POLL_SECONDS = 0.1
 BOOTOUT_WAIT_SECONDS = 10
 INVALID_ENTRY_LOG_PREFIX = "config: ignoring an invalid entry until it is fixed: "
-NOTHING_TO_DO_MESSAGE = "No VM in the config has battery_sync, camera, clipboard, or shares, so the agent has nothing to do"
+NOTHING_TO_DO_MESSAGE = "No VM in the config has battery_sync, camera, clipboard, or shares, and the key map is empty, so the agent has nothing to do"
 CONFIG_LOG_PREFIX = "config: "
 VM_LINE_INDENT = "  "
 
@@ -142,6 +149,10 @@ def camera_pid_file_path(vm_name):
 	return os.path.expanduser(CAMERA_PID_FILE.format(vm_name))
 
 
+def keymap_pid_file_path():
+	return os.path.expanduser(KEYMAP_PID_FILE)
+
+
 def _write_pid_file(path, pid):
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	with open(path, "w") as pid_file:
@@ -170,6 +181,19 @@ def foreground_pid():
 
 def camera_pid(vm_name):
 	return _live_pid(camera_pid_file_path(vm_name))
+
+
+def keymap_state_file_path():
+	return os.path.expanduser(KEYMAP_STATE_FILE)
+
+
+def keymap_command(keymap):
+	"""Return the wn-keymap command for ``keymap``. With an empty map, wn-keymap removes the mappings an earlier run left on, then exits."""
+	return [keymap_executable_path(), "--state", keymap_state_file_path()] + helper_arguments(keymap)
+
+
+def keymap_pid():
+	return _live_pid(keymap_pid_file_path())
 
 
 def render_launch_agent(python, working_directory):
@@ -262,15 +286,17 @@ def camera_command(vm_name):
 	return [camera_executable_path(), "--socket", camera_socket_file(vm_name)]
 
 
-class CameraSupervisor:
-	"""Runs wn-camera for one VM as a child, starts it again 5 s after it exits, and stops it with the agent.
+class HelperSupervisor:
+	"""Runs a helper such as wn-camera or wn-keymap as a child, starts it again 5 s after it exits, and stops it with the agent.
 
-	wn-camera writes to a pipe, and the supervisor copies each line to the agent log with the VM name in front. The supervisor logs its own message only when it differs from the last one.
+	The helper writes to a pipe, and the supervisor copies each line to the agent log with the label in front. The supervisor logs its own message, after the label and ``log_prefix``, only when it differs from the last one.
 	"""
 
-	def __init__(self, vm_name, command, log, popen=subprocess.Popen, wait=None):
-		self.vm_name = vm_name
+	def __init__(self, label, command, log, pid_file, program, log_prefix="", popen=subprocess.Popen, wait=None):
+		self.label = label
 		self.command = command
+		self.program = program
+		self.log_prefix = log_prefix
 		self.log = log
 		self.popen = popen
 		self.stopping = threading.Event()
@@ -279,19 +305,19 @@ class CameraSupervisor:
 		self.process = None
 		self.thread = None
 		self.last_message = None
-		self.pid_file = camera_pid_file_path(vm_name)
+		self.pid_file = pid_file
 
 	def _write(self, message):
 		if message == self.last_message:
 			return
 		self.last_message = message
-		self.log.write("{}: {}{}\n".format(self.vm_name, CAMERA_LOG_PREFIX, message))
+		self.log.write("{}: {}{}\n".format(self.label, self.log_prefix, message))
 		self.log.flush()
 
 	def _copy_output(self, stream):
 		with stream:
 			for line in iter(stream.readline, b""):
-				self.log.write("{}: {}\n".format(self.vm_name, line.decode("utf-8", "replace").rstrip("\r\n")))
+				self.log.write("{}: {}\n".format(self.label, line.decode("utf-8", "replace").rstrip("\r\n")))
 				self.log.flush()
 
 	def _spawn(self):
@@ -320,7 +346,7 @@ class CameraSupervisor:
 				remove_file(self.pid_file)
 				if self.stopping.is_set():
 					return
-				self._write("wn-camera exited with code {}. Starting it again in {} s".format(code, CAMERA_RESTART_SECONDS))
+				self._write("{} exited with code {}. Starting it again in {} s".format(self.program, code, CAMERA_RESTART_SECONDS))
 			self.wait(CAMERA_RESTART_SECONDS)
 
 	def start(self):
@@ -328,7 +354,7 @@ class CameraSupervisor:
 		self.thread.start()
 
 	def stop(self):
-		"""Send SIGTERM to wn-camera, and SIGKILL if it has not exited 3 s later."""
+		"""Send SIGTERM to the helper, and SIGKILL if it has not exited 3 s later."""
 		with self.lock:
 			self.stopping.set()
 			process = self.process
@@ -353,7 +379,7 @@ def load_serving_config(log, path=None):
 
 
 class AgentServices:
-	"""Keeps one CameraSupervisor per VM with camera on, and the battery file of each VM with battery_sync, in line with the config file."""
+	"""Keeps one wn-camera supervisor per VM with camera on, one wn-keymap supervisor when the key map is not empty, and the battery file of each VM with battery_sync, in line with the config file."""
 
 	def __init__(self, output, popen=subprocess.Popen, config_file=None):
 		self.output = output
@@ -363,6 +389,8 @@ class AgentServices:
 		self.config_error = None
 		self.cameras = {}
 		self.battery_files = {}
+		self.keymap = None
+		self.keymap_settings = {}
 
 	def _mtime(self):
 		try:
@@ -382,9 +410,27 @@ class AgentServices:
 			del self.cameras[name]
 		for name in wanted:
 			if name not in self.cameras:
-				camera = CameraSupervisor(name, camera_command(name), self.output, self.popen)
+				camera = HelperSupervisor(name, camera_command(name), self.output, camera_pid_file_path(name), CAMERA_PROGRAM, CAMERA_LOG_PREFIX, self.popen)
 				self.cameras[name] = camera
 				camera.start()
+		if config.keymap != self.keymap_settings:
+			self._stop_keymap()
+			if config.keymap:
+				self.keymap = HelperSupervisor(KEYMAP_LABEL, keymap_command(config.keymap), self.output, keymap_pid_file_path(), KEYMAP_PROGRAM, popen=self.popen)
+				self.keymap.start()
+			self.keymap_settings = dict(config.keymap)
+		if not config.keymap:
+			self._remove_left_over_keymap()
+
+	def _remove_left_over_keymap(self):
+		"""Run wn-keymap once with no mappings when a killed wn-keymap left its mappings on."""
+		if os.path.exists(keymap_state_file_path()) and os.path.exists(keymap_executable_path()):
+			self.popen(keymap_command({})).wait()
+
+	def _stop_keymap(self):
+		if self.keymap is not None:
+			self.keymap.stop()
+			self.keymap = None
 
 	def _log_config_error(self, message):
 		if message != self.config_error:
@@ -417,6 +463,7 @@ class AgentServices:
 		for camera in self.cameras.values():
 			camera.stop()
 		self.cameras = {}
+		self._stop_keymap()
 
 
 def serve(config, output, wait=None, popen=subprocess.Popen):
@@ -584,6 +631,14 @@ def _uninstall_share_warning(count):
 	return "{} shares are still in the config. They stop working until you install the agent again. To remove them for good, run {} {} NAME for each before you uninstall.\n".format(count, wn_command(), REMOVE_COMMAND)
 
 
+def _keymap_line(keymap):
+	if not keymap:
+		return "Key map: none in the config"
+	count = "1 mapping" if len(keymap) == 1 else "{} mappings".format(len(keymap))
+	pid = keymap_pid()
+	return "Key map: {}, {}".format(count, "{} running, PID {}".format(KEYMAP_PROGRAM, pid) if pid is not None else "{} stopped".format(KEYMAP_PROGRAM))
+
+
 def _vm_status_lines(config, vm_name, running):
 	settings = config.vm(vm_name)
 	battery = _battery_file_line(battery_file_path(vm_name, settings)) if settings.battery_sync else "Battery file: off in the config"
@@ -605,6 +660,7 @@ def agent_status(config, output, vm_name=None, run=None, uid=None):
 	]
 	if pid is None and not agent_has_work(config):
 		lines.append(NOTHING_TO_DO_MESSAGE)
+	lines.append(_keymap_line(config.keymap))
 	names = list(config.vms) if vm_name is None else [vm_name]
 	if not names:
 		lines.append("VMs: none in the config")
@@ -631,6 +687,8 @@ def run_agent_command(arguments, config, output, messages=None, wait=None, vm_na
 		shares = [share for share in config.shares if share.vm in config.vms]
 		if shares and os.path.exists(launch_agent_path()):
 			output.write(_uninstall_share_warning(len(shares)))
+		if config.keymap and os.path.exists(launch_agent_path()):
+			output.write(UNINSTALL_KEYMAP_WARNING.format(wn=wn_command()))
 		if uninstall_launch_agent():
 			output.write("Removed {}\n".format(launch_agent_path()))
 		else:

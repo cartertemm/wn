@@ -67,10 +67,10 @@ def _agent_items():
 
 
 def plan_delete(name, config, backend, in_utm):
-	"""Return the items to remove for VM ``name``, in removal order. Only things that exist are listed. A battery file that another VM in the config also uses stays. The agent goes with the last VM in the config. The VM's settings go last, and only when every other item was removed, so that a failed run can be repeated."""
+	"""Return the items to remove for VM ``name``, in removal order. Only things that exist are listed. A battery file that another VM in the config also uses stays. The agent goes with the last VM in the config, unless the key map needs it. The VM's settings go last, and only when every other item was removed, so that a failed run can be repeated."""
 	others = {battery_file_path(other, settings) for other, settings in config.vms.items() if other != name}
 	items = _vm_items(name, config, backend, in_utm, others)
-	if not set(config.vms) - {name}:
+	if not set(config.vms) - {name} and not config.keymap:
 		items += _agent_items()
 	if os.path.exists(config_path()) and (name in config.vms or shares_for_vm(config.shares, name)):
 		items.append(DeleteItem("the settings for {} in {}".format(name, config_path()), functools.partial(remove_vm_settings, name), needs_success=True))

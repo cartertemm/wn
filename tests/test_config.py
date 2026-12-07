@@ -297,6 +297,36 @@ class ConfigTests(unittest.TestCase):
 		self.assertTrue(agent_has_work(Config(vms={"W": VMSettings(battery_sync=False, camera=True)})))
 		self.assertTrue(agent_has_work(Config(vms={"W": quiet}, shares=(share,))))
 		self.assertFalse(agent_has_work(Config(vms={"X": quiet}, shares=(share,))))
+		self.assertTrue(agent_has_work(Config(keymap={"caps_lock": "kp_0"})))
+
+	def test_keymap_defaults_to_empty(self):
+		self.assertEqual(load_config().keymap, {})
+
+	def test_keymap_is_loaded(self):
+		self.write_config(json.dumps({"keymap": {"caps_lock": "kp_0"}}))
+		self.assertEqual(load_config().keymap, {"caps_lock": "kp_0"})
+
+	def test_bad_keymap_raises_config_error(self):
+		for keymap in ([], {"capslock": "kp_0"}, {"caps_lock": "nokey"}):
+			with self.subTest(keymap=keymap):
+				self.write_config(json.dumps({"keymap": keymap}))
+				with self.assertRaisesRegex(ConfigError, "keymap"):
+					load_config()
+
+	def test_skipping_load_leaves_out_bad_keymap_entries(self):
+		self.write_config(json.dumps({"vms": {"Windows": {"camera": True}}, "keymap": {"capslock": "kp_0", "f1": "esc", "f2": "nokey", "f3": 1}}))
+		config, problems = load_config_skipping_bad_entries()
+		self.assertEqual((config.vm("Windows").camera, config.keymap), (True, {"f1": "esc"}))
+		self.assertEqual(len(problems), 3)
+		for problem, text in zip(problems, ("in place of 'capslock'", "nokey", "the value for 'f3' must be a key name")):
+			self.assertTrue(problem.startswith("{}: keymap: ".format(config_path())), problem)
+			self.assertIn(text, problem)
+
+	def test_skipping_load_leaves_out_a_keymap_that_is_not_an_object(self):
+		self.write_config(json.dumps({"vms": {"Windows": {"camera": True}}, "keymap": []}))
+		config, problems = load_config_skipping_bad_entries()
+		self.assertEqual((config.vm("Windows").camera, config.keymap), (True, {}))
+		self.assertEqual(problems, ["{}: setting 'keymap' has the wrong type".format(config_path())])
 
 	def test_shares_default_to_none(self):
 		self.assertEqual(load_config().shares, ())

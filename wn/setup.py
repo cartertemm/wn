@@ -13,7 +13,7 @@ from typing import Optional, Tuple
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
-from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_vm_settings, vm_hint
+from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_config_file, update_vm_settings, vm_hint
 from wn.downloads import BYTES_PER_GB, CACHE_FILE_NAME, DEFAULT_DOWNLOADS_DIR, WINDOWS_ROLE, fetch_all, verified_roles
 from wn.errors import WnError
 from wn.invocation import wn_command
@@ -46,6 +46,7 @@ PAYLOAD_IMAGE = "wnsetup.iso"
 DISK_IMAGE = DEFAULT_OPTIONS["disk_image"]
 SOFTWARE_NVDA = "nvda"
 SOFTWARE_CHOICES = ((SOFTWARE_NVDA, "NVDA screen reader"),)
+CAPS_LOCK_TARGET = "kp_0"
 STOPPED_STATE = "stopped"
 DEFAULT_DISK_GIB = 64
 # Measured peak near 40 GB with Microsoft's ISO: an 8.1 GB download cache, the 8.5 GB ISO copy, and the disk image during install.
@@ -98,6 +99,7 @@ class SetupOptions:
 	battery_file: Optional[str] = None
 	camera: bool = True
 	iso: Optional[str] = None
+	remap_caps_lock: bool = False
 
 
 def nearest_existing_directory(path):
@@ -293,6 +295,7 @@ class Installer:
 			computer_name=computer_name_for(options.name),
 			edition=options.edition,
 			time_zone=mac_time_zone(),
+			num_lock_off=options.remap_caps_lock,
 		)
 
 	def restart_utm_and_wait(self):
@@ -440,22 +443,26 @@ class Installer:
 
 	def register_vm(self):
 		update_vm_settings(self.options.name, {"camera": self.options.camera, "battery_sync": self.options.battery})
+		if self.options.remap_caps_lock:
+			update_config_file({"keymap": dict(load_config().keymap, caps_lock=CAPS_LOCK_TARGET)})
 		self.report("Added {} to {}".format(self.options.name, config_path()))
 
 	def update_agent(self):
-		if self.options.battery or self.options.camera:
+		if self.options.battery or self.options.camera or self.options.remap_caps_lock:
 			self.start_agent()
 		elif os.path.exists(launch_agent_path()) and not agent_has_work(load_config()):
 			self.output.write("If you no longer want the wn agent, run {} agent --uninstall\n".format(wn_command()))
 
 	def start_agent(self):
-		"""Install and start the launch agent that writes the Mac's battery to the battery file and runs wn-camera."""
+		"""Install and start the launch agent that writes the Mac's battery to the battery file, runs wn-camera, and applies the key map."""
 		path = self.install_agent()
 		lines = ["Installed the wn agent and started it: {}".format(path)]
 		if self.options.battery:
 			lines.append("It writes the Mac's battery status to {} for the battery in Windows.".format(self.battery_file))
 		if self.options.camera:
 			lines.append(CAMERA_PROMPT_TEXT)
+		if self.options.remap_caps_lock:
+			lines.append("It applies the key map while UTM is in front.")
 		lines += [
 			"Log: {}".format(os.path.expanduser(LOG_PATH)),
 			"To remove it: {} agent --uninstall".format(wn_command()),

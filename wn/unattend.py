@@ -45,6 +45,7 @@ MIC_SPEAKER_SCRIPT = "hide-mic-speaker.ps1"
 BATTERY_INSTALLER = "install-wn-acpi.ps1"
 BATTERY_NOTIFY_INSTALLER = "install-wn-battery-notify.ps1"
 BATTERY_NOTIFY_SOURCE = "wn-battery-notify.cs"
+NUM_LOCK_OFF_INDICATORS = 2147483648
 WINPE_DRIVER_FOLDER = "$WinPEDriver$"
 DRIVER_SUBPATH = ("w11", "ARM64")
 FIRST_LOGON_DRIVERS = ("NetKVM", "viogpudo", "vioinput", "viostor", "vioscsi", "vioserial", "Balloon", "viorng")
@@ -105,6 +106,7 @@ class UnattendOptions:
 	edition: str = DEFAULT_EDITION
 	time_zone: str = DEFAULT_TIME_ZONE
 	first_logon_commands: Tuple[str, ...] = ()
+	num_lock_off: bool = False
 
 
 def windows_time_zone(iana_name):
@@ -136,8 +138,8 @@ def _logged(command):
 	return "{} >> {} 2>&1".format(command, SETUP_LOG)
 
 
-def setup_commands(guest_tools_name, nvda_installer_name=None, battery=True):
-	"""Return the first-logon commands that finish the VM: drivers, display, guest tools, NVDA, power settings, audio, battery driver and service, then a reboot."""
+def setup_commands(guest_tools_name, nvda_installer_name=None, battery=True, num_lock_off=False):
+	"""Return the first-logon commands that finish the VM: drivers, display, guest tools, NVDA, Num Lock, power settings, audio, battery driver and service, then a reboot."""
 	driver_folder = "\\".join(DRIVER_SUBPATH)
 	commands = [
 		_on_payload_drive(_logged("pnputil /add-driver %d:\\{}\\{}\\{}\\*.inf /install".format(VIRTIO_FOLDER, driver, driver_folder)))
@@ -149,6 +151,8 @@ def setup_commands(guest_tools_name, nvda_installer_name=None, battery=True):
 		commands.append(_on_payload_drive(_logged("%d:\\{}\\{} --install-silent --enable-start-on-logon=True".format(TOOLS_FOLDER, nvda_installer_name))))
 		commands.append("cmd /c for /l %i in (1,1,{}) do @if not exist \"{}\" ping -n 3 127.0.0.1 >nul".format(NVDA_INSTALL_WAIT_ROUNDS, NVDA_INSTALLED_PATH))
 		commands.append(_logged("cmd /c reg add \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility\" /v Configuration /t REG_SZ /d nvda_nvda_v1 /f"))
+	if num_lock_off:
+		commands.append(_logged("cmd /c reg add \"HKCU\\Control Panel\\Keyboard\" /v InitialKeyboardIndicators /t REG_SZ /d {} /f".format(NUM_LOCK_OFF_INDICATORS)))
 	commands += [_logged("cmd /c powercfg {}".format(setting)) for setting in POWER_SETTINGS]
 	commands.append(_on_payload_drive(_logged("powershell -ExecutionPolicy Bypass -File %d:\\{}\\{}".format(TOOLS_FOLDER, MIC_SPEAKER_SCRIPT))))
 	if battery:
@@ -253,12 +257,15 @@ def _specialize(root, options):
 	_add_values(shell, [("ComputerName", options.computer_name), ("TimeZone", options.time_zone)])
 	deployment = _component(settings, "Microsoft-Windows-Deployment")
 	commands = _add(deployment, "RunSynchronous")
-	for order, path in enumerate((
+	paths = [
 		r"reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f",
 		r"reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f",
 		r"reg add HKLM\SYSTEM\CurrentControlSet\Control\BitLocker /v PreventDeviceEncryption /t REG_DWORD /d 1 /f",
 		r'reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f',
-	), start=1):
+	]
+	if options.num_lock_off:
+		paths.append(r'reg add "HKU\.DEFAULT\Control Panel\Keyboard" /v InitialKeyboardIndicators /t REG_SZ /d {} /f'.format(NUM_LOCK_OFF_INDICATORS))
+	for order, path in enumerate(paths, start=1):
 		_add_values(_add(commands, "RunSynchronousCommand", list_item=True), [("Order", order), ("Path", path)])
 
 

@@ -350,6 +350,34 @@ class RunTests(InstallerTestCase):
 		self.installer(battery=False, camera=False).run()
 		self.assertNotIn("--uninstall", self.output.getvalue())
 
+	def test_remap_caps_lock_adds_the_mapping_and_keeps_the_others(self):
+		update_config_file({"keymap": {"meta_r": "ctrl_r"}})
+		self.installer(remap_caps_lock=True).run()
+		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
+			self.assertEqual(json.load(config_file)["keymap"], {"meta_r": "ctrl_r", "caps_lock": "kp_0"})
+
+	def test_remap_caps_lock_turns_num_lock_off_in_windows(self):
+		self.installer(remap_caps_lock=True).run()
+		self.assertTrue(self.payload_calls[0][0].num_lock_off)
+
+	def test_no_remap_keeps_the_key_map_and_num_lock(self):
+		self.installer().run()
+		with open(os.path.join(self.directory.name, ".config", "wn", "config.json")) as config_file:
+			self.assertNotIn("keymap", json.load(config_file))
+		self.assertFalse(self.payload_calls[0][0].num_lock_off)
+
+	def test_remap_caps_lock_without_battery_and_camera_installs_the_agent(self):
+		self.installer(battery=False, camera=False, remap_caps_lock=True).run()
+		self.assertEqual(len(self.agent_installs), 1)
+		output = self.output.getvalue()
+		self.assertIn("It applies the key map while UTM is in front.", output)
+		self.assertNotIn("battery status", output)
+		self.assertNotIn("Click Allow", output)
+
+	def test_agent_message_without_remap_does_not_mention_the_key_map(self):
+		self.installer().run()
+		self.assertNotIn("key map", self.output.getvalue())
+
 	def test_falls_back_to_plain_ramfb_when_desktop_stays_blank(self):
 		self.desktop_drawn.return_value = False
 		self.installer().run()

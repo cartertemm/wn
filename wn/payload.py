@@ -141,7 +141,7 @@ def build_payload_iso(image_path, unattend_options, virtio_iso, guest_tools_iso,
 		extra_tools = [nvda_installer] if nvda_installer else []
 		guest_tools_name = stage_payload(staging, virtio_iso, guest_tools_iso, extra_tools, battery)
 		nvda_name = os.path.basename(nvda_installer) if nvda_installer else None
-		commands = tuple(setup_commands(guest_tools_name, nvda_name, battery))
+		commands = tuple(setup_commands(guest_tools_name, nvda_name, battery, unattend_options.num_lock_off))
 		answer_file = build_unattend(dataclasses.replace(unattend_options, first_logon_commands=commands))
 		with open(os.path.join(staging, ANSWER_FILE_NAME), "wb") as output:
 			output.write(answer_file)

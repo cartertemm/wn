@@ -190,6 +190,18 @@ class SpecializeTests(unittest.TestCase):
 		paths = [text(command, "u:Path") for command in deployment.findall("u:RunSynchronous/u:RunSynchronousCommand", NS)]
 		self.assertIn(r'reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f', paths)
 
+	def test_num_lock_stays_on_by_default(self):
+		deployment = component(parse(), "specialize", "Microsoft-Windows-Deployment")
+		paths = [text(command, "u:Path") for command in deployment.findall("u:RunSynchronous/u:RunSynchronousCommand", NS)]
+		self.assertFalse(any("InitialKeyboardIndicators" in path for path in paths))
+
+	def test_num_lock_off_for_the_default_user(self):
+		deployment = component(parse(options(num_lock_off=True)), "specialize", "Microsoft-Windows-Deployment")
+		paths = [text(command, "u:Path") for command in deployment.findall("u:RunSynchronous/u:RunSynchronousCommand", NS)]
+		self.assertIn(r'reg add "HKU\.DEFAULT\Control Panel\Keyboard" /v InitialKeyboardIndicators /t REG_SZ /d 2147483648 /f', paths)
+		orders = [text(command, "u:Order") for command in deployment.findall("u:RunSynchronous/u:RunSynchronousCommand", NS)]
+		self.assertEqual(orders, [str(order) for order in range(1, len(paths) + 1)])
+
 
 class OOBETests(unittest.TestCase):
 	def setUp(self):
@@ -341,6 +353,15 @@ class SetupCommandTests(unittest.TestCase):
 		self.assertNotIn("install-wn-acpi", joined)
 		self.assertNotIn("install-wn-battery-notify", joined)
 		self.assertEqual(len(commands), len(self.commands) - 2)
+
+	def test_num_lock_stays_on_by_default(self):
+		self.assertNotIn("InitialKeyboardIndicators", "\n".join(self.commands))
+
+	def test_num_lock_off(self):
+		commands = setup_commands("utm-guest-tools-0.1.271.exe", "nvda_2026.3.1.exe", num_lock_off=True)
+		self.assertIn("cmd /c reg add \"HKCU\\Control Panel\\Keyboard\" /v InitialKeyboardIndicators /t REG_SZ /d 2147483648 /f >> C:\\wn-setup.log 2>&1", commands)
+		self.assertEqual(len(commands), len(self.commands) + 1)
+		self.assertTrue(commands[-1].endswith("shutdown /r /t 5"))
 
 	def test_commands_fit_unattend_limit(self):
 		build_unattend(options(first_logon_commands=tuple(self.commands)))

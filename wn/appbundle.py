@@ -12,6 +12,7 @@ from wn.errors import WnError
 BUNDLE_IDENTIFIER = "com.wn.agent"
 BUNDLE_NAME = "wn-agent"
 CAMERA_NAME = "wn-camera"
+KEYMAP_NAME = "wn-keymap"
 APP_PATH = os.path.join("~", "Library", "Application Support", "wn", BUNDLE_NAME + ".app")
 PACKAGE_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 STUB_SOURCE = os.path.join(PACKAGE_DIRECTORY, "launchd", BUNDLE_NAME + ".c")
@@ -19,6 +20,9 @@ CAMERA_DIRECTORY = os.path.join(PACKAGE_DIRECTORY, "camera")
 CAMERA_SOURCE_NAMES = ("main.m", "capture.m", "uvc.c", "usbredir.c")
 CAMERA_SOURCE_SUFFIXES = (".c", ".h", ".m")
 CAMERA_FRAMEWORKS = ("AVFoundation", "CoreMedia", "CoreVideo", "Foundation", "VideoToolbox")
+KEYMAP_DIRECTORY = os.path.join(PACKAGE_DIRECTORY, "keymap-helper")
+KEYMAP_SOURCE = os.path.join(KEYMAP_DIRECTORY, "main.m")
+KEYMAP_FRAMEWORKS = ("AppKit", "Foundation", "IOKit")
 SOURCE_HASH_FILE = "wn-source.sha256"
 CLANG_PATH = "/usr/bin/clang"
 CODESIGN_PATH = "/usr/bin/codesign"
@@ -41,6 +45,10 @@ def executable_path():
 
 def camera_executable_path():
 	return os.path.join(app_path(), "Contents", "MacOS", CAMERA_NAME)
+
+
+def keymap_executable_path():
+	return os.path.join(app_path(), "Contents", "MacOS", KEYMAP_NAME)
 
 
 def source_hash_path():
@@ -71,16 +79,25 @@ def camera_build_command(output):
 	return command
 
 
+def keymap_build_command(output):
+	"""Return the clang command that builds wn-keymap at ``output``."""
+	command = [CLANG_PATH, "-O2", "-fobjc-arc", "-Wall", "-o", output, KEYMAP_SOURCE]
+	for framework in KEYMAP_FRAMEWORKS:
+		command += ["-framework", framework]
+	return command
+
+
 def _build_commands():
 	return [
 		[CLANG_PATH, "-O2", "-o", executable_path(), STUB_SOURCE],
 		camera_build_command(camera_executable_path()),
+		keymap_build_command(keymap_executable_path()),
 	]
 
 
 def _source_files():
 	names = sorted(name for name in os.listdir(CAMERA_DIRECTORY) if name.endswith(CAMERA_SOURCE_SUFFIXES))
-	return [STUB_SOURCE] + [os.path.join(CAMERA_DIRECTORY, name) for name in names]
+	return [STUB_SOURCE] + [os.path.join(CAMERA_DIRECTORY, name) for name in names] + [KEYMAP_SOURCE]
 
 
 def source_hash():
@@ -110,14 +127,14 @@ def _check(result, tool):
 
 
 def build_app(run=None):
-	"""Write the bundle, compile the launcher stub and wn-camera, and sign it ad hoc. Return the bundle path.
+	"""Write the bundle, compile the launcher stub, wn-camera and wn-keymap, and sign it ad hoc. Return the bundle path.
 
 	macOS ties the camera grant to the bundle's code hash, so the bundle is rebuilt only when its sources change.
 	"""
 	run = run or subprocess.run
 	path = app_path()
 	expected = source_hash()
-	if installed_source_hash() == expected and os.path.exists(executable_path()) and os.path.exists(camera_executable_path()):
+	if installed_source_hash() == expected and os.path.exists(executable_path()) and os.path.exists(camera_executable_path()) and os.path.exists(keymap_executable_path()):
 		return path
 	remove_app()
 	os.makedirs(os.path.dirname(executable_path()))
@@ -126,7 +143,7 @@ def build_app(run=None):
 		plistlib.dump(info_plist(), plist_file)
 	try:
 		for command in _build_commands():
-			_check(run(command, capture_output=True, text=True), "clang")
+			_check(run(command, capture_output=True, text=True), os.path.basename(command[0]))
 		with open(source_hash_path(), "w") as hash_file:
 			hash_file.write(expected + "\n")
 		_check(run([CODESIGN_PATH, "--sign", AD_HOC_IDENTITY, "--force", "--deep", path], capture_output=True, text=True), "codesign")
