@@ -64,7 +64,9 @@ class AppBundleTests(unittest.TestCase):
 		])
 
 	def test_keymap_build_command(self):
-		self.assertEqual(keymap_build_command("/out/wn-keymap"), ["/usr/bin/swiftc", "-O", "-o", "/out/wn-keymap", KEYMAP_SOURCE])
+		self.assertEqual(keymap_build_command("/out/wn-keymap"), ["/usr/bin/clang", "-O2", "-fobjc-arc", "-Wall", "-o", "/out/wn-keymap", KEYMAP_SOURCE,
+			"-framework", "AppKit", "-framework", "Foundation", "-framework", "IOKit",
+		])
 
 	def test_build_writes_info_plist(self):
 		self.assertEqual(build_app(run=self.run), self.app)
@@ -97,11 +99,12 @@ class AppBundleTests(unittest.TestCase):
 		self.assertIn("invalid active developer path", str(caught.exception))
 		self.assertEqual(self.run.call_count, 1)
 
-	def test_build_names_swiftc_when_the_keymap_fails(self):
-		self.run.side_effect = [completed(), completed(), completed(1, "main.swift: error")]
+	def test_build_reports_a_keymap_failure(self):
+		self.run.side_effect = [completed(), completed(), completed(1, "main.m: error")]
 		with self.assertRaises(AppBundleError) as caught:
 			build_app(run=self.run)
-		self.assertIn("swiftc failed", str(caught.exception))
+		self.assertIn("clang failed", str(caught.exception))
+		self.assertIn("main.m: error", str(caught.exception))
 
 	def test_build_reports_a_signing_failure(self):
 		self.run.side_effect = [completed(), completed(), completed(), completed(1, "resource fork not allowed")]

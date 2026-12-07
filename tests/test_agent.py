@@ -28,6 +28,7 @@ from wn.agent import (
 	battery_status,
 	camera_pid_file_path,
 	keymap_pid_file_path,
+	keymap_state_file_path,
 	install_launch_agent,
 	launch_agent_path,
 	parse_pmset,
@@ -244,7 +245,7 @@ class LaunchAgentTests(unittest.TestCase):
 	def test_install_builds_the_app_before_loading_it(self):
 		install_launch_agent("/usr/bin/python3", "/repo", run=self.run, uid=501)
 		commands = [call.args[0][0] for call in self.run.call_args_list]
-		self.assertEqual(commands, ["/usr/bin/clang", "/usr/bin/clang", "/usr/bin/swiftc", "/usr/bin/codesign", "/bin/launchctl"])
+		self.assertEqual(commands, ["/usr/bin/clang", "/usr/bin/clang", "/usr/bin/clang", "/usr/bin/codesign", "/bin/launchctl"])
 		self.assertTrue(os.path.isfile(os.path.join(app_path(), "Contents", "Info.plist")))
 
 	def test_install_reports_a_build_failure_without_loading(self):
@@ -1342,7 +1343,7 @@ class AgentKeymapTests(unittest.TestCase):
 
 	def test_starts_wn_keymap_with_the_map(self):
 		keymap = self.apply({"caps_lock": "kp_0"})
-		self.assertEqual(keymap.arguments[:2], ("keymap", [keymap_executable_path(), "--map", "0x700000039:0x700000062"]))
+		self.assertEqual(keymap.arguments[:2], ("keymap", [keymap_executable_path(), "--state", keymap_state_file_path(), "--map", "0x700000039:0x700000062"]))
 		self.assertEqual(keymap.arguments[3], keymap_pid_file_path())
 		keymap.start.assert_called_once_with()
 
@@ -1359,7 +1360,7 @@ class AgentKeymapTests(unittest.TestCase):
 		old = self.apply({"caps_lock": "kp_0"})
 		new = self.apply({"caps_lock": "kp_1"})
 		old.stop.assert_called_once_with()
-		self.assertEqual(new.arguments[1], [keymap_executable_path(), "--map", "0x700000039:0x700000059"])
+		self.assertEqual(new.arguments[1], [keymap_executable_path(), "--state", keymap_state_file_path(), "--map", "0x700000039:0x700000059"])
 		new.start.assert_called_once_with()
 
 	def test_leaves_wn_keymap_alone_when_the_map_does_not_change(self):
@@ -1376,6 +1377,44 @@ class AgentKeymapTests(unittest.TestCase):
 
 	def test_pid_file(self):
 		self.assertEqual(keymap_pid_file_path(), os.path.join(self.home.name, "Library", "Application Support", "wn", "keymap.pid"))
+
+	def test_state_file(self):
+		self.assertEqual(keymap_state_file_path(), os.path.join(self.home.name, "Library", "Application Support", "wn", "keymap-applied.txt"))
+
+	def make_file(self, path):
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		open(path, "w").close()
+
+	def test_an_empty_map_removes_mappings_a_killed_wn_keymap_left_on(self):
+		self.make_file(keymap_state_file_path())
+		self.make_file(keymap_executable_path())
+		popen = mock.Mock()
+		self.services.popen = popen
+		self.apply({})
+		popen.assert_called_once_with([keymap_executable_path(), "--state", keymap_state_file_path()])
+		popen.return_value.wait.assert_called_once_with()
+
+	def test_an_empty_map_runs_nothing_without_left_over_mappings(self):
+		self.make_file(keymap_executable_path())
+		popen = mock.Mock()
+		self.services.popen = popen
+		self.apply({})
+		popen.assert_not_called()
+
+	def test_an_empty_map_runs_nothing_without_wn_keymap(self):
+		self.make_file(keymap_state_file_path())
+		popen = mock.Mock()
+		self.services.popen = popen
+		self.apply({})
+		popen.assert_not_called()
+
+	def test_a_map_leaves_the_cleanup_to_wn_keymap(self):
+		self.make_file(keymap_state_file_path())
+		self.make_file(keymap_executable_path())
+		popen = mock.Mock()
+		self.services.popen = popen
+		self.apply({"caps_lock": "kp_0"})
+		popen.assert_not_called()
 
 
 class AgentKeymapStatusTests(unittest.TestCase):

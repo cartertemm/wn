@@ -21,10 +21,10 @@ CAMERA_SOURCE_NAMES = ("main.m", "capture.m", "uvc.c", "usbredir.c")
 CAMERA_SOURCE_SUFFIXES = (".c", ".h", ".m")
 CAMERA_FRAMEWORKS = ("AVFoundation", "CoreMedia", "CoreVideo", "Foundation", "VideoToolbox")
 KEYMAP_DIRECTORY = os.path.join(PACKAGE_DIRECTORY, "keymap-helper")
-KEYMAP_SOURCE = os.path.join(KEYMAP_DIRECTORY, "main.swift")
+KEYMAP_SOURCE = os.path.join(KEYMAP_DIRECTORY, "main.m")
+KEYMAP_FRAMEWORKS = ("AppKit", "Foundation", "IOKit")
 SOURCE_HASH_FILE = "wn-source.sha256"
 CLANG_PATH = "/usr/bin/clang"
-SWIFTC_PATH = "/usr/bin/swiftc"
 CODESIGN_PATH = "/usr/bin/codesign"
 AD_HOC_IDENTITY = "-"
 APP_DATA_USAGE = "wn-agent writes the Mac's battery status to the battery file that UTM shares with the Windows VM."
@@ -80,8 +80,11 @@ def camera_build_command(output):
 
 
 def keymap_build_command(output):
-	"""Return the swiftc command that builds wn-keymap at ``output``."""
-	return [SWIFTC_PATH, "-O", "-o", output, KEYMAP_SOURCE]
+	"""Return the clang command that builds wn-keymap at ``output``."""
+	command = [CLANG_PATH, "-O2", "-fobjc-arc", "-Wall", "-o", output, KEYMAP_SOURCE]
+	for framework in KEYMAP_FRAMEWORKS:
+		command += ["-framework", framework]
+	return command
 
 
 def _build_commands():

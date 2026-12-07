@@ -51,6 +51,7 @@ NOTIFY_READ_BYTES = 4096
 NOTIFIED_POLL_SECONDS = WRITE_INTERVAL_SECONDS
 CAMERA_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "camera-{}.pid")
 KEYMAP_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "keymap.pid")
+KEYMAP_STATE_FILE = os.path.join("~", "Library", "Application Support", "wn", "keymap-applied.txt")
 OLD_CAMERA_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "camera.pid")
 CAMERA_RESTART_SECONDS = 5
 CAMERA_STOP_SECONDS = 3
@@ -180,6 +181,15 @@ def foreground_pid():
 
 def camera_pid(vm_name):
 	return _live_pid(camera_pid_file_path(vm_name))
+
+
+def keymap_state_file_path():
+	return os.path.expanduser(KEYMAP_STATE_FILE)
+
+
+def keymap_command(keymap):
+	"""Return the wn-keymap command for ``keymap``. With an empty map, wn-keymap removes the mappings an earlier run left on, then exits."""
+	return [keymap_executable_path(), "--state", keymap_state_file_path()] + helper_arguments(keymap)
 
 
 def keymap_pid():
@@ -406,9 +416,16 @@ class AgentServices:
 		if config.keymap != self.keymap_settings:
 			self._stop_keymap()
 			if config.keymap:
-				self.keymap = HelperSupervisor(KEYMAP_LABEL, [keymap_executable_path()] + helper_arguments(config.keymap), self.output, keymap_pid_file_path(), KEYMAP_PROGRAM, popen=self.popen)
+				self.keymap = HelperSupervisor(KEYMAP_LABEL, keymap_command(config.keymap), self.output, keymap_pid_file_path(), KEYMAP_PROGRAM, popen=self.popen)
 				self.keymap.start()
 			self.keymap_settings = dict(config.keymap)
+		if not config.keymap:
+			self._remove_left_over_keymap()
+
+	def _remove_left_over_keymap(self):
+		"""Run wn-keymap once with no mappings when a killed wn-keymap left its mappings on."""
+		if os.path.exists(keymap_state_file_path()) and os.path.exists(keymap_executable_path()):
+			self.popen(keymap_command({})).wait()
 
 	def _stop_keymap(self):
 		if self.keymap is not None:
