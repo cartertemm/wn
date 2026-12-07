@@ -1066,11 +1066,12 @@ class AgentShareTests(unittest.TestCase):
 	def test_status_leaves_out_shares_of_another_vm(self):
 		self.assertIn("Shares: none in the config\n", self.status([share_item(vm="Other")]))
 
-	def uninstall(self, shares, installed=True, vms=None):
+	def uninstall(self, shares, installed=True, vms=None, keymap=None):
+		extra = {"keymap": keymap} if keymap else {}
 		if vms is None:
-			write_one_vm_config(self.home.name, shares=shares)
+			write_one_vm_config(self.home.name, shares=shares, **extra)
 		else:
-			write_config(self.home.name, {"shares": shares, "default_vm": next(iter(vms)), "vms": vms})
+			write_config(self.home.name, dict(extra, shares=shares, default_vm=next(iter(vms)), vms=vms))
 		os.makedirs(os.path.dirname(launch_agent_path()))
 		if installed:
 			open(launch_agent_path(), "w").close()
@@ -1104,6 +1105,21 @@ class AgentShareTests(unittest.TestCase):
 
 	def test_uninstall_when_not_installed_does_not_warn(self):
 		self.assertEqual(self.uninstall([share_item()], installed=False), "The launch agent is not installed\n")
+
+	def test_uninstall_warns_about_the_key_map(self):
+		stdout = self.uninstall([], keymap={"caps_lock": "kp_0"})
+		self.assertTrue(stdout.startswith("The key map is still in the config. It stops working in the UTM window until you install the agent again. To remove it for good, run wn keymap unset FROM for each mapping before you uninstall.\n"))
+
+	def test_uninstall_warns_about_shares_and_the_key_map(self):
+		stdout = self.uninstall([share_item()], keymap={"caps_lock": "kp_0"})
+		self.assertTrue(stdout.startswith("1 share is still in the config."))
+		self.assertIn("The key map is still in the config.", stdout)
+
+	def test_uninstall_without_a_key_map_does_not_warn_about_it(self):
+		self.assertNotIn("key map", self.uninstall([]))
+
+	def test_uninstall_when_not_installed_does_not_warn_about_the_key_map(self):
+		self.assertEqual(self.uninstall([], installed=False, keymap={"caps_lock": "kp_0"}), "The launch agent is not installed\n")
 
 
 class AgentTwoVMTests(unittest.TestCase):

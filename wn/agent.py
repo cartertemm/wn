@@ -58,6 +58,7 @@ CAMERA_LOG_PREFIX = "camera: "
 CAMERA_PROGRAM = "wn-camera"
 KEYMAP_PROGRAM = "wn-keymap"
 KEYMAP_LABEL = "keymap"
+UNINSTALL_KEYMAP_WARNING = "The key map is still in the config. It stops working in the UTM window until you install the agent again. To remove it for good, run {wn} keymap unset FROM for each mapping before you uninstall.\n"
 CAMERA_ACCESS_PREFIX = "wn-camera: access: "
 CAMERA_ACCESS_ALLOWED = "allowed"
 LOG_TAIL_BYTES = 64 * 1024
@@ -669,6 +670,8 @@ def run_agent_command(arguments, config, output, messages=None, wait=None, vm_na
 		shares = [share for share in config.shares if share.vm in config.vms]
 		if shares and os.path.exists(launch_agent_path()):
 			output.write(_uninstall_share_warning(len(shares)))
+		if config.keymap and os.path.exists(launch_agent_path()):
+			output.write(UNINSTALL_KEYMAP_WARNING.format(wn=wn_command()))
 		if uninstall_launch_agent():
 			output.write("Removed {}\n".format(launch_agent_path()))
 		else:
