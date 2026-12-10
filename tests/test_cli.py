@@ -1994,7 +1994,12 @@ class SetupCommandTests(CLITestCase):
 		_, options, _, _ = self.run_setup(answers="\n" * 9 + "no\n")
 		self.assertFalse(options.remap_caps_lock)
 
-	def test_remap_question_is_skipped_without_nvda(self):
+	def test_remap_question_is_asked_for_jaws_alone(self):
+		_, options, stdout, _ = self.run_setup("--software", "jaws", answers="\n" * 10)
+		self.assertTrue(options.remap_caps_lock)
+		self.assertIn(REMAP_QUESTION, stdout)
+
+	def test_remap_question_is_skipped_without_a_screen_reader(self):
 		_, options, stdout, _ = self.run_setup(answers="\n" * 7 + "0\n\n")
 		self.assertFalse(options.remap_caps_lock)
 		self.assertNotIn(REMAP_QUESTION, stdout)
