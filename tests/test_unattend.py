@@ -402,6 +402,14 @@ class SetupCommandTests(unittest.TestCase):
 		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})
 		self.assertIn(PAYLOAD_LOOP + 'xcopy %d:\\tools\\apps\\notepad2 "C:\\Program Files\\Notepad2" /E /I /Y' + LOG, commands)
 
+	def test_notepad2_replaces_windows_11_notepad(self):
+		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})
+		use_filter = next(i for i, command in enumerate(commands) if "/v UseFilter" in command)
+		debugger = next(i for i, command in enumerate(commands) if "notepad.exe\" /v Debugger" in command)
+		self.assertLess(use_filter, debugger)
+		self.assertTrue(any("Remove-AppxPackage -AllUsers" in command and "Remove-AppxProvisionedPackage" in command for command in commands))
+		self.assertIn('cmd /c del "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\notepad.exe"' + LOG, commands)
+
 	def test_taskmon_installs_silently_and_replaces_task_manager(self):
 		commands = setup_commands(GUEST_TOOLS, {"taskmon": "taskmon-setup-arm64.exe"})
 		self.assertIn(PAYLOAD_LOOP + "%d:\\tools\\apps\\taskmon\\taskmon-setup-arm64.exe /S" + LOG, commands)

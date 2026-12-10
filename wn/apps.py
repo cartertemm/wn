@@ -20,6 +20,8 @@ NOTEPAD2_SHA256 = "37a62f7e891335a1e671f444cefe761fcd814a2fa1a3141fe2501d8433d89
 NOTEPAD2_FOLDER = r"C:\Program Files\Notepad2"
 NOTEPAD2_EXE = NOTEPAD2_FOLDER + r"\Notepad2.exe"
 NOTEPAD_IFEO_KEY = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\notepad.exe"
+STORE_NOTEPAD_PACKAGE = "Microsoft.WindowsNotepad"
+NOTEPAD_ALIAS = r"%LOCALAPPDATA%\Microsoft\WindowsApps\notepad.exe"
 TASK_MANAGER_URL = "https://win7games.com/download/tm_cfg_win8_win10.zip"
 TASK_MANAGER_SHA256 = "516c20ed4e2c3dd6024789af6066df95b62d675926a44f54ce97964108f92a6a"
 TASK_MANAGER_REFERER = "https://win7games.com/"
@@ -86,7 +88,10 @@ APPS = (
 		source=Url(NOTEPAD2_URL, NOTEPAD2_SHA256),
 		commands=(
 			'xcopy {dir} "' + NOTEPAD2_FOLDER + '" /E /I /Y',
+			'cmd /c reg delete "{}" /v UseFilter /f'.format(NOTEPAD_IFEO_KEY),
 			r'cmd /c reg add "{}" /v Debugger /t REG_SZ /d "\"{}\" /z" /f'.format(NOTEPAD_IFEO_KEY, NOTEPAD2_EXE),
+			'cmd /c powershell -NoProfile -Command "Get-AppxPackage -AllUsers {0} | Remove-AppxPackage -AllUsers; Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq {0} | Remove-AppxProvisionedPackage -Online" <nul'.format(STORE_NOTEPAD_PACKAGE),
+			'cmd /c del "{}"'.format(NOTEPAD_ALIAS),
 		),
 	),
 	App(
