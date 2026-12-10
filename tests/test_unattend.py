@@ -3,7 +3,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from wn.apps import APP_NAMES, App
+from wn.apps import APP_NAMES, App, apps_named
 from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, Url
 from wn.unattend import (
 	EDITIONS,
@@ -298,6 +298,8 @@ ALL_APP_FILES = {
 }
 PAYLOAD_LOOP = "cmd /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\\wn\\payload.tag "
 LOG = " >> C:\\wn-setup.log 2>&1"
+JAWS_RUN_COMMAND = 'cmd /c reg add "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v JAWS /t REG_SZ /d "\\"C:\\Program Files\\Freedom Scientific\\JAWS\\2026\\jfw.exe\\" /run" /f' + LOG
+JAWS_SETTING_COMMAND = 'cmd /c reg add "HKCU\\Software\\Freedom Scientific\\JAWS" /v Run /t REG_DWORD /d 1 /f' + LOG
 
 
 def first_index(commands, text):
@@ -430,13 +432,23 @@ class SetupCommandTests(unittest.TestCase):
 		commands = setup_commands(GUEST_TOOLS, ALL_APP_FILES, "jaws")
 		joined = "\n".join(commands)
 		self.assertNotIn("nvda_nvda_v1", joined)
+		self.assertNotIn("Accessibility\" /v Configuration", joined)
 		last_app = max(ALL_APP_FILES, key=APP_NAMES.index)
-		self.assertLess(first_index(commands, "\\apps\\{}\\".format(last_app)), first_index(commands, "FreedomScientific_JAWS_v2026"))
+		last_app_entry = apps_named([last_app])[0]
+		last_install = commands.index(_app_command(last_app_entry, ALL_APP_FILES[last_app], last_app_entry.commands[-1]))
+		self.assertLess(last_install, commands.index(JAWS_RUN_COMMAND))
+		self.assertLess(last_install, commands.index(JAWS_SETTING_COMMAND))
+
+	def test_jaws_does_not_start_when_nvda_is_chosen(self):
+		commands = setup_commands(GUEST_TOOLS, ALL_APP_FILES, "nvda")
+		self.assertNotIn(JAWS_RUN_COMMAND, commands)
+		self.assertNotIn(JAWS_SETTING_COMMAND, commands)
 
 	def test_no_screen_reader_starts_when_none_is_chosen(self):
 		joined = "\n".join(setup_commands(GUEST_TOOLS, ALL_APP_FILES))
 		self.assertNotIn("nvda_nvda_v1", joined)
-		self.assertNotIn("FreedomScientific_JAWS_v2026", joined)
+		self.assertNotIn(JAWS_RUN_COMMAND, joined)
+		self.assertNotIn(JAWS_SETTING_COMMAND, joined)
 
 	def test_every_app_fits_the_unattend_limit(self):
 		build_unattend(options(first_logon_commands=tuple(setup_commands(GUEST_TOOLS, ALL_APP_FILES, "nvda"))))

@@ -11,8 +11,11 @@ ACCESSIBILITY_KEY = r"Software\Microsoft\Windows NT\CurrentVersion\Accessibility
 NVDA_AT_NAME = "nvda_nvda_v1"
 NVDA_INSTALLED_PATH = r"C:\Program Files\NVDA\nvda.exe"
 NVDA_INSTALL_WAIT_ROUNDS = 60
-JAWS_PACKAGE_ID = "FreedomScientific.JAWS.2026"
-JAWS_AT_NAME = "FreedomScientific_JAWS_v2026"
+JAWS_VERSION = "2026"
+JAWS_PACKAGE_ID = "FreedomScientific.JAWS." + JAWS_VERSION
+JAWS_EXE = r"C:\Program Files\Freedom Scientific\JAWS\{}\jfw.exe".format(JAWS_VERSION)
+JAWS_RUN_KEY = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run"
+JAWS_SETTINGS_KEY = r"HKCU\Software\Freedom Scientific\JAWS"
 SCOOP_INSTALLER_URL = "https://raw.githubusercontent.com/ScoopInstaller/Install/e983215f03f87e63e341337fe106fb5fc9c35bd1/install.ps1"
 SCOOP_INSTALLER_SHA256 = "4d2e09ddc6deba5268dc8125f5234c16327cc3f39b104172e91fe3838ac9c639"
 NOTEPAD2_URL = "https://www.flos-freeware.ch/zip/notepad2_4.2.25_x64.zip"
@@ -68,7 +71,10 @@ APPS = (
 		label="JAWS screen reader",
 		source=WingetPackage(JAWS_PACKAGE_ID),
 		commands=(r"{dir}\{file} /type silent",),
-		start_commands=(_start_at_sign_in("HKCU", JAWS_AT_NAME),),
+		start_commands=(
+			r'cmd /c reg add "{}" /v JAWS /t REG_SZ /d "\"{}\" /run" /f'.format(JAWS_RUN_KEY, JAWS_EXE),
+			r'cmd /c reg add "{}" /v Run /t REG_DWORD /d 1 /f'.format(JAWS_SETTINGS_KEY),
+		),
 	),
 	App(
 		name="winget",
