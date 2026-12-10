@@ -1,7 +1,7 @@
 """The apps wn setup can install in a new VM. To add an app, add an entry to ``APPS``."""
 
 import dataclasses
-from typing import Tuple, Union
+from typing import Optional, Tuple, Union
 
 from wn.downloads import GitHubAsset, NvdaRelease, Url, WingetPackage
 
@@ -23,6 +23,7 @@ NOTEPAD_IFEO_KEY = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image Fil
 TASK_MANAGER_URL = "https://win7games.com/download/tm_cfg_win8_win10.zip"
 TASK_MANAGER_SHA256 = "516c20ed4e2c3dd6024789af6066df95b62d675926a44f54ce97964108f92a6a"
 TASK_MANAGER_REFERER = "https://win7games.com/"
+TASK_MANAGER = "Task Manager"
 TASKMON_EXE = r"C:\Program Files\Taskmon\taskmon.exe"
 TASK_MANAGER_IFEO_KEY = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\Taskmgr.exe"
 
@@ -33,6 +34,7 @@ class App:
 
 	``commands`` install it at first logon. ``{dir}`` stands for the app's folder on the setup disc and ``{file}`` for the downloaded file. A zip is extracted, so its commands name the files inside it.
 	``start_commands`` mark a screen reader. They run only for the screen reader chosen to start at sign-in.
+	``replaces`` names the Windows program the app takes over. Only one app can replace each program.
 	"""
 	name: str
 	label: str
@@ -40,6 +42,7 @@ class App:
 	commands: Tuple[str, ...]
 	default: bool = False
 	start_commands: Tuple[str, ...] = ()
+	replaces: Optional[str] = None
 
 
 def _start_at_sign_in(hive, at_name):
@@ -91,6 +94,7 @@ APPS = (
 		label="Classic Windows 7 Task Manager",
 		source=Url(TASK_MANAGER_URL, TASK_MANAGER_SHA256, {"Referer": TASK_MANAGER_REFERER}),
 		commands=(r"{dir}\tm_cfg_win8-win10.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART",),
+		replaces=TASK_MANAGER,
 	),
 	App(
 		name="taskmon",
@@ -100,6 +104,7 @@ APPS = (
 			r"{dir}\{file} /S",
 			r'cmd /c reg add "{}" /v Debugger /t REG_SZ /d "\"{}\"" /f'.format(TASK_MANAGER_IFEO_KEY, TASKMON_EXE),
 		),
+		replaces=TASK_MANAGER,
 	),
 	App(
 		name="debloat",
@@ -120,3 +125,12 @@ def apps_named(names):
 def screen_readers(names):
 	"""Return the names of the screen readers in ``names`` in catalog order."""
 	return tuple(app.name for app in apps_named(names) if app.start_commands)
+
+
+def check_replacements(names):
+	"""Raise ValueError when two apps in ``names`` replace the same Windows program."""
+	chosen = apps_named(names)
+	for app in chosen:
+		rivals = [other.label for other in chosen if app.replaces and other.replaces == app.replaces]
+		if len(rivals) > 1:
+			raise ValueError("Choose only one app that replaces {}: {}".format(app.replaces, ", ".join(rivals)))

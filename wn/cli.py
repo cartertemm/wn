@@ -10,7 +10,7 @@ import sys
 import time
 
 from wn import __version__, agent, keygrab, mouse, vm_delete
-from wn.apps import APP_NAMES, APPS, DEFAULT_APP_NAMES, apps_named, screen_readers
+from wn.apps import APP_NAMES, APPS, DEFAULT_APP_NAMES, apps_named, check_replacements, screen_readers
 from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
@@ -680,6 +680,10 @@ def _parse_software(text):
 			raise WnError("unknown software '{}'. Choose from: {}".format(item, ", ".join(known)))
 		if item not in chosen:
 			chosen.append(item)
+	try:
+		check_replacements(chosen)
+	except ValueError as error:
+		raise WnError(str(error)) from None
 	return tuple(chosen)
 
 
@@ -808,9 +812,16 @@ def _edition_list():
 
 def _choose_software(software, stdout):
 	labels = [app.label for app in APPS]
-	chosen = choose_many(APPS_QUESTION, labels, [APP_NAMES.index(name) for name in software])
-	stdout.write("Software: {}\n".format(", ".join(labels[index] for index in chosen) or "none"))
-	return tuple(APP_NAMES[index] for index in chosen)
+	while True:
+		chosen = choose_many(APPS_QUESTION, labels, [APP_NAMES.index(name) for name in software])
+		software = tuple(APP_NAMES[index] for index in chosen)
+		try:
+			check_replacements(software)
+		except ValueError as error:
+			stdout.write("{}\n".format(error))
+			continue
+		stdout.write("Software: {}\n".format(", ".join(labels[index] for index in chosen) or "none"))
+		return software
 
 
 def _choose_edition(edition, stdout):

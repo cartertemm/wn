@@ -1,7 +1,7 @@
 import string
 import unittest
 
-from wn.apps import APP_NAMES, APPS, apps_named, screen_readers
+from wn.apps import APP_NAMES, APPS, apps_named, check_replacements, screen_readers
 from wn.downloads import GitHubAsset, Url
 
 COMMAND_FIELDS = {"dir", "file"}
@@ -56,6 +56,15 @@ class CatalogTests(unittest.TestCase):
 
 	def test_apps_named_keeps_catalog_order(self):
 		self.assertEqual(apps_named(tuple(reversed(APP_NAMES))), APPS)
+
+	def test_only_one_app_that_replaces_a_program_can_be_chosen(self):
+		replaced = [app.replaces for app in APPS if app.replaces]
+		program = next(program for program in replaced if replaced.count(program) > 1)
+		rivals = tuple(app.name for app in APPS if app.replaces == program)[:2]
+		with self.assertRaisesRegex(ValueError, "Choose only one app that replaces {}: ".format(program)):
+			check_replacements(rivals)
+		for name in rivals:
+			check_replacements((name,))
 
 
 if __name__ == "__main__":

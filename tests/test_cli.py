@@ -43,6 +43,10 @@ def labels(*names):
 	return ", ".join(app.label for app in apps_named(names))
 
 
+def one_task_manager_message():
+	return "Choose only one app that replaces Task Manager: {}".format(labels("taskmgr", "taskmon"))
+
+
 def setUpModule():
 	pin_wn_command()
 
@@ -1741,6 +1745,18 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 1)
 		self.assertIn("emacs", stderr)
 
+	def test_two_task_manager_replacements_stop_setup(self):
+		exit_code, options, _, stderr = self.run_setup("--yes", "--software", "taskmgr,taskmon")
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertEqual(stderr, "wn: error: {}\n".format(one_task_manager_message()))
+
+	def test_typed_software_asks_again_after_two_task_manager_replacements(self):
+		answers = "\n" * 7 + menu_numbers("taskmgr", "taskmon") + "\n" + menu_numbers("taskmon") + "\n\n"
+		exit_code, options, stdout, stderr = self.run_setup("--software", "none", answers=answers)
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual(options.software, ("taskmon",))
+		self.assertIn("[0]: {}\nNumbers separated by commas, 0 for none [0]: ".format(one_task_manager_message()), stdout)
+
 	def test_yes_starts_the_first_screen_reader_in_catalog_order(self):
 		_, options, _, _ = self.run_setup("--yes", "--software", "jaws,nvda")
 		self.assertEqual((options.software, options.start_screen_reader), (("jaws", "nvda"), "nvda"))
@@ -1885,6 +1901,14 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(sorted(menus[0].settings["preselected_entries"]), sorted(menu_indexes("scoop", "nvda")))
 		self.assertEqual((options.software, options.start_screen_reader, options.edition), (("winget", "notepad2"), None, "Home"))
 		self.assertIn("Software: {}\nEdition: Home\n".format(labels("winget", "notepad2")), stdout)
+
+	def test_menu_shows_again_after_two_task_manager_replacements(self):
+		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("taskmgr", "taskmon"), menu_indexes("taskmon"), EDITIONS.index("Pro")])
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(options.software, ("taskmon",))
+		self.assertEqual(menus[1].entries, menus[0].entries)
+		self.assertEqual(menus[1].settings["preselected_entries"], list(menu_indexes("taskmgr", "taskmon")))
+		self.assertIn("[no]: {}\nSoftware: {}\n".format(one_task_manager_message(), labels("taskmon")), stdout)
 
 	def test_menu_asks_which_screen_reader_starts(self):
 		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda", "jaws"), 1, EDITIONS.index("Pro")])
