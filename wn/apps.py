@@ -23,6 +23,8 @@ NOTEPAD_IFEO_KEY = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image Fil
 TASK_MANAGER_URL = "https://win7games.com/download/tm_cfg_win8_win10.zip"
 TASK_MANAGER_SHA256 = "516c20ed4e2c3dd6024789af6066df95b62d675926a44f54ce97964108f92a6a"
 TASK_MANAGER_REFERER = "https://win7games.com/"
+TASKMON_EXE = r"C:\Program Files\Taskmon\taskmon.exe"
+TASK_MANAGER_IFEO_KEY = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\Taskmgr.exe"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,6 +91,15 @@ APPS = (
 		label="Classic Windows 7 Task Manager",
 		source=Url(TASK_MANAGER_URL, TASK_MANAGER_SHA256, {"Referer": TASK_MANAGER_REFERER}),
 		commands=(r"{dir}\tm_cfg_win8-win10.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART",),
+	),
+	App(
+		name="taskmon",
+		label="Taskmon task manager",
+		source=GitHubAsset("trypsynth", "taskmon", "taskmon-setup-arm64.exe"),
+		commands=(
+			r"{dir}\{file} /S",
+			r'cmd /c reg add "{}" /v Debugger /t REG_SZ /d "\"{}\"" /f'.format(TASK_MANAGER_IFEO_KEY, TASKMON_EXE),
+		),
 	),
 	App(
 		name="debloat",

@@ -293,6 +293,7 @@ ALL_APP_FILES = {
 	"scoop": "install.ps1",
 	"notepad2": "notepad2_4.2.25_x64.zip",
 	"taskmgr": "tm_cfg_win8_win10.zip",
+	"taskmon": "taskmon-setup-arm64.exe",
 	"debloat": "Win11Debloat.zip",
 }
 PAYLOAD_LOOP = "cmd /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\\wn\\payload.tag "
@@ -400,6 +401,11 @@ class SetupCommandTests(unittest.TestCase):
 	def test_zip_app_commands_use_the_app_folder(self):
 		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})
 		self.assertIn(PAYLOAD_LOOP + 'xcopy %d:\\tools\\apps\\notepad2 "C:\\Program Files\\Notepad2" /E /I /Y' + LOG, commands)
+
+	def test_taskmon_installs_silently_and_replaces_task_manager(self):
+		commands = setup_commands(GUEST_TOOLS, {"taskmon": "taskmon-setup-arm64.exe"})
+		self.assertIn(PAYLOAD_LOOP + "%d:\\tools\\apps\\taskmon\\taskmon-setup-arm64.exe /S" + LOG, commands)
+		self.assertIn('cmd /c reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\Taskmgr.exe" /v Debugger /t REG_SZ /d "\\"C:\\Program Files\\Taskmon\\taskmon.exe\\"" /f' + LOG, commands)
 
 	def test_app_command_keeps_literal_braces(self):
 		app = App(name="braces", label="Braces", source=Url("https://example.com/braces.exe", "0" * 64), commands=())
