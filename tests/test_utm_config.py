@@ -173,7 +173,7 @@ class ConfigContentTests(unittest.TestCase):
 			build_config(options(name="Win,11"))
 
 	def test_drives(self):
-		cd, disk = build_config(options())["Drive"]
+		disk, cd = build_config(options())["Drive"]
 		self.assertEqual((cd["ImageName"], cd["ImageType"], cd["Interface"], cd["ReadOnly"]), ("win11-arm64.iso", "CD", "USB", True))
 		self.assertEqual((disk["ImageName"], disk["ImageType"], disk["Interface"], disk["ReadOnly"]), ("disk.qcow2", "Disk", "NVMe", False))
 		self.assertEqual(cd["InterfaceVersion"], 1)
@@ -182,9 +182,9 @@ class ConfigContentTests(unittest.TestCase):
 	def test_driver_iso_is_second_cd(self):
 		drives = build_config(options(driver_iso_image="virtio-win.iso"))["Drive"]
 		self.assertEqual([(drive["ImageName"], drive["ImageType"], drive["Interface"], drive["ReadOnly"]) for drive in drives], [
+			("disk.qcow2", "Disk", "NVMe", False),
 			("win11-arm64.iso", "CD", "USB", True),
 			("virtio-win.iso", "CD", "USB", True),
-			("disk.qcow2", "Disk", "NVMe", False),
 		])
 
 	def test_display_hardware(self):

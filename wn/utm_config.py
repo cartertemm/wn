@@ -288,11 +288,10 @@ def _drive(image_name, image_type, interface, read_only):
 
 
 def _drives(options):
-	drives = []
+	drives = [_drive(options["disk_image"], "Disk", "NVMe", False)]
 	for image in (options["iso_image"], options["driver_iso_image"]):
 		if image:
 			drives.append(_drive(image, "CD", "USB", True))
-	drives.append(_drive(options["disk_image"], "Disk", "NVMe", False))
 	return drives
 
 
