@@ -271,12 +271,15 @@ def winget_manifest_url(version):
 	return "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/" + WINGET_FOLDER + "/" + version + "/" + WINGET_PACKAGE + ".installer.yaml"
 
 
-def winget_manifest(architectures=("x64", "arm64")):
+def winget_manifest(architectures=("x64", "arm64"), url_first=False):
 	installers = {"x64": (READER_X64_URL, sha256_of(b"x64")), "arm64": (READER_URL, sha256_of(READER_DATA))}
 	lines = ["# Created with WinGet Releaser", "PackageIdentifier: " + WINGET_PACKAGE, "PackageVersion: " + WINGET_VERSION, "InstallerType: burn", "Installers:"]
 	for architecture in architectures:
 		url, sha256 = installers[architecture]
-		lines += ["- Architecture: " + architecture, "  InstallerUrl: " + url, "  InstallerSha256: " + sha256.upper()]
+		if url_first:
+			lines += ["- InstallerUrl: " + url, "  InstallerSha256: " + sha256.upper(), "  Architecture: " + architecture]
+		else:
+			lines += ["- Architecture: " + architecture, "  InstallerUrl: " + url, "  InstallerSha256: " + sha256.upper()]
 	lines += ["ManifestType: installer", "ManifestVersion: 1.10.0"]
 	return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -343,6 +346,30 @@ class SourceTests(unittest.TestCase):
 		with self.assertRaises(DownloadError) as caught:
 			WingetPackage(WINGET_PACKAGE).resolve(self.http)
 		self.assertIn(WINGET_PACKAGE, str(caught.exception))
+
+	def test_winget_manifest_with_architecture_last_takes_the_arm64_installer(self):
+		for architectures in (("arm64", "x64"), ("x64", "arm64")):
+			self.opener.routes[winget_manifest_url(WINGET_VERSION)] = winget_manifest(architectures, url_first=True)
+			source = WingetPackage(WINGET_PACKAGE).resolve(self.http)
+			self.assertEqual((source.url, source.sha256), (READER_URL, sha256_of(READER_DATA)))
+
+	def test_winget_manifest_with_an_indented_list_and_nested_items_takes_the_arm64_installer(self):
+		manifest = "\n".join([
+			"PackageIdentifier: " + WINGET_PACKAGE,
+			"Installers:",
+			"  - Architecture: arm64",
+			"    NestedInstallerFiles:",
+			"      - RelativeFilePath: setup.exe",
+			"    InstallerUrl: " + READER_URL,
+			"    InstallerSha256: " + sha256_of(READER_DATA),
+			"  - Architecture: x64",
+			"    InstallerUrl: " + READER_X64_URL,
+			"    InstallerSha256: " + sha256_of(b"x64"),
+			"ManifestType: installer",
+		]) + "\n"
+		self.opener.routes[winget_manifest_url(WINGET_VERSION)] = manifest.encode("utf-8")
+		source = WingetPackage(WINGET_PACKAGE).resolve(self.http)
+		self.assertEqual((source.url, source.sha256), (READER_URL, sha256_of(READER_DATA)))
 
 	def test_winget_manifest_without_arm64_raises(self):
 		self.opener.routes[winget_manifest_url(WINGET_VERSION)] = winget_manifest(("x64",))

@@ -74,6 +74,7 @@ WINGET_MANIFEST_URL = "https://raw.githubusercontent.com/microsoft/winget-pkgs/m
 WINGET_VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
 WINGET_KEY_PATTERN = re.compile(r"^\s*(?:-\s+)?(Architecture|InstallerUrl|InstallerSha256):\s*(\S+)\s*$")
 WINGET_ARCHITECTURE = "arm64"
+WINGET_INSTALLERS_KEY = "Installers:"
 VIRTIO_RELEASE_API_URL = "https://api.github.com/repos/qemus/virtiso-arm/releases/latest"
 VIRTIO_VERSIONED_ISO_PATTERN = re.compile(r"^virtio-win-[0-9.]+\.iso$")
 ISO_SUFFIX = ".iso"
@@ -489,21 +490,35 @@ def _latest_winget_version(listing, package_id):
 	return max(versions, key=lambda version: tuple(int(part) for part in version.split(".")))
 
 
-def _winget_installer(manifest, package_id):
-	"""Return the arm64 installer URL and lowercase SHA256 from a winget installer manifest. wn has no YAML library, so this reads only the three keys it needs."""
-	installers = {}
-	current = None
+def _winget_installers(manifest):
+	"""Return one dict per item of a winget manifest's ``Installers`` list, with the item's Architecture, InstallerUrl and InstallerSha256. wn has no YAML library, so this reads only those keys."""
+	installers = []
+	in_list = False
+	item_indent = None
 	for line in manifest.splitlines():
-		match = WINGET_KEY_PATTERN.match(line)
-		if match is None:
+		text = line.lstrip()
+		if not text or text.startswith("#"):
 			continue
-		key, value = match.groups()
-		value = value.strip("'\"")
-		if key == "Architecture":
-			current = installers.setdefault(value, {})
-		elif current is not None:
-			current[key] = value
-	installer = installers.get(WINGET_ARCHITECTURE, {})
+		indent = len(line) - len(text)
+		if not in_list:
+			in_list = indent == 0 and text.startswith(WINGET_INSTALLERS_KEY)
+			continue
+		if item_indent is None:
+			item_indent = indent
+		if indent == item_indent and text.startswith("-"):
+			installers.append({})
+		elif indent <= item_indent or not installers:
+			break
+		match = WINGET_KEY_PATTERN.match(line)
+		if match is not None:
+			key, value = match.groups()
+			installers[-1][key] = value.strip("'\"")
+	return installers
+
+
+def _winget_installer(manifest, package_id):
+	"""Return the arm64 installer URL and lowercase SHA256 from a winget installer manifest."""
+	installer = next((item for item in _winget_installers(manifest) if item.get("Architecture") == WINGET_ARCHITECTURE), {})
 	url = installer.get("InstallerUrl")
 	sha256 = installer.get("InstallerSha256", "")
 	if url is None or not SHA256_PATTERN.match(sha256):
