@@ -141,7 +141,7 @@ def _stage_apps(tools_folder, app_paths):
 	for name, path in app_paths.items():
 		folder = os.path.join(tools_folder, APPS_FOLDER, name)
 		os.makedirs(folder)
-		if path.endswith(ZIP_SUFFIX):
+		if path.lower().endswith(ZIP_SUFFIX):
 			_extract_zip(path, folder)
 		else:
 			clone_file(path, os.path.join(folder, os.path.basename(path)))

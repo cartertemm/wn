@@ -156,6 +156,13 @@ class PayloadImageTests(unittest.TestCase):
 		with open(os.path.join(folder, "Notepad2.exe"), "rb") as program:
 			self.assertEqual(program.read(), b"notepad2")
 
+	def test_zip_with_an_upper_case_suffix_is_extracted(self):
+		upper_zip = os.path.join(self.directory.name, "Tool.ZIP")
+		with zipfile.ZipFile(upper_zip, "w") as archive:
+			archive.writestr("tool.exe", b"tool")
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"tool": upper_zip})
+		self.assertEqual(os.listdir(os.path.join(self.staging, "tools", "apps", "tool")), ["tool.exe"])
+
 	def test_zip_with_windows_separators_and_a_top_folder_is_flattened(self):
 		debloat_zip = os.path.join(self.directory.name, "Win11Debloat.zip")
 		with zipfile.ZipFile(debloat_zip, "w") as archive:
