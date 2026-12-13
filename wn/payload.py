@@ -137,7 +137,7 @@ def _extract_zip(path, folder):
 
 
 def _stage_apps(tools_folder, app_paths):
-	"""Put each app in its own folder. Extract a zip here, so Windows never has to unzip anything."""
+	"""Put each app in its own folder. Extract each zip here. The first-logon commands do not unzip files."""
 	for name, path in app_paths.items():
 		folder = os.path.join(tools_folder, APPS_FOLDER, name)
 		os.makedirs(folder)

@@ -839,7 +839,6 @@ def _check_start_screen_reader(name, readers):
 
 
 def _start_without_asking(name, software):
-	"""Return ``name`` after checking it, else the first chosen screen reader in catalog order, else None."""
 	readers = screen_readers(software)
 	if name is not None:
 		return _check_start_screen_reader(name, readers)

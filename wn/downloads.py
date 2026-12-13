@@ -491,7 +491,7 @@ def _latest_winget_version(listing, package_id):
 
 
 def _winget_installers(manifest):
-	"""Return one dict per item of a winget manifest's ``Installers`` list, with the item's Architecture, InstallerUrl and InstallerSha256. wn has no YAML library, so this reads only those keys."""
+	"""Return one dict per item of a winget manifest's ``Installers`` list, with the item's Architecture, InstallerUrl and InstallerSha256. It reads only those keys, because wn has no YAML library."""
 	installers = []
 	in_list = False
 	item_indent = None

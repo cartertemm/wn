@@ -37,7 +37,7 @@ TASK_MANAGER_IFEO_KEY = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Imag
 class App:
 	"""An app wn setup can install.
 
-	``commands`` install it at first logon. ``{dir}`` stands for the app's folder on the setup disc and ``{file}`` for the downloaded file. A zip is extracted, so its commands name the files inside it.
+	``commands`` install it at first logon. ``{dir}`` stands for the app's folder on the setup disc and ``{file}`` for the downloaded file. Setup extracts a zip, and its commands name the files inside it.
 	``start_commands`` mark a screen reader. They run only for the screen reader chosen to start at sign-in.
 	``replaces`` names the Windows program the app takes over. Only one app can replace each program.
 	"""

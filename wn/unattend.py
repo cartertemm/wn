@@ -156,7 +156,7 @@ def _app_commands(app_files, start_screen_reader):
 
 
 def setup_commands(guest_tools_name, app_files, start_screen_reader=None, battery=True, num_lock_off=False):
-	"""Return the first-logon commands that finish the VM: drivers, display, guest tools, apps, the screen reader that starts at sign-in, Num Lock, power settings, audio, battery driver and service, then a reboot.
+	"""Return the first-logon commands that finish the VM.
 
 	``app_files`` maps each chosen app's name to its file name on the setup disc.
 	"""
