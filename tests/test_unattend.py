@@ -383,13 +383,16 @@ class SetupCommandTests(unittest.TestCase):
 		build_unattend(options(first_logon_commands=tuple(self.commands)))
 
 	def test_app_commands_on_the_disc_are_logged_and_find_the_disc(self):
-		self.assertIn(PAYLOAD_LOOP + "%d:\\tools\\apps\\nvda\\nvda_2026.3.1.exe --install-silent --enable-start-on-logon=True" + LOG, self.commands)
+		self.assertIn(PAYLOAD_LOOP + "%d:\\tools\\apps\\nvda\\nvda_2026.3.1.exe --install-silent --enable-start-on-logon=False" + LOG, self.commands)
 
 	def test_command_that_writes_its_own_output_is_not_logged(self):
 		self.assertIn('cmd /c for /l %i in (1,1,60) do @if not exist "C:\\Program Files\\NVDA\\nvda.exe" ping -n 3 127.0.0.1 >nul', self.commands)
 
 	def test_command_off_the_disc_is_logged_but_not_wrapped(self):
 		self.assertIn('cmd /c reg add "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility" /v Configuration /t REG_SZ /d nvda_nvda_v1 /f' + LOG, self.commands)
+
+	def test_nvda_chosen_to_start_also_runs_at_the_sign_in_screen(self):
+		self.assertIn('cmd /c reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility" /v Configuration /t REG_SZ /d nvda_nvda_v1 /f' + LOG, self.commands)
 
 	def test_zip_app_commands_use_the_app_folder(self):
 		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})

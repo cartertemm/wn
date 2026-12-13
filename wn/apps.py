@@ -60,11 +60,11 @@ APPS = (
 		label="NVDA screen reader",
 		source=NvdaRelease(),
 		commands=(
-			r"{dir}\{file} --install-silent --enable-start-on-logon=True",
+			r"{dir}\{file} --install-silent --enable-start-on-logon=False",
 			r'cmd /c for /l %i in (1,1,{}) do @if not exist "{}" ping -n 3 127.0.0.1 >nul'.format(NVDA_INSTALL_WAIT_ROUNDS, NVDA_INSTALLED_PATH),
 		),
 		default=True,
-		start_commands=(_start_at_sign_in("HKCU", NVDA_AT_NAME),),
+		start_commands=(_start_at_sign_in("HKLM", NVDA_AT_NAME), _start_at_sign_in("HKCU", NVDA_AT_NAME)),
 	),
 	App(
 		name="jaws",
