@@ -3,13 +3,15 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from wn.downloads import IOT_ENTERPRISE_LTSC_ISO
+from wn.apps import APP_NAMES, App, apps_named
+from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, Url
 from wn.unattend import (
 	EDITIONS,
 	PAYLOAD_TAG,
 	SETUP_DRIVERS,
 	UnattendError,
 	UnattendOptions,
+	_app_command,
 	build_unattend,
 	computer_name_for,
 	mac_time_zone,
@@ -282,9 +284,22 @@ class TimeZoneTests(unittest.TestCase):
 		self.assertEqual(mac_time_zone("/nonexistent/localtime"), "UTC")
 
 
+GUEST_TOOLS = "utm-guest-tools-0.1.271.exe"
+NVDA_FILES = {"nvda": "nvda_2026.3.1.exe"}
+ALL_APP_FILES = {name: name + ".exe" for name in APP_NAMES}
+PAYLOAD_LOOP = "cmd /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\\wn\\payload.tag "
+LOG = " >> C:\\wn-setup.log 2>&1"
+JAWS_RUN_COMMAND = 'cmd /c reg add "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v JAWS /t REG_SZ /d "\\"C:\\Program Files\\Freedom Scientific\\JAWS\\2026\\jfw.exe\\" /run" /f' + LOG
+JAWS_SETTING_COMMAND = 'cmd /c reg add "HKCU\\Software\\Freedom Scientific\\JAWS" /v Run /t REG_DWORD /d 1 /f' + LOG
+
+
+def first_index(commands, text):
+	return next(index for index, command in enumerate(commands) if text in command)
+
+
 class SetupCommandTests(unittest.TestCase):
 	def setUp(self):
-		self.commands = setup_commands("utm-guest-tools-0.1.271.exe", "nvda_2026.3.1.exe")
+		self.commands = setup_commands(GUEST_TOOLS, NVDA_FILES, "nvda")
 
 	def test_drivers_first_in_order(self):
 		drivers = ["NetKVM", "viogpudo", "vioinput", "viostor", "vioscsi", "vioserial", "Balloon", "viorng"]
@@ -293,10 +308,10 @@ class SetupCommandTests(unittest.TestCase):
 			self.assertIn(PAYLOAD_TAG, self.commands[index])
 		self.assertIn("DisplaySwitch.exe /internal", self.commands[len(drivers)])
 
-	def test_guest_tools_then_nvda_then_reboot(self):
+	def test_guest_tools_then_apps_then_reboot(self):
 		joined = "\n".join(self.commands)
 		guest_tools = joined.index("utm-guest-tools-0.1.271.exe /S")
-		nvda = joined.index("nvda_2026.3.1.exe --install-silent --enable-start-on-logon=True")
+		nvda = joined.index("apps\\nvda\\nvda_2026.3.1.exe --install-silent")
 		start_after_sign_in = joined.index("nvda_nvda_v1")
 		self.assertLess(guest_tools, nvda)
 		self.assertLess(nvda, start_after_sign_in)
@@ -308,9 +323,10 @@ class SetupCommandTests(unittest.TestCase):
 			if ">" in command:
 				self.assertTrue(command.startswith("cmd /c "), command)
 
-	def test_without_nvda(self):
-		commands = setup_commands("utm-guest-tools-0.1.271.exe", None)
+	def test_without_apps(self):
+		commands = setup_commands(GUEST_TOOLS, {})
 		self.assertNotIn("nvda", "\n".join(commands).lower())
+		self.assertNotIn("\\apps\\", "\n".join(commands))
 
 	def test_battery_driver_before_reboot(self):
 		battery = [index for index, command in enumerate(self.commands) if "install-wn-acpi.ps1" in command]
@@ -348,7 +364,7 @@ class SetupCommandTests(unittest.TestCase):
 		self.assertEqual(self.commands.index(power[-1]), len(self.commands) - 5)
 
 	def test_without_battery(self):
-		commands = setup_commands("utm-guest-tools-0.1.271.exe", "nvda_2026.3.1.exe", battery=False)
+		commands = setup_commands(GUEST_TOOLS, NVDA_FILES, "nvda", battery=False)
 		joined = "\n".join(commands)
 		self.assertNotIn("install-wn-acpi", joined)
 		self.assertNotIn("install-wn-battery-notify", joined)
@@ -358,13 +374,78 @@ class SetupCommandTests(unittest.TestCase):
 		self.assertNotIn("InitialKeyboardIndicators", "\n".join(self.commands))
 
 	def test_num_lock_off(self):
-		commands = setup_commands("utm-guest-tools-0.1.271.exe", "nvda_2026.3.1.exe", num_lock_off=True)
+		commands = setup_commands(GUEST_TOOLS, NVDA_FILES, "nvda", num_lock_off=True)
 		self.assertIn("cmd /c reg add \"HKCU\\Control Panel\\Keyboard\" /v InitialKeyboardIndicators /t REG_SZ /d 2147483648 /f >> C:\\wn-setup.log 2>&1", commands)
 		self.assertEqual(len(commands), len(self.commands) + 1)
 		self.assertTrue(commands[-1].endswith("shutdown /r /t 5"))
 
 	def test_commands_fit_unattend_limit(self):
 		build_unattend(options(first_logon_commands=tuple(self.commands)))
+
+	def test_app_commands_on_the_disc_are_logged_and_find_the_disc(self):
+		self.assertIn(PAYLOAD_LOOP + "%d:\\tools\\apps\\nvda\\nvda_2026.3.1.exe --install-silent --enable-start-on-logon=False" + LOG, self.commands)
+
+	def test_command_that_writes_its_own_output_is_not_logged(self):
+		self.assertIn('cmd /c for /l %i in (1,1,60) do @if not exist "C:\\Program Files\\NVDA\\nvda.exe" ping -n 3 127.0.0.1 >nul', self.commands)
+
+	def test_command_off_the_disc_is_logged_but_not_wrapped(self):
+		self.assertIn('cmd /c reg add "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility" /v Configuration /t REG_SZ /d nvda_nvda_v1 /f' + LOG, self.commands)
+
+	def test_nvda_chosen_to_start_also_runs_at_the_sign_in_screen(self):
+		self.assertIn('cmd /c reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility" /v Configuration /t REG_SZ /d nvda_nvda_v1 /f' + LOG, self.commands)
+
+	def test_zip_app_commands_use_the_app_folder(self):
+		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})
+		self.assertIn(PAYLOAD_LOOP + 'xcopy %d:\\tools\\apps\\notepad2 "C:\\Program Files\\Notepad2" /E /I /Y' + LOG, commands)
+
+	def test_notepad2_replaces_windows_11_notepad(self):
+		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})
+		use_filter = next(i for i, command in enumerate(commands) if "/v UseFilter" in command)
+		debugger = next(i for i, command in enumerate(commands) if "notepad.exe\" /v Debugger" in command)
+		self.assertLess(use_filter, debugger)
+		self.assertTrue(any("Remove-AppxPackage -AllUsers" in command and "Remove-AppxProvisionedPackage" in command for command in commands))
+		self.assertIn('cmd /c del "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\notepad.exe"' + LOG, commands)
+
+	def test_taskmon_installs_silently_and_replaces_task_manager(self):
+		commands = setup_commands(GUEST_TOOLS, {"taskmon": "taskmon-setup-arm64.exe"})
+		self.assertIn(PAYLOAD_LOOP + "%d:\\tools\\apps\\taskmon\\taskmon-setup-arm64.exe /S" + LOG, commands)
+		self.assertIn('cmd /c reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\Taskmgr.exe" /v Debugger /t REG_SZ /d "\\"C:\\Program Files\\Taskmon\\taskmon.exe\\"" /f' + LOG, commands)
+
+	def test_app_command_keeps_literal_braces(self):
+		app = App(name="braces", label="Braces", source=Url("https://example.com/braces.exe", "0" * 64), commands=())
+		command = _app_command(app, "braces.exe", 'powershell -Command "& { {dir}\\{file} }" {GUID}')
+		self.assertIn('"& { %d:\\tools\\apps\\braces\\braces.exe }" {GUID}', command)
+
+	def test_apps_run_in_catalog_order(self):
+		commands = setup_commands(GUEST_TOOLS, dict(reversed(list(ALL_APP_FILES.items()))), "jaws")
+		order = [first_index(commands, "\\apps\\{}".format(name)) for name in sorted(ALL_APP_FILES, key=APP_NAMES.index)]
+		self.assertEqual(order, sorted(order))
+		self.assertLess(order[-1], first_index(commands, "powercfg"))
+
+	def test_only_the_chosen_screen_reader_starts_after_every_app(self):
+		commands = setup_commands(GUEST_TOOLS, ALL_APP_FILES, "jaws")
+		joined = "\n".join(commands)
+		self.assertNotIn("nvda_nvda_v1", joined)
+		self.assertNotIn("Accessibility\" /v Configuration", joined)
+		last_app = max(ALL_APP_FILES, key=APP_NAMES.index)
+		last_app_entry = apps_named([last_app])[0]
+		last_install = commands.index(_app_command(last_app_entry, ALL_APP_FILES[last_app], last_app_entry.commands[-1]))
+		self.assertLess(last_install, commands.index(JAWS_RUN_COMMAND))
+		self.assertLess(last_install, commands.index(JAWS_SETTING_COMMAND))
+
+	def test_jaws_does_not_start_when_nvda_is_chosen(self):
+		commands = setup_commands(GUEST_TOOLS, ALL_APP_FILES, "nvda")
+		self.assertNotIn(JAWS_RUN_COMMAND, commands)
+		self.assertNotIn(JAWS_SETTING_COMMAND, commands)
+
+	def test_no_screen_reader_starts_when_none_is_chosen(self):
+		joined = "\n".join(setup_commands(GUEST_TOOLS, ALL_APP_FILES))
+		self.assertNotIn("nvda_nvda_v1", joined)
+		self.assertNotIn(JAWS_RUN_COMMAND, joined)
+		self.assertNotIn(JAWS_SETTING_COMMAND, joined)
+
+	def test_every_app_fits_the_unattend_limit(self):
+		build_unattend(options(first_logon_commands=tuple(setup_commands(GUEST_TOOLS, ALL_APP_FILES, "nvda"))))
 
 	def test_setup_drivers_exclude_display(self):
 		self.assertNotIn("viogpudo", SETUP_DRIVERS)

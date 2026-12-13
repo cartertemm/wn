@@ -63,11 +63,15 @@ def _show(items, **settings):
 	return selection
 
 
+def _title(title, hint):
+	return "{}{} {}".format(title, "" if title.endswith("?") else ".", hint)
+
+
 def choose_one(title, items, default_index):
 	"""Show ``items`` with the cursor on ``default_index`` and return the index of the chosen item. Show the menu again when Enter chooses nothing, which happens when a search finds no item."""
 	index = None
 	while index is None:
-		index = _show(items, title=title + ". Use the arrow keys, then press Enter.", cursor_index=default_index)
+		index = _show(items, title=_title(title, "Use the arrow keys, then press Enter."), cursor_index=default_index)
 	return index
 
 
@@ -75,7 +79,7 @@ def choose_many(title, items, preselected_indexes):
 	"""Show ``items`` with ``preselected_indexes`` selected and return a tuple of the chosen indexes, which can be empty."""
 	return _show(
 		items,
-		title=title + ". Press Space to select or unselect, then press Enter.",
+		title=_title(title, "Press Space to select or unselect, then press Enter."),
 		multi_select=True,
 		preselected_entries=preselected_indexes,
 		multi_select_select_on_accept=False,

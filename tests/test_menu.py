@@ -30,6 +30,11 @@ class ChooseOneTests(unittest.TestCase):
 		with fake_terminal_menu(FakeTerminalMenu.CANCEL), self.assertRaises(MenuCanceledError):
 			choose_one("Fruit", ITEMS, 0)
 
+	def test_question_title_keeps_its_question_mark(self):
+		with fake_terminal_menu(0) as menus:
+			choose_one("Which fruit?", ITEMS, 0)
+		self.assertEqual(menus[0].settings["title"], "Which fruit? Use the arrow keys, then press Enter.")
+
 
 class ChooseManyTests(unittest.TestCase):
 	def test_starts_with_the_preselected_items_and_returns_the_chosen_indexes(self):
@@ -52,6 +57,11 @@ class ChooseManyTests(unittest.TestCase):
 	def test_cancel(self):
 		with fake_terminal_menu(FakeTerminalMenu.CANCEL), self.assertRaises(MenuCanceledError):
 			choose_many("Fruit", ITEMS, [0])
+
+	def test_question_title_keeps_its_question_mark(self):
+		with fake_terminal_menu(()) as menus:
+			choose_many("Buy fruit?", ITEMS, [])
+		self.assertEqual(menus[0].settings["title"], "Buy fruit? Press Space to select or unselect, then press Enter.")
 
 
 class OpenMenuTests(unittest.TestCase):

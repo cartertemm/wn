@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from typing import Optional, Tuple
+from typing import Dict, Mapping, Optional, Tuple
 
 from wn.errors import WnError
 
@@ -34,11 +34,10 @@ SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 WINDOWS_LABEL = "Windows ISO"
 VIRTIO_LABEL = "VirtIO drivers ISO"
 GUEST_TOOLS_LABEL = "UTM guest tools ISO"
-NVDA_LABEL = "NVDA installer"
 WINDOWS_ROLE = "windows_iso"
 VIRTIO_ROLE = "virtio_iso"
 GUEST_TOOLS_ROLE = "guest_tools_iso"
-NVDA_ROLE = "nvda_installer"
+APP_ROLE = "app_{}"
 
 # The Microsoft flow follows Fido (https://github.com/pbatard/Fido), which documents these endpoints and ids.
 WINDOWS_PAGE_URL = "https://www.microsoft.com/en-us/software-download/windows11arm64"
@@ -69,6 +68,13 @@ GITHUB_API_HEADERS = {"Accept": "application/vnd.github+json"}
 GITHUB_RELEASE_BY_TAG_URL = "https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"
 GITHUB_RELEASE_DOWNLOAD_PATTERN = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/([^/?#]+)$")
 GITHUB_DIGEST_PREFIX = "sha256:"
+GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
+WINGET_CONTENTS_URL = "https://api.github.com/repos/microsoft/winget-pkgs/contents/{folder}"
+WINGET_MANIFEST_URL = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/{folder}/{version}/{package_id}.installer.yaml"
+WINGET_VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+WINGET_KEY_PATTERN = re.compile(r"^\s*(?:-\s+)?(Architecture|InstallerUrl|InstallerSha256):\s*(\S+)\s*$")
+WINGET_ARCHITECTURE = "arm64"
+WINGET_INSTALLERS_KEY = "Installers:"
 VIRTIO_RELEASE_API_URL = "https://api.github.com/repos/qemus/virtiso-arm/releases/latest"
 VIRTIO_VERSIONED_ISO_PATTERN = re.compile(r"^virtio-win-[0-9.]+\.iso$")
 ISO_SUFFIX = ".iso"
@@ -88,7 +94,7 @@ class Downloads:
 	windows_iso: str
 	virtio_iso: str
 	guest_tools_iso: str
-	nvda_installer: Optional[str]
+	apps: Dict[str, str]
 
 
 class DownloadError(WnError):
@@ -105,6 +111,7 @@ class _Source:
 	file_name: str
 	sha256: str
 	size: Optional[int] = None
+	headers: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -254,6 +261,10 @@ def _safe_file_name(name):
 	return file_name
 
 
+def _url_file_name(url):
+	return _safe_file_name(urllib.parse.urlsplit(url).path.split("/")[-1])
+
+
 def _format_size(byte_count, unit_bytes):
 	return "{:.1f}".format(byte_count / unit_bytes)
 
@@ -401,8 +412,11 @@ def _windows_source(http, edition_id, sha256):
 		"Locale": MICROSOFT_LOCALE,
 		"sessionID": session_id,
 	}), {"Referer": WINDOWS_REFERER}))
-	file_name = _safe_file_name(urllib.parse.urlsplit(link).path.split("/")[-1])
-	return _Source(link, file_name, sha256)
+	return _Source(link, _url_file_name(link), sha256)
+
+
+def _github_asset_source(asset):
+	return _Source(asset["browser_download_url"], _safe_file_name(asset["name"]), parse_github_digest(asset))
 
 
 def _release_asset(release, name):
@@ -418,8 +432,7 @@ def _virtio_source(http):
 	versioned = [asset for asset in isos if VIRTIO_VERSIONED_ISO_PATTERN.match(asset["name"])]
 	if not isos:
 		raise DownloadError("virtio-win release {} has no ISO".format(release.get("tag_name")))
-	asset = (versioned or isos)[0]
-	return _Source(asset["browser_download_url"], _safe_file_name(asset["name"]), parse_github_digest(asset))
+	return _github_asset_source((versioned or isos)[0])
 
 
 def _guest_tools_source(http):
@@ -444,6 +457,97 @@ def _nvda_source(http):
 	if notes_match and notes_match.group(1).lower() != asset_sha256:
 		raise DownloadError("NVDA {} release notes give SHA256 {} but GitHub's asset digest is {}".format(version, notes_match.group(1).lower(), asset_sha256))
 	return _Source(NVDA_INSTALLER_URL.format(version=version), file_name, asset_sha256)
+
+
+@dataclasses.dataclass(frozen=True)
+class NvdaRelease:
+	"""The stable NVDA installer from NV Access."""
+
+	def resolve(self, http):
+		return _nvda_source(http)
+
+
+@dataclasses.dataclass(frozen=True)
+class GitHubAsset:
+	"""The asset named ``asset`` in the latest release of ``owner/repo``, checked against GitHub's digest."""
+	owner: str
+	repo: str
+	asset: str
+
+	def resolve(self, http):
+		release = http.read_json(GITHUB_LATEST_RELEASE_URL.format(owner=self.owner, repo=self.repo), GITHUB_API_HEADERS)
+		return _github_asset_source(_release_asset(release, self.asset))
+
+
+def _winget_folder(package_id):
+	return "manifests/{}/{}".format(package_id[0].lower(), package_id.replace(".", "/"))
+
+
+def _latest_winget_version(listing, package_id):
+	versions = [entry.get("name", "") for entry in listing if WINGET_VERSION_PATTERN.match(entry.get("name", ""))]
+	if not versions:
+		raise DownloadError("winget-pkgs lists no versions of {}".format(package_id))
+	return max(versions, key=lambda version: tuple(int(part) for part in version.split(".")))
+
+
+def _winget_installers(manifest):
+	"""Return one dict per item of a winget manifest's ``Installers`` list, with the item's Architecture, InstallerUrl and InstallerSha256. It reads only those keys, because wn has no YAML library."""
+	installers = []
+	in_list = False
+	item_indent = None
+	for line in manifest.splitlines():
+		text = line.lstrip()
+		if not text or text.startswith("#"):
+			continue
+		indent = len(line) - len(text)
+		if not in_list:
+			in_list = indent == 0 and text.startswith(WINGET_INSTALLERS_KEY)
+			continue
+		if item_indent is None:
+			item_indent = indent
+		if indent == item_indent and text.startswith("-"):
+			installers.append({})
+		elif indent <= item_indent or not installers:
+			break
+		match = WINGET_KEY_PATTERN.match(line)
+		if match is not None:
+			key, value = match.groups()
+			installers[-1][key] = value.strip("'\"")
+	return installers
+
+
+def _winget_installer(manifest, package_id):
+	"""Return the arm64 installer URL and lowercase SHA256 from a winget installer manifest."""
+	installer = next((item for item in _winget_installers(manifest) if item.get("Architecture") == WINGET_ARCHITECTURE), {})
+	url = installer.get("InstallerUrl")
+	sha256 = installer.get("InstallerSha256", "")
+	if url is None or not SHA256_PATTERN.match(sha256):
+		raise DownloadError("the winget manifest of {} has no {} installer with a SHA256".format(package_id, WINGET_ARCHITECTURE))
+	return url, sha256.lower()
+
+
+@dataclasses.dataclass(frozen=True)
+class WingetPackage:
+	"""The arm64 installer of the newest version of a winget package, checked against the manifest's SHA256."""
+	package_id: str
+
+	def resolve(self, http):
+		folder = _winget_folder(self.package_id)
+		version = _latest_winget_version(http.read_json(WINGET_CONTENTS_URL.format(folder=folder), GITHUB_API_HEADERS), self.package_id)
+		manifest = http.read(WINGET_MANIFEST_URL.format(folder=folder, version=version, package_id=self.package_id)).decode("utf-8", "replace")
+		url, sha256 = _winget_installer(manifest, self.package_id)
+		return _Source(url, _url_file_name(url), sha256)
+
+
+@dataclasses.dataclass(frozen=True)
+class Url:
+	"""A fixed link checked against a fixed SHA256. ``headers`` are sent with the request."""
+	url: str
+	sha256: str
+	headers: Mapping[str, str] = dataclasses.field(default_factory=dict)
+
+	def resolve(self, http):
+		return _Source(self.url, _url_file_name(self.url), self.sha256, headers=self.headers)
 
 
 def sha256_of_file(path):
@@ -544,7 +648,7 @@ class _Fetcher:
 		part_path = path + PART_SUFFIX
 		digest = hashlib.sha256()
 		try:
-			with self._http.open(source.url) as response, _disk_write(label, part_path, open, part_path, "wb") as part_file:
+			with self._http.open(source.url, source.headers) as response, _disk_write(label, part_path, open, part_path, "wb") as part_file:
 				length = response.headers.get("Content-Length")
 				progress = Progress(label, int(length) if length and length.isdigit() else None, self._report)
 				done_bytes = 0
@@ -599,10 +703,11 @@ class _Fetcher:
 				self._report("{}: trying the next mirror after this error: {}".format(WINDOWS_LABEL, error))
 
 
-def fetch_all(downloads_dir, include_nvda=True, report=print, opener=None, pinned_iso=None, local_iso=None):
-	"""Download and verify everything a Windows 11 ARM64 UTM install needs into ``downloads_dir``.
+def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None, local_iso=None):
+	"""Download and verify everything a Windows 11 ARM64 UTM install needs, and the files of ``apps``, into ``downloads_dir``.
 
 	The Windows ISO is ``local_iso`` when given, else ``pinned_iso`` from its mirrors, else the multi-edition ISO from Microsoft's download page.
+	``Downloads.apps`` maps each app's name to its file.
 	"""
 	directory = os.path.abspath(os.path.expanduser(downloads_dir))
 	os.makedirs(directory, exist_ok=True)
@@ -616,8 +721,8 @@ def fetch_all(downloads_dir, include_nvda=True, report=print, opener=None, pinne
 		windows_iso = fetcher.windows_iso()
 	virtio_iso = fetcher.ensure(VIRTIO_ROLE, VIRTIO_LABEL, _virtio_source(http))
 	guest_tools_iso = fetcher.ensure(GUEST_TOOLS_ROLE, GUEST_TOOLS_LABEL, _guest_tools_source(http))
-	nvda_installer = fetcher.ensure(NVDA_ROLE, NVDA_LABEL, _nvda_source(http)) if include_nvda else None
-	return Downloads(windows_iso, virtio_iso, guest_tools_iso, nvda_installer)
+	app_paths = {app.name: fetcher.ensure(APP_ROLE.format(app.name), app.label, app.source.resolve(http)) for app in apps}
+	return Downloads(windows_iso, virtio_iso, guest_tools_iso, app_paths)
 
 
 def fetch_share_tools(downloads_dir=DEFAULT_DOWNLOADS_DIR, report=print, opener=None):

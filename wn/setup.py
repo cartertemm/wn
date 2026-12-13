@@ -11,13 +11,14 @@ import time
 from typing import Optional, Tuple
 
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
+from wn.apps import DEFAULT_APP_NAMES, apps_named
 from wn.backends.utm import UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_config_file, update_vm_settings, vm_hint
 from wn.downloads import BYTES_PER_GB, CACHE_FILE_NAME, DEFAULT_DOWNLOADS_DIR, WINDOWS_ROLE, fetch_all, verified_roles
 from wn.errors import WnError
 from wn.invocation import wn_command
-from wn.payload import BATTERY_DRIVER, build_payload_iso
+from wn.payload import BATTERY_DRIVER, build_payload_iso, clone_file
 from wn.qcow2 import create_empty_qcow2
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import looks_drawn, take_screendump
@@ -44,8 +45,6 @@ UTM_PROCESS_NAME = "UTM"
 WINDOWS_ISO_IMAGE = "windows11-arm64.iso"
 PAYLOAD_IMAGE = "wnsetup.iso"
 DISK_IMAGE = DEFAULT_OPTIONS["disk_image"]
-SOFTWARE_NVDA = "nvda"
-SOFTWARE_CHOICES = ((SOFTWARE_NVDA, "NVDA screen reader"),)
 CAPS_LOCK_TARGET = "kp_0"
 STOPPED_STATE = "stopped"
 DEFAULT_DISK_GIB = 64
@@ -61,7 +60,7 @@ BOOT_KEY_BURST_SECONDS = 15
 BOOT_KEY_INTERVAL_SECONDS = 0.5
 IP_POLL_SECONDS = 10
 MARKER_POLL_SECONDS = 15
-INSTALL_TIMEOUT_SECONDS = 45 * 60
+INSTALL_TIMEOUT_SECONDS = 60 * 60
 HEARTBEAT_SECONDS = 60
 STOP_TIMEOUT_SECONDS = 180
 BOOT_TIMEOUT_SECONDS = 5 * 60
@@ -92,7 +91,8 @@ class SetupOptions:
 	memory_mib: int = DEFAULT_OPTIONS["memory_mib"]
 	disk_gib: int = DEFAULT_DISK_GIB
 	headless: bool = False
-	software: Tuple[str, ...] = (SOFTWARE_NVDA,)
+	software: Tuple[str, ...] = DEFAULT_APP_NAMES
+	start_screen_reader: Optional[str] = None
 	edition: str = DEFAULT_EDITION
 	mac_address: Optional[str] = None
 	battery: bool = True
@@ -114,12 +114,6 @@ def directory_file_bytes(path, skip_names=frozenset()):
 		return 0
 	with os.scandir(path) as entries:
 		return sum(entry.stat().st_size for entry in entries if entry.is_file() and entry.name not in skip_names)
-
-
-def clone_file(source, destination, run=subprocess.run):
-	"""Copy with an APFS clone, which takes no space until either file changes. Fall back to a plain copy."""
-	if run(["cp", "-c", source, destination], capture_output=True).returncode != 0:
-		shutil.copyfile(source, destination)
 
 
 def running_vm_names(backend):
@@ -190,7 +184,7 @@ class Installer:
 
 	def run(self):
 		self.check_ready()
-		downloads = self.fetch(self.options.downloads_dir, include_nvda=SOFTWARE_NVDA in self.options.software, report=self.report,
+		downloads = self.fetch(self.options.downloads_dir, apps=apps_named(self.options.software), report=self.report,
 			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso)
 		self.create_bundle(downloads)
 		self.report("Restarting UTM so it finds the new VM")
@@ -279,8 +273,8 @@ class Installer:
 			data = os.path.join(self.bundle, DATA_DIRECTORY_NAME)
 			create_empty_qcow2(os.path.join(data, DISK_IMAGE), options.disk_gib)
 			clone_file(downloads.windows_iso, os.path.join(data, WINDOWS_ISO_IMAGE))
-			self.report("Building the setup disc (answer file, drivers, guest tools{})".format(", NVDA" if downloads.nvda_installer else ""))
-			self.build_payload(os.path.join(data, PAYLOAD_IMAGE), self.unattend_options(), downloads.virtio_iso, downloads.guest_tools_iso, downloads.nvda_installer, battery=options.battery)
+			self.report("Building the setup disc (answer file, drivers, guest tools{})".format("".join(", " + app.label for app in apps_named(downloads.apps))))
+			self.build_payload(os.path.join(data, PAYLOAD_IMAGE), self.unattend_options(), downloads.virtio_iso, downloads.guest_tools_iso, downloads.apps, options.start_screen_reader, battery=options.battery)
 		except BaseException as error:
 			shutil.rmtree(self.bundle, ignore_errors=True)
 			if isinstance(error, OSError):

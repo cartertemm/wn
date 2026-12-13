@@ -9,9 +9,9 @@ hardware unfinished. Getting everything working takes more tinkering than it
 should.
 
 `wn` handles that work for you by createing a fast Windows 11 ARM virtual
-machine in UTM with working audio, microphone, camera, networking, and battery
-status. Setup is unattended, and the finished VM can be controlled from the
-terminal.
+machine in UTM with working audio, microphone, camera, networking, battery
+status, and optional shared folders. Setup is unattended and the finished VM can be controlled from the
+terminal, either by you, your scripts, or your agents.
 
 ## What you get
 
@@ -28,6 +28,10 @@ latency, including screen reader use.
 for your Windows desktop. `wn` downloads Windows, builds the VM, installs the
 drivers and guest tools, and finishes the configuration. The installation takes
 about ten minutes on an M4 Pro after the downloads are complete.
+
+**Your apps, installed for you.** Setup can install apps such as NVDA, JAWS,
+Winget, the classic (and superior) Windows 7 task manager, and Scoop while it builds the VM, making them ready when you first sign
+in.
 
 **Ready for coding agents.** Start Codex or Claude Code in the cloned
 repository. It can discover the CLI and control the VM without an integration
@@ -51,9 +55,9 @@ that folder, then run `uv tool upgrade wn` to install any new packages it
 needs. If `wn` is not found, run `uv tool update-shell` and open a new
 terminal.
 
-Press Return to keep each default. Software and the Windows edition are menus.
+Press Return to keep each default. The apps and the Windows edition are menus.
 Use the arrow keys to move through a menu, and press Space to select or
-unselect software. Press Return to accept your choice, or press Escape or
+unselect an app. Press Return to accept your choice, or press Escape or
 Control+C to cancel setup. If `wn` can't show the menus, it tells you why and
 asks you to type your answers instead. Setup will tell you when the VM is
 ready.
@@ -62,8 +66,8 @@ ready.
 
 The interactive setup lets you choose the Windows user and password, VM name,
 CPU and memory, disk size, Windows edition, whether to run without a display
-window, and whether to install NVDA. The defaults create a Windows 11 Pro VM
-with 8 CPU cores, 8 GB of memory, a 64 GB disk, a display window, and NVDA.
+window, and which apps to install. The defaults create a Windows 11 Pro VM
+with 8 CPU cores, 8 GB of memory, a 64 GB disk, a display window, and the NVDA screen reader.
 
 For a fully unattended run, pass `--yes` with any settings you want to change:
 
@@ -75,6 +79,37 @@ The camera and native battery are enabled by default. Use `--no-camera` or
 `--no-battery` to leave either one out. Use `--headless` to create a VM without
 a display window. You can change this later with `wn display on` or
 `wn display off`. Run `wn setup --help` for all available settings.
+
+## Apps
+
+Setup can install extra apps while it builds the VM so they are ready when you
+first sign in. Setup asks which apps to install. NVDA is selected by default. Here is a list of the apps that we currently support. If you have ideas for others, please open an issue and tell us about them.
+
+| Name | App |
+| --- | --- |
+| `nvda` | NVDA screen reader |
+| `jaws` | JAWS screen reader |
+| `winget` | Winget package manager, for editions of Windows that don't include it (such as IOT LTSC) |
+| `scoop` | Scoop package manager |
+| `notepad2` | Notepad2 text editor. Replaces the stock Windows notepad. |
+| `taskmgr` | The classic Windows 7 Task Manager, in place of the Windows 11 one |
+| `taskmon` | Taskmon, an accessible task manager, in place of Task Manager |
+| `debloat` | Win11Debloat, which removes preinstalled apps and turns off telemetry and ads with its default settings |
+
+For an unattended run, list the apps with `--software`:
+
+```sh
+wn setup --yes --software nvda,jaws,winget
+```
+
+To install no apps, pass `--software none`.
+
+If you choose more than one screen reader, setup asks which one starts when you
+sign in. To choose without being asked, pass `--start-screen-reader`, for
+example `--start-screen-reader jaws`. With `--yes`, NVDA starts.
+
+You can choose only one of `taskmgr` and `taskmon`, because both replace Task
+Manager.
 
 ## Windows editions
 
@@ -88,7 +123,7 @@ Enterprise LTSC** in the edition menu, or pass `--edition "IoT Enterprise
 LTSC"`. Microsoft doesn't offer this ISO as a public download, so `wn`
 downloads it from a mirror on archive.org. Before it uses the file, `wn`
 checks it against a pinned SHA256 hash and file size. If the first mirror
-fails, `wn` tries a second one.
+fails, `wn` will try a second (and admittedly less reliable) one.
 
 To install from an ISO you already have, pass `--iso PATH`:
 
@@ -97,7 +132,7 @@ wn setup --iso ~/Downloads/Win11_ARM64.iso
 ```
 
 `wn` uses that file and skips the Windows download. It still downloads the
-drivers, the guest tools, and NVDA if you chose it. It doesn't copy your ISO to the download
+drivers, the guest tools, and the apps you chose. It doesn't copy your ISO to the download
 cache or change it. For IoT Enterprise LTSC, `wn` first checks the file against
 the pinned hash. If the hash doesn't match, `wn` shows the expected and found
 hashes and asks whether to continue. With `--yes`, it shows the warning and
@@ -116,7 +151,7 @@ continues.
 | `wn mouse move 640 400 --screen 1280x800` | Moves, clicks, or scrolls the mouse. |
 | `wn screenshot screen.png` | Saves the Windows screen as a PNG. |
 | `wn display off` | Makes the VM headless, so UTM opens no window. `wn display on` brings the window back, and `wn display` shows which one the VM uses. Stop the VM first, then quit and reopen UTM. |
-| `wn grab` | Sends every Mac key press to Windows. The first run builds the key helper, which needs the Xcode Command Line Tools (`xcode-select --install`). |
+| `wn grab` | Sends every Mac key press to Windows. The first run builds the key helper, which requires the Xcode Command Line Tools (`xcode-select --install`). |
 | `wn delete` | Deletes the default VM, its disk, and everything wn made for it on the Mac. Stop the VM first. Name another VM with `wn delete NAME`. Deleting the last VM in the config also removes the wn agent. Use `--all` instead of a name to delete every VM in the config, the wn agent, the download cache, the share files, wn-agent.app, and the config file. Use `--cache` instead to delete only the download cache. |
 
 Run `wn <command> --help` for the options available to a command.
@@ -241,7 +276,8 @@ Access.
 
 ### Screen reader
 
-NVDA is installed by default and starts when you sign in. On an M4 Pro, the
+NVDA is installed by default and starts when you sign in. You can also
+install JAWS, or install neither. See [Apps](#apps). On an M4 Pro, the
 measured time from a key press to NVDA speech was about 115 ms. While most of this latency is caused by the audio stack, work is in progress to reduce it further using every hack known to man.
 
 ## Use with a coding agent
