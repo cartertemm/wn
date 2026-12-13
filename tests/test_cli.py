@@ -1764,7 +1764,14 @@ class SetupCommandTests(CLITestCase):
 		exit_code, options, stdout, stderr = self.run_setup("--software", "none", answers=answers)
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(options.software, RIVALS[1:])
-		self.assertIn("[0]: {}\nNumbers separated by commas, 0 for none [0]: ".format(one_replacement_message()), stdout)
+		app_list = "Install extra applications?\n" + "".join("  {}. {}\n".format(number, app.label) for number, app in enumerate(APPS, start=1))
+		self.assertIn("[0]: {}\n{}Numbers separated by commas, 0 for none [0]: ".format(one_replacement_message(), app_list), stdout)
+
+	def test_typed_edition_lists_the_editions_again_after_a_bad_answer(self):
+		_, options, stdout, _ = self.run_setup(answers="\n" * 8 + "Ultimate\nHome\n\n")
+		self.assertEqual(options.edition, "Home")
+		edition_list = "Windows 11 editions:\n" + "".join("  {}\n".format(edition) for edition in EDITIONS)
+		self.assertIn("Choose from: {}\n{}Windows 11 edition [Pro]: ".format(", ".join(EDITIONS), edition_list), stdout)
 
 	def test_yes_starts_the_first_screen_reader_in_catalog_order(self):
 		_, options, _, _ = self.run_setup("--yes", "--software", "jaws,nvda")

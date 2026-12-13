@@ -767,8 +767,9 @@ class Prompter:
 			self.stdout.write("\n")
 		return line.strip()
 
-	def ask(self, question, default, convert=str, secret=False, default_text=None):
+	def ask(self, question, default, convert=str, secret=False, default_text=None, intro=""):
 		while True:
+			self.stdout.write(intro)
 			answer = self._read(question, default if default_text is None else default_text, secret)
 			if not answer:
 				return default
@@ -866,9 +867,9 @@ def _screen_reader_number(text, readers):
 	return readers[int(text) - 1]
 
 
-def _ask_start_screen_reader(readers, prompter, stdout):
-	stdout.write(START_QUESTION + "\n" + _numbered([app.label for app in apps_named(readers)]))
-	return prompter.ask("Number", readers[0], lambda text: _screen_reader_number(text, readers), default_text="1")
+def _ask_start_screen_reader(readers, prompter):
+	intro = START_QUESTION + "\n" + _numbered([app.label for app in apps_named(readers)])
+	return prompter.ask("Number", readers[0], lambda text: _screen_reader_number(text, readers), default_text="1", intro=intro)
 
 
 def _check_setup_name(arguments, name):
@@ -919,11 +920,9 @@ def _ask_software_and_edition(answers, start_screen_reader, prompter, stdin, std
 			raise WnError("setup was canceled. No VM was created") from None
 		except MenuUnavailableError as error:
 			stdout.write("Cannot show a menu: {}. Type your answers instead.\n".format(error))
-	stdout.write(APPS_QUESTION + "\n" + _software_menu())
-	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]))
-	answers["start_screen_reader"] = _start_screen_reader(start_screen_reader, answers["software"], lambda readers: _ask_start_screen_reader(readers, prompter, stdout))
-	stdout.write("Windows 11 editions:\n" + _edition_list())
-	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition)
+	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]), intro=APPS_QUESTION + "\n" + _software_menu())
+	answers["start_screen_reader"] = _start_screen_reader(start_screen_reader, answers["software"], lambda readers: _ask_start_screen_reader(readers, prompter))
+	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition, intro="Windows 11 editions:\n" + _edition_list())
 
 
 def run_agent(context):
