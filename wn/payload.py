@@ -170,14 +170,16 @@ def stage_payload(staging, virtio_iso, guest_tools_iso, app_paths, battery=True)
 
 
 def write_iso_image(staging, image_path):
-	"""Write the contents of ``staging`` to a new ISO 9660 and Joliet image at ``image_path``.
+	"""Write the contents of ``staging`` to a new UDF, ISO 9660, and Joliet image at ``image_path``.
+
+	Windows reads the UDF part, which keeps file names longer than the 64 characters Joliet allows.
 
 	Windows Setup looks for ``autounattend.xml`` on removable media. UTM attaches a USB disk image as a fixed
 	disk, which Setup does not search, so the payload goes on a CD instead.
 	"""
 	if os.path.exists(image_path):
 		raise PayloadError("{} already exists".format(image_path))
-	_hdiutil("makehybrid", "-quiet", "-iso", "-joliet", "-default-volume-name", VOLUME_NAME, "-o", image_path, staging)
+	_hdiutil("makehybrid", "-quiet", "-udf", "-iso", "-joliet", "-default-volume-name", VOLUME_NAME, "-o", image_path, staging)
 	return image_path
 
 

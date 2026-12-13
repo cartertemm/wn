@@ -110,6 +110,14 @@ class PayloadImageTests(unittest.TestCase):
 				self.assertEqual(nvda.read(), b"nvda")
 			self.assertTrue(os.path.isdir(os.path.join(mount_point, WINPE_DRIVER_FOLDER, "NetKVM")))
 
+	def test_iso_keeps_long_file_names(self):
+		long_name = "Hide_duplicate_removable_drives_from_navigation_pane_of_File_Explorer.reg"
+		write_file(os.path.join(self.staging, "tools", "apps", "debloat", "Regfiles", long_name), b"reg")
+		image = os.path.join(self.directory.name, "payload.iso")
+		write_iso_image(self.staging, image)
+		with mounted(image) as mount_point:
+			self.assertEqual(os.listdir(os.path.join(mount_point, "tools", "apps", "debloat", "Regfiles")), [long_name])
+
 	def test_build_payload_iso(self):
 		image = os.path.join(self.directory.name, "wnsetup.iso")
 		build_payload_iso(image, UnattendOptions(username="carter"), self.virtio_iso, self.guest_tools_iso, {"nvda": self.nvda}, "nvda")
