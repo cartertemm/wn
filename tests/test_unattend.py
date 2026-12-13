@@ -286,16 +286,7 @@ class TimeZoneTests(unittest.TestCase):
 
 GUEST_TOOLS = "utm-guest-tools-0.1.271.exe"
 NVDA_FILES = {"nvda": "nvda_2026.3.1.exe"}
-ALL_APP_FILES = {
-	"nvda": "nvda_2026.3.1.exe",
-	"jaws": "J2026.2511.4-arm64.exe",
-	"winget": "winget-install.ps1",
-	"scoop": "install.ps1",
-	"notepad2": "notepad2_4.2.25_x64.zip",
-	"taskmgr": "tm_cfg_win8_win10.zip",
-	"taskmon": "taskmon-setup-arm64.exe",
-	"debloat": "Win11Debloat.zip",
-}
+ALL_APP_FILES = {name: name + ".exe" for name in APP_NAMES}
 PAYLOAD_LOOP = "cmd /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\\wn\\payload.tag "
 LOG = " >> C:\\wn-setup.log 2>&1"
 JAWS_RUN_COMMAND = 'cmd /c reg add "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v JAWS /t REG_SZ /d "\\"C:\\Program Files\\Freedom Scientific\\JAWS\\2026\\jfw.exe\\" /run" /f' + LOG

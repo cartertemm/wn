@@ -140,8 +140,8 @@ def screen_readers(names):
 
 def check_replacements(names):
 	"""Raise ValueError when two apps in ``names`` replace the same Windows program."""
-	chosen = apps_named(names)
+	chosen = [app for app in apps_named(names) if app.replaces]
 	for app in chosen:
-		rivals = [other.label for other in chosen if app.replaces and other.replaces == app.replaces]
+		rivals = [other.label for other in chosen if other.replaces == app.replaces]
 		if len(rivals) > 1:
 			raise ValueError("Choose only one app that replaces {}: {}".format(app.replaces, ", ".join(rivals)))
