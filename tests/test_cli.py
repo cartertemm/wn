@@ -29,6 +29,9 @@ from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
 REMAP_QUESTION = "Remap the capslock key to numpad zero so it can be used as the screen reader modifier?"
+PRIVACY_QUESTION = "Turn off Windows privacy settings? (y = turn all off, n = keep all on, c = choose)"
+PRIVACY_NAMES = ("location", "find-my-device", "diagnostic-data", "inking-typing", "advertising-id", "tailored-experiences")
+PRO_PRIVACY_LABELS = ["Location", "Find my device", "Diagnostic data (lower to Required)", "Inking and typing", "Advertising ID", "Tailored experiences"]
 
 
 def menu_indexes(*names):
@@ -2004,7 +2007,7 @@ class SetupCommandTests(CLITestCase):
 		exit_code, options, stdout, _ = self.run_setup(answers="\n" * 10)
 		self.assertEqual(exit_code, 0)
 		self.assertTrue(options.remap_caps_lock)
-		self.assertTrue(stdout.endswith("Windows 11 edition [Pro]: " + REMAP_QUESTION + " [yes]: "), stdout)
+		self.assertTrue(stdout.endswith("Windows 11 edition [Pro]: " + REMAP_QUESTION + " [yes]: " + PRIVACY_QUESTION + " [n]: \n"), stdout)
 
 	def test_remap_question_takes_no(self):
 		_, options, _, _ = self.run_setup(answers="\n" * 9 + "no\n")
@@ -2052,7 +2055,7 @@ class SetupCommandTests(CLITestCase):
 		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[(0,), EDITIONS.index("Pro")], answers="\n" * 6 + "no\n")
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertFalse(options.remap_caps_lock)
-		self.assertTrue(stdout.endswith("Edition: Pro\n" + REMAP_QUESTION + " [yes]: "), stdout)
+		self.assertTrue(stdout.endswith("Edition: Pro\n" + REMAP_QUESTION + " [yes]: " + PRIVACY_QUESTION + " [n]: \n"), stdout)
 		self.assertEqual(stdout.count(REMAP_QUESTION), 1)
 
 	def test_remap_question_after_the_typed_answers_when_menus_fail(self):
@@ -2112,7 +2115,7 @@ class SetupCommandTests(CLITestCase):
 	def test_ltsc_iso_for_a_consumer_edition_stops_after_no(self):
 		iso = self.write_iso()
 		with self.pin_ltsc_iso(b"my windows iso"):
-			exit_code, options, stdout, stderr = self.run_setup("--iso", iso, answers="\n" * 9 + "n\n", stdin_type=TerminalInput)
+			exit_code, options, stdout, stderr = self.run_setup("--iso", iso, answers="\n" * 10 + "n\n", stdin_type=TerminalInput)
 		self.assertEqual((exit_code, options, stderr), (1, None, ""))
 		self.assert_ltsc_iso_for_pro_shown(iso, stdout)
 		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: setup was canceled. No VM was created\n"), stdout)
@@ -2175,14 +2178,14 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Found SHA256:    {}\n".format(hashlib.sha256(b"my windows iso").hexdigest()), stdout)
 
 	def test_iso_with_another_hash_continues_after_yes(self):
-		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 9 + "y\n")
+		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 10 + "y\n")
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(options.iso, iso)
 		self.assert_mismatch_shown(iso, stdout)
 		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: "), stdout)
 
 	def test_iso_with_another_hash_stops_after_no(self):
-		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 9 + "n\n")
+		iso, (exit_code, options, stdout, stderr) = self.run_setup_with_wrong_iso(answers="\n" * 10 + "n\n")
 		self.assertEqual((exit_code, options, stderr), (1, None, ""))
 		self.assert_mismatch_shown(iso, stdout)
 		self.assertTrue(stdout.endswith("Use this ISO anyway? [y/N]: setup was canceled. No VM was created\n"), stdout)
@@ -2216,3 +2219,87 @@ class SetupCommandTests(CLITestCase):
 		with mock.patch.dict(sys.modules, {"simple_term_menu": None}):
 			exit_code, options, stdout, _ = self.run_setup("--yes", stdin_type=TerminalInput, stdout_type=TerminalOutput)
 		self.assertEqual((exit_code, options.software, options.edition, stdout), (0, ("nvda",), "Pro", ""))
+
+	def test_privacy_question_defaults_to_keeping_all_on(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="\n" * 11)
+		self.assertEqual(exit_code, 0)
+		self.assertEqual(options.privacy_off, ())
+		self.assertIn(REMAP_QUESTION + " [yes]: " + PRIVACY_QUESTION + " [n]: ", stdout)
+
+	def test_privacy_question_takes_yes(self):
+		_, options, _, _ = self.run_setup(answers="\n" * 10 + "y\n")
+		self.assertEqual(options.privacy_off, PRIVACY_NAMES)
+
+	def test_privacy_question_takes_no(self):
+		_, options, _, _ = self.run_setup(answers="\n" * 10 + "no\n")
+		self.assertEqual(options.privacy_off, ())
+
+	def test_privacy_question_asks_again_after_a_bad_answer(self):
+		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "maybe\ny\n")
+		self.assertEqual(options.privacy_off, PRIVACY_NAMES)
+		self.assertIn("Answer y, n, or c\n", stdout)
+		self.assertEqual(stdout.count(PRIVACY_QUESTION), 2)
+
+	def test_privacy_question_is_asked_without_a_screen_reader(self):
+		_, options, stdout, _ = self.run_setup(answers="\n" * 7 + "0\n\ny\n")
+		self.assertNotIn(REMAP_QUESTION, stdout)
+		self.assertEqual(options.privacy_off, PRIVACY_NAMES)
+
+	def test_privacy_choice_by_typed_numbers(self):
+		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "c\n6,1\n")
+		self.assertEqual(options.privacy_off, ("location", "tailored-experiences"))
+		self.assertIn("Windows privacy settings to turn off:\n" + "".join("  {}. {}\n".format(number, label) for number, label in enumerate(PRO_PRIVACY_LABELS, start=1)), stdout)
+		self.assertIn("Numbers separated by commas, 0 for none [0]: ", stdout)
+
+	def test_privacy_typed_numbers_ask_again_when_out_of_range(self):
+		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "c\n7\n2\n")
+		self.assertEqual(options.privacy_off, ("find-my-device",))
+		self.assertIn("Enter numbers from 1 to 6, separated by commas\n", stdout)
+
+	def test_privacy_typed_zero_keeps_all_on(self):
+		_, options, _, _ = self.run_setup(answers="\n" * 10 + "c\n0\n")
+		self.assertEqual(options.privacy_off, ())
+
+	def test_privacy_diagnostic_label_for_education(self):
+		_, _, stdout, _ = self.run_setup(answers="\n" * 8 + "Education\n\nc\n0\n")
+		self.assertIn("  3. Diagnostic data (turn off)\n", stdout)
+
+	def test_privacy_menu(self):
+		menus, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), EDITIONS.index("Pro"), (0, 2)], answers="\n" * 7 + "c\n")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual(options.privacy_off, ("location", "diagnostic-data"))
+		self.assertEqual(menus[2].entries, PRO_PRIVACY_LABELS)
+		self.assertEqual(menus[2].settings["title"], "Windows privacy settings to turn off. Press Space to select or unselect, then press Enter.")
+		self.assertEqual(menus[2].settings["preselected_entries"], [])
+		self.assertTrue(stdout.endswith("Turn off: Location, Diagnostic data (lower to Required)\n"), stdout)
+
+	def test_privacy_menu_with_nothing_checked(self):
+		_, (exit_code, options, stdout, _) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), EDITIONS.index("Pro"), ()], answers="\n" * 7 + "c\n")
+		self.assertEqual((exit_code, options.privacy_off), (0, ()))
+		self.assertTrue(stdout.endswith("Turn off: none\n"), stdout)
+
+	def test_escape_in_the_privacy_menu_cancels_setup(self):
+		_, (exit_code, options, _, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), EDITIONS.index("Pro"), FakeTerminalMenu.CANCEL], answers="\n" * 7 + "c\n")
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertEqual(stderr, "wn: error: setup was canceled. No VM was created\n")
+
+	def test_privacy_menu_that_cannot_open_uses_typed_numbers(self):
+		error = OSError(6, "Device not configured")
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), EDITIONS.index("Pro"), error], answers="\n" * 7 + "c\n2,3\n")
+		self.assertEqual((exit_code, stderr), (0, ""))
+		self.assertEqual(options.privacy_off, ("find-my-device", "diagnostic-data"))
+		self.assertIn("Cannot show a menu: the terminal failed ({}). Type your answers instead.\nWindows privacy settings to turn off:\n".format(error), stdout)
+
+	def test_privacy_flag_skips_the_question(self):
+		_, options, stdout, _ = self.run_setup("--privacy-off", answers="\n" * 10)
+		self.assertEqual(options.privacy_off, PRIVACY_NAMES)
+		self.assertNotIn(PRIVACY_QUESTION, stdout)
+
+	def test_yes_keeps_privacy_settings_on(self):
+		_, options, stdout, _ = self.run_setup("--yes")
+		self.assertEqual(options.privacy_off, ())
+		self.assertNotIn(PRIVACY_QUESTION, stdout)
+
+	def test_yes_with_privacy_flag(self):
+		_, options, _, _ = self.run_setup("--yes", "--privacy-off")
+		self.assertEqual(options.privacy_off, PRIVACY_NAMES)
