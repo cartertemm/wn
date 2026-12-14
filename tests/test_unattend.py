@@ -8,6 +8,8 @@ from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, Url
 from wn.unattend import (
 	EDITIONS,
 	PAYLOAD_TAG,
+	PRIVACY_SETTINGS,
+	PRIVACY_SETTING_NAMES,
 	SETUP_DRIVERS,
 	UnattendError,
 	UnattendOptions,
@@ -15,6 +17,7 @@ from wn.unattend import (
 	build_unattend,
 	computer_name_for,
 	mac_time_zone,
+	privacy_label,
 	setup_commands,
 	windows_time_zone,
 )
@@ -243,6 +246,79 @@ class OOBETests(unittest.TestCase):
 		shell = component(root, "oobeSystem", "Microsoft-Windows-Shell-Setup")
 		self.assertEqual(text(shell, "u:FirstLogonCommands/u:SynchronousCommand/u:CommandLine"), "cmd /c echo x >> C:\\log 2>&1")
 		self.assertEqual(text(shell, "u:AutoLogon/u:Password/u:Value"), "a<b&c")
+
+
+MACHINE_PRIVACY_COMMANDS = [
+	r'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors" /v DisableLocation /t REG_DWORD /d 1 /f',
+	r'reg add "HKLM\SOFTWARE\Policies\Microsoft\FindMyDevice" /v AllowFindMyDevice /t REG_DWORD /d 0 /f',
+	r'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection" /v AllowTelemetry /t REG_DWORD /d 0 /f',
+	r'reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\TextInput" /v AllowLinguisticDataCollection /t REG_DWORD /d 0 /f',
+	r'reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo" /v DisabledByGroupPolicy /t REG_DWORD /d 1 /f',
+]
+USER_PRIVACY_COMMAND = r'reg add "HKCU\SOFTWARE\Policies\Microsoft\Windows\CloudContent" /v DisableTailoredExperiencesWithDiagnosticData /t REG_DWORD /d 1 /f'
+
+
+def specialize_paths(root):
+	deployment = component(root, "specialize", "Microsoft-Windows-Deployment")
+	return [text(command, "u:Path") for command in deployment.findall("u:RunSynchronous/u:RunSynchronousCommand", NS)]
+
+
+def first_logon_lines(root):
+	shell = component(root, "oobeSystem", "Microsoft-Windows-Shell-Setup")
+	return [text(command, "u:CommandLine") for command in shell.findall("u:FirstLogonCommands/u:SynchronousCommand", NS)]
+
+
+class PrivacyTests(unittest.TestCase):
+	def test_names_in_table_order(self):
+		self.assertEqual(PRIVACY_SETTING_NAMES, ("location", "find-my-device", "diagnostic-data", "inking-typing", "advertising-id", "tailored-experiences"))
+
+	def test_nothing_is_written_by_default(self):
+		root = parse()
+		self.assertFalse(set(specialize_paths(root)) & set(MACHINE_PRIVACY_COMMANDS))
+		self.assertEqual(first_logon_lines(root), ["cmd /c one", "cmd /c two"])
+
+	def test_all_settings_write_their_policy_keys(self):
+		root = parse(options(privacy_off=PRIVACY_SETTING_NAMES))
+		self.assertEqual(specialize_paths(root)[-len(MACHINE_PRIVACY_COMMANDS):], MACHINE_PRIVACY_COMMANDS)
+		self.assertEqual(first_logon_lines(root), [USER_PRIVACY_COMMAND, "cmd /c one", "cmd /c two"])
+
+	def test_each_machine_setting_writes_only_its_key(self):
+		for name, command in zip(PRIVACY_SETTING_NAMES, MACHINE_PRIVACY_COMMANDS):
+			with self.subTest(name=name):
+				root = parse(options(privacy_off=(name,)))
+				self.assertEqual([path for path in specialize_paths(root) if path in MACHINE_PRIVACY_COMMANDS], [command])
+				self.assertEqual(first_logon_lines(root), ["cmd /c one", "cmd /c two"])
+
+	def test_user_setting_runs_first_at_logon(self):
+		root = parse(options(privacy_off=("tailored-experiences",)))
+		self.assertFalse(set(specialize_paths(root)) & set(MACHINE_PRIVACY_COMMANDS))
+		shell = component(root, "oobeSystem", "Microsoft-Windows-Shell-Setup")
+		commands = shell.findall("u:FirstLogonCommands/u:SynchronousCommand", NS)
+		self.assertEqual([text(c, "u:Order") for c in commands], ["1", "2", "3"])
+		self.assertEqual([text(c, "u:CommandLine") for c in commands], [USER_PRIVACY_COMMAND, "cmd /c one", "cmd /c two"])
+
+	def test_specialize_orders_stay_in_sequence(self):
+		deployment = component(parse(options(privacy_off=PRIVACY_SETTING_NAMES, num_lock_off=True)), "specialize", "Microsoft-Windows-Deployment")
+		orders = [text(command, "u:Order") for command in deployment.findall("u:RunSynchronous/u:RunSynchronousCommand", NS)]
+		self.assertEqual(orders, [str(order) for order in range(1, len(orders) + 1)])
+
+	def test_unknown_setting_is_rejected(self):
+		with self.assertRaises(UnattendError) as context:
+			build_unattend(options(privacy_off=("location", "cortana")))
+		self.assertEqual(str(context.exception), "unknown privacy setting 'cortana'. Known settings: {}".format(", ".join(PRIVACY_SETTING_NAMES)))
+
+	def test_diagnostic_data_label_follows_the_edition(self):
+		diagnostic_data = PRIVACY_SETTINGS[PRIVACY_SETTING_NAMES.index("diagnostic-data")]
+		for edition in ("Education", "Education N", "IoT Enterprise LTSC"):
+			with self.subTest(edition=edition):
+				self.assertEqual(privacy_label(diagnostic_data, edition), "Diagnostic data (turn off)")
+		for edition in ("Home", "Pro", "Pro Education", "Pro for Workstations"):
+			with self.subTest(edition=edition):
+				self.assertEqual(privacy_label(diagnostic_data, edition), "Diagnostic data (lower to Required)")
+
+	def test_other_labels_do_not_change(self):
+		labels = [privacy_label(setting, "Pro") for setting in PRIVACY_SETTINGS if setting.name != "diagnostic-data"]
+		self.assertEqual(labels, ["Location", "Find my device", "Inking and typing", "Advertising ID", "Tailored experiences"])
 
 
 class ValidationTests(unittest.TestCase):

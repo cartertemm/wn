@@ -31,7 +31,7 @@ from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, STOPPED_STATE, Installe
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
-from wn.unattend import DEFAULT_EDITION, EDITIONS
+from wn.unattend import DEFAULT_EDITION, EDITIONS, PRIVACY_SETTING_NAMES, PRIVACY_SETTINGS, privacy_label
 from wn.utm_config import (
 	BLOCK_AUDIO,
 	BLOCK_BATTERY,
@@ -69,6 +69,10 @@ APPS_QUESTION = "Install extra applications?"
 START_QUESTION = "Which screen reader starts at sign-in?"
 YES_ANSWERS = ("y", "yes")
 NO_ANSWERS = ("n", "no")
+CHOOSE_ANSWERS = ("c", "choose")
+PRIVACY_QUESTION = "Turn off Windows privacy settings? (y = turn all off, n = keep all on, c = choose)"
+PRIVACY_MENU_TITLE = "Windows privacy settings to turn off"
+SETUP_CANCELED = "setup was canceled. No VM was created"
 SHARE_DESCRIPTION = """Show a folder on the Mac as a live folder in Windows. dir-on-mac is the Mac folder. dir-on-vm is the Windows folder where it appears. Put a Windows path in single quotes so the Mac shell keeps the backslashes, for example:
 
   {wn} {share} ~/Projects 'C:\\Users\\you\\Projects'
@@ -164,6 +168,7 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--no-battery", action="store_true", help="do not add the native battery: no firmware driver, no Secure Boot certificate, no NVDIMM, and no wn agent")
 	setup.add_argument("--no-camera", action="store_true", help="do not show the Mac's camera to Windows as a USB webcam")
 	setup.add_argument("--remap-capslock", action="store_true", help="map Caps Lock to keypad 0 so it works as the screen reader key")
+	setup.add_argument("--privacy-off", action="store_true", help="turn off Windows location, Find my device, diagnostic data, inking and typing, advertising ID, and tailored experiences")
 	setup.add_argument("--iso", metavar="PATH", help="install from this Windows ISO instead of downloading one")
 	setup.add_argument("--downloads-dir", default=DEFAULT_DOWNLOADS_DIR, metavar="DIR", help="where to keep the downloaded ISOs and installers (default: %(default)s)")
 	setup.add_argument("--output", metavar="DIR", default=DEFAULT_BUNDLE_DIRECTORY, help="directory for the bundle (default: %(default)s)")
@@ -871,6 +876,50 @@ def _ask_start_screen_reader(readers, prompter):
 	return prompter.ask("Number", readers[0], lambda text: _screen_reader_number(text, readers), default_text="1", intro=intro)
 
 
+def _privacy_answer(text):
+	"""Return the settings to turn off, or None when the user wants to choose them."""
+	answer = text.lower()
+	if answer in YES_ANSWERS:
+		return PRIVACY_SETTING_NAMES
+	if answer in NO_ANSWERS:
+		return ()
+	if answer in CHOOSE_ANSWERS:
+		return None
+	raise ValueError("Answer y, n, or c")
+
+
+def _parse_privacy_numbers(text):
+	if text.strip().lower() in NO_SOFTWARE_ANSWERS:
+		return ()
+	numbers = set()
+	for item in (part.strip() for part in text.split(",")):
+		if not item.isdigit() or not 1 <= int(item) <= len(PRIVACY_SETTINGS):
+			raise ValueError("Enter numbers from 1 to {}, separated by commas".format(len(PRIVACY_SETTINGS)))
+		numbers.add(int(item))
+	return tuple(name for number, name in enumerate(PRIVACY_SETTING_NAMES, start=1) if number in numbers)
+
+
+def _choose_privacy(labels, stdout):
+	indexes = choose_many(PRIVACY_MENU_TITLE, labels, [])
+	stdout.write("Turn off: {}\n".format(", ".join(labels[index] for index in indexes) or "none"))
+	return tuple(PRIVACY_SETTING_NAMES[index] for index in indexes)
+
+
+def _ask_privacy(edition, prompter, stdin, stdout):
+	chosen = prompter.ask(PRIVACY_QUESTION, (), _privacy_answer, default_text="n")
+	if chosen is not None:
+		return chosen
+	labels = [privacy_label(setting, edition) for setting in PRIVACY_SETTINGS]
+	if stdin.isatty() and stdout.isatty():
+		try:
+			return _choose_privacy(labels, stdout)
+		except MenuCanceledError:
+			raise WnError(SETUP_CANCELED) from None
+		except MenuUnavailableError as error:
+			stdout.write("Cannot show a menu: {}. Type your answers instead.\n".format(error))
+	return prompter.ask("Numbers separated by commas, 0 for none", (), _parse_privacy_numbers, default_text="0", intro=PRIVACY_MENU_TITLE + ":\n" + _numbered(labels))
+
+
 def _check_setup_name(arguments, name):
 	check_new_vm_name(name, None if arguments.no_battery else default_battery_file(name))
 
@@ -888,6 +937,7 @@ def _setup_answers(arguments, stdin, stdout):
 		"software": _parse_software(arguments.software),
 		"edition": _check_edition(arguments.edition),
 		"remap_caps_lock": arguments.remap_capslock or caps_lock_target == CAPS_LOCK_TARGET,
+		"privacy_off": PRIVACY_SETTING_NAMES if arguments.privacy_off else (),
 	}
 	if arguments.yes:
 		_check_setup_name(arguments, answers["name"])
@@ -905,6 +955,8 @@ def _setup_answers(arguments, stdin, stdout):
 	_ask_software_and_edition(answers, arguments.start_screen_reader, prompter, stdin, stdout)
 	if not answers["remap_caps_lock"] and screen_readers(answers["software"]) and caps_lock_target is None:
 		answers["remap_caps_lock"] = prompter.ask("Remap the capslock key to numpad zero so it can be used as the screen reader modifier?", True, _yes_or_no, default_text="yes")
+	if not arguments.privacy_off:
+		answers["privacy_off"] = _ask_privacy(answers["edition"], prompter, stdin, stdout)
 	return answers
 
 
@@ -916,7 +968,7 @@ def _ask_software_and_edition(answers, start_screen_reader, prompter, stdin, std
 			answers["edition"] = _choose_edition(answers["edition"], stdout)
 			return
 		except MenuCanceledError:
-			raise WnError("setup was canceled. No VM was created") from None
+			raise WnError(SETUP_CANCELED) from None
 		except MenuUnavailableError as error:
 			stdout.write("Cannot show a menu: {}. Type your answers instead.\n".format(error))
 	answers["software"] = prompter.ask("Numbers separated by commas, 0 for none", answers["software"], _parse_software, default_text=_numbers_for(answers["software"]), intro=APPS_QUESTION + "\n" + _software_menu())
@@ -942,7 +994,7 @@ def run_setup(context):
 	check_no_running_vms(context.backend_for(arguments.name))
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):
-		context.print("setup was canceled. No VM was created")
+		context.print(SETUP_CANCELED)
 		return EXIT_FAILURE
 	options = SetupOptions(
 		bundle_dir=arguments.output,

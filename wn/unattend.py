@@ -93,6 +93,46 @@ EDITIONS = {
 }
 
 
+DIAGNOSTIC_DATA = "diagnostic-data"
+DIAGNOSTIC_DATA_OFF_EDITIONS = ("Education", "Education N", "IoT Enterprise LTSC")
+
+
+@dataclasses.dataclass(frozen=True)
+class PrivacySetting:
+	"""A Windows privacy setting that a documented Group Policy registry value turns off. ``user`` settings live in the signed-in user's hive."""
+	name: str
+	label: str
+	key: str
+	value_name: str
+	data: int
+	user: bool = False
+
+	def command(self):
+		return 'reg add "{}" /v {} /t REG_DWORD /d {} /f'.format(self.key, self.value_name, self.data)
+
+
+PRIVACY_SETTINGS = (
+	PrivacySetting("location", "Location", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation", 1),
+	PrivacySetting("find-my-device", "Find my device", r"HKLM\SOFTWARE\Policies\Microsoft\FindMyDevice", "AllowFindMyDevice", 0),
+	PrivacySetting(DIAGNOSTIC_DATA, "Diagnostic data", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0),
+	PrivacySetting("inking-typing", "Inking and typing", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\TextInput", "AllowLinguisticDataCollection", 0),
+	PrivacySetting("advertising-id", "Advertising ID", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo", "DisabledByGroupPolicy", 1),
+	PrivacySetting("tailored-experiences", "Tailored experiences", r"HKCU\SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableTailoredExperiencesWithDiagnosticData", 1, user=True),
+)
+PRIVACY_SETTING_NAMES = tuple(setting.name for setting in PRIVACY_SETTINGS)
+
+
+def privacy_label(setting, edition):
+	"""Return the label for ``setting``. Windows turns diagnostic data fully off only on some editions, and lowers it to Required on the rest."""
+	if setting.name != DIAGNOSTIC_DATA:
+		return setting.label
+	return "{} ({})".format(setting.label, "turn off" if edition in DIAGNOSTIC_DATA_OFF_EDITIONS else "lower to Required")
+
+
+def _privacy_commands(options, user):
+	return [setting.command() for setting in PRIVACY_SETTINGS if setting.name in options.privacy_off and setting.user == user]
+
+
 class UnattendError(WnError):
 	"""Raised when the answer file options are not valid for Windows Setup."""
 
@@ -107,6 +147,7 @@ class UnattendOptions:
 	time_zone: str = DEFAULT_TIME_ZONE
 	first_logon_commands: Tuple[str, ...] = ()
 	num_lock_off: bool = False
+	privacy_off: Tuple[str, ...] = ()
 
 
 def windows_time_zone(iana_name):
@@ -193,6 +234,9 @@ def _validate(options):
 	for command in options.first_logon_commands:
 		if len(command) > COMMAND_LINE_MAX_LENGTH:
 			raise UnattendError("first logon command is longer than {} characters: {}".format(COMMAND_LINE_MAX_LENGTH, command[:80]))
+	for name in options.privacy_off:
+		if name not in PRIVACY_SETTING_NAMES:
+			raise UnattendError("unknown privacy setting '{}'. Known settings: {}".format(name, ", ".join(PRIVACY_SETTING_NAMES)))
 
 
 def _tag(name):
@@ -282,6 +326,7 @@ def _specialize(root, options):
 	]
 	if options.num_lock_off:
 		paths.append(r'reg add "HKU\.DEFAULT\Control Panel\Keyboard" /v InitialKeyboardIndicators /t REG_SZ /d {} /f'.format(NUM_LOCK_OFF_INDICATORS))
+	paths.extend(_privacy_commands(options, user=False))
 	for order, path in enumerate(paths, start=1):
 		_add_values(_add(commands, "RunSynchronousCommand", list_item=True), [("Order", order), ("Path", path)])
 
@@ -305,7 +350,7 @@ def _oobe_system(root, options):
 	_password(logon, options.password)
 	_add_values(logon, [("Enabled", True), ("LogonCount", AUTO_LOGON_COUNT), ("Username", options.username)])
 	commands = _add(shell, "FirstLogonCommands")
-	for order, command_line in enumerate(options.first_logon_commands, start=1):
+	for order, command_line in enumerate(_privacy_commands(options, user=True) + list(options.first_logon_commands), start=1):
 		command = _add(commands, "SynchronousCommand", list_item=True)
 		_add_values(command, [("Order", order), ("CommandLine", command_line), ("RequiresUserInput", False)])
 

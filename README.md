@@ -80,6 +80,22 @@ The camera and native battery are enabled by default. Use `--no-camera` or
 a display window. You can change this later with `wn display on` or
 `wn display off`. Run `wn setup --help` for all available settings.
 
+### Privacy settings
+
+You can turn off location, Find my device, diagnostic data, inking and typing,
+tailored experiences, and the advertising ID during unattended setup for a more
+private Windows experience. During setup, you will be asked to choose to turn them all off, keep
+the default settings, or customize each setting.
+
+| Setting | What it does |
+|---|---|
+| Location | Lets Windows and apps use your location. |
+| Find my device | Lets Microsoft track where the device is, so you can find it if it is lost. |
+| Diagnostic data | Sends data about how Windows runs to Microsoft. Home and Pro can only lower it to Required. Education and IoT Enterprise LTSC can turn it off. |
+| Inking and typing | Sends your handwriting and typing to Microsoft to improve recognition and suggestions. |
+| Tailored experiences | Lets Microsoft use diagnostic data to show you tips, ads, and suggestions. |
+| Advertising ID | Gives apps an ID they use to show you personalized ads. |
+
 ## Apps
 
 Setup can install extra apps while it builds the VM so they are ready when you
