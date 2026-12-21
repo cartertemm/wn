@@ -208,6 +208,7 @@ work.
 | `wn list` | Lists the VMs, their state, and the default VM. |
 | `wn default` | Prints the default VM. |
 | `wn default Work` | Makes Work the default VM. If UTM has a VM named Work that wn does not know yet, this also adds it. |
+| `wn rename Work Office` | Renames the VM Work to Office, in UTM and in wn. Its shares, clipboard, battery, and camera keep working. Stop every VM first, because UTM restarts. The Windows computer name stays the same. |
 
 With no name, `wn status`, `wn shares`, and `wn agent status` report every
 VM. Each share name can be used by only one VM, so two VMs cannot both have a
