@@ -997,7 +997,10 @@ def run_battery(context):
 def run_setup(context):
 	arguments = context.arguments
 	iso = _check_iso(arguments.iso) if arguments.iso is not None else None
-	require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
+	try:
+		require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
+	except KeyboardInterrupt:
+		raise WnError(SETUP_CANCELED) from None
 	check_no_running_vms(context.backend_for(arguments.name))
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):

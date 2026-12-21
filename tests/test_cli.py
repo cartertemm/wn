@@ -1733,6 +1733,11 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual((exit_code, options), (1, None))
 		self.assertIn("macOS is blocking Terminal from UTM's files", stderr)
 
+	def test_ctrl_c_while_macos_blocks_utm_files_cancels_setup(self):
+		with mock.patch("wn.cli.require_utm_folders", side_effect=KeyboardInterrupt):
+			exit_code, options, _, stderr = self.run_setup("--yes")
+		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
+
 	def test_yes_with_flags(self):
 		_, options, _, _ = self.run_setup("--yes", "--name", "Win", "--username", "carter", "--password", "pw", "--cpus", "4",
 			"--memory-mib", "4096", "--disk-gib", "80", "--headless", "--software", "none", "--edition", "Home", "--downloads-dir", "/tmp/dl")

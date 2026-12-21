@@ -164,7 +164,11 @@ class BatteryFix:
 		"""Return True when every VM gets the battery level of the Mac. One switch covers all VMs, so guide the user once."""
 		self.started = self.now()
 		self._print("Checking the battery...")
-		_wait_until(lambda: all(self._states(vm_names)), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
+		try:
+			_wait_until(lambda: all(self._states(vm_names)), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
+		except KeyboardInterrupt:
+			self._print("\nSkipped the battery check. Run {} agent fix to check again".format(wn_command()))
+			return False
 		blocked = [name for name, state in zip(vm_names, self._states(vm_names)) if state and state["state"] == BLOCKED_STATE]
 		if blocked and interactive:
 			self._guide(blocked)

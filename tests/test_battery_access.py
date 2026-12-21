@@ -207,6 +207,12 @@ class FixTests(AccessTestCase):
 		self.assertEqual(self.commands, [RESET, OPEN])
 		self.assertTrue(self.output.getvalue().endswith("The battery works. Windows shows 51%.\nThe battery works. Work shows 51%.\n"))
 
+	def test_ctrl_c_skips_the_wait_for_the_first_report(self):
+		self.on_sleep = mock.Mock(side_effect=KeyboardInterrupt)
+		self.assertFalse(self.run_fix())
+		self.assertEqual(self.commands, [])
+		self.assertTrue(self.output.getvalue().endswith("Skipped the battery check. Run wn agent fix to check again\n"))
+
 	def test_ctrl_c_skips_all_vms(self):
 		def press_ctrl_c():
 			if self.elapsed() > 10:
