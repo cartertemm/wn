@@ -18,7 +18,7 @@ from wn.battery_sync import BLOCKED_RETRY_SECONDS, WRITE_INTERVAL_SECONDS, Batte
 from wn.errors import WnError
 from wn.invocation import wn_command
 from wn.share_sftp import start_daemon_thread, write_private_file
-from wn.utm_config import UTM_GROUP_CONTAINER
+from wn.utm_config import UTM_CONTAINER, UTM_GROUP_CONTAINER
 
 STATE_FILE = os.path.join("~", "Library", "Application Support", "wn", "battery-state.json")
 FIX_LOCK_FILE = os.path.join("~", "Library", "Application Support", "wn", "battery-fix.lock")
@@ -249,6 +249,8 @@ class BatteryFix:
 			self._print("The battery of {} does not work: {}".format(vm_name, state["detail"]))
 		elif state["state"] == BLOCKED_STATE and read_state().get("in_terminal"):
 			self._print("macOS is blocking the battery of {} because the wn agent runs in a terminal. Press Ctrl+C there, then run {} agent --install".format(vm_name, wn_command()))
+		elif state["state"] == BLOCKED_STATE and interactive and not has_utm_switch():
+			self._print("macOS is blocking the battery of {0}. If {1} is already on under Full Disk Access, run {2} agent --install to restart it. Otherwise, run {2} agent fix to try again".format(vm_name, BUNDLE_NAME, wn_command()))
 		elif state["state"] == BLOCKED_STATE:
 			self._print("macOS is blocking the battery of {}. Run {} agent fix {}".format(vm_name, wn_command(), "to try again" if interactive else "in a terminal"))
 		else:
@@ -287,16 +289,27 @@ def is_blocked(directory):
 	return False
 
 
+def _is_utm_folder(directory):
+	path = os.path.realpath(directory)
+	roots = [os.path.realpath(os.path.expanduser(root)) for root in (UTM_CONTAINER, UTM_GROUP_CONTAINER)]
+	return any(os.path.commonpath([path, root]) == root for root in roots)
+
+
 def require_utm_folders(bundle_directory, output, interactive, run=subprocess.run, sleep=time.sleep, clock=time.monotonic):
-	"""Make sure this terminal may use UTM's folders, before setup downloads anything. Guide the user, or raise WnError when they cannot be asked."""
+	"""Make sure this terminal may use UTM's folders, before setup downloads anything. Guide the user, or raise WnError when they cannot be asked.
+
+	The UTM switch does not cover a bundle directory outside UTM's folders, so raise WnError at once when macOS blocks that one.
+	"""
 	directories = [os.path.expanduser(path) for path in (bundle_directory, UTM_GROUP_CONTAINER)]
+	terminal = terminal_name()
+	if not _is_utm_folder(directories[0]) and is_blocked(directories[0]):
+		raise WnError("macOS is blocking {0} from {1}. Open {2} and give {0} access to that folder. Then run {3} setup again".format(terminal, directories[0], PRIVACY_SETTINGS_NAME, wn_command()))
 
 	def allowed():
 		return not any(is_blocked(directory) for directory in directories)
 
 	if allowed():
 		return
-	terminal = terminal_name()
 	error = WnError("macOS is blocking {} from UTM's files. Open {}. {} Then run {} setup again".format(terminal, PRIVACY_SETTINGS_NAME, access_page().step.format(terminal), wn_command()))
 	if not interactive:
 		raise error

@@ -13,6 +13,7 @@ from wn.battery_access import FILES_AND_FOLDERS, FULL_DISK_ACCESS, AccessMonitor
 from wn.battery_file import BatteryFile
 from wn.battery_sync import BatteryBlockError, BatteryBlockedError, battery_reading
 from wn.errors import WnError
+from wn.utm_config import DEFAULT_BUNDLE_DIRECTORY
 
 BLOCKED = BatteryBlockedError("denied")
 RESET = ["/usr/bin/tccutil", "reset", "SystemPolicyAppDataDetailed", "com.wn.agent"]
@@ -254,6 +255,12 @@ class FixTests(AccessTestCase):
 		self.assertFalse(self.run_fix())
 		self.assertIn("Run wn agent fix to try again", self.output.getvalue())
 		self.assertLess(self.elapsed(), 11 * 60)
+		self.assertNotIn("--install", self.output.getvalue())
+
+	def test_says_how_to_restart_the_agent_after_10_minutes_on_macos_26(self):
+		self.use_macos(26)
+		self.assertFalse(self.run_fix())
+		self.assertIn("If wn-agent is already on under Full Disk Access, run wn agent --install to restart it. Otherwise, run wn agent fix to try again", self.output.getvalue())
 
 	def test_guides_once_for_all_vms(self):
 		def turn_on_the_switch():
@@ -362,8 +369,8 @@ class FixTests(AccessTestCase):
 
 
 class FolderTests(AccessTestCase):
-	def require(self, interactive):
-		require_utm_folders(self.home.name, self.output, interactive, self.run_command, self.sleep, self.clock)
+	def require(self, interactive, bundle_directory=DEFAULT_BUNDLE_DIRECTORY):
+		require_utm_folders(bundle_directory, self.output, interactive, self.run_command, self.sleep, self.clock)
 
 	def test_says_nothing_when_allowed(self):
 		self.require(True)
@@ -384,6 +391,27 @@ class FolderTests(AccessTestCase):
 		with mock.patch("wn.battery_access.os.listdir", side_effect=NOT_PERMITTED), self.assertRaises(WnError):
 			self.require(False)
 		self.assertEqual((self.now, self.commands), (0, []))
+
+	def test_names_a_blocked_folder_that_is_not_from_utm(self):
+		folder = os.path.join(self.home.name, "Documents", "VMs")
+		def deny_folder(path):
+			if path == folder:
+				raise NOT_PERMITTED
+			return []
+		with mock.patch("wn.battery_access.os.listdir", side_effect=deny_folder), self.assertRaises(WnError) as caught:
+			self.require(True, "~/Documents/VMs")
+		self.assertIn("macOS is blocking Terminal from {}.".format(folder), str(caught.exception))
+		self.assertNotIn("UTM", str(caught.exception))
+		self.assertEqual((self.now, self.commands, self.output.getvalue()), (0, [], ""))
+
+	def test_guides_to_the_switch_when_only_the_utm_folder_is_blocked(self):
+		def deny_utm(path):
+			if "com.utmapp.UTM" in path:
+				raise NOT_PERMITTED
+			return []
+		with mock.patch("wn.battery_access.os.listdir", side_effect=deny_utm), self.assertRaisesRegex(WnError, "turn on its UTM switch"):
+			self.require(True, "~/Documents/VMs")
+		self.assertEqual(self.commands, [OPEN])
 
 
 class BatteryFileErrorTests(AccessTestCase):
