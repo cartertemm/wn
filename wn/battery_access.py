@@ -213,6 +213,10 @@ class BatteryFix:
 		self._print("Checking the battery...")
 		try:
 			_wait_until(lambda: all(self._states(vm_names)), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
+			if interactive and self._may_wait_for_an_answer(vm_names):
+				self._print("macOS may be asking whether {} may access UTM's data. Look for that question and choose Allow.".format(BUNDLE_NAME))
+				self._print("Waiting for you. Press Ctrl+C to skip this.")
+				_wait_until(lambda: any(self._states(vm_names)), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
 		except KeyboardInterrupt:
 			self._print("\nSkipped the battery check. Run {} agent fix to check again".format(wn_command()))
 			return False
@@ -220,6 +224,10 @@ class BatteryFix:
 		if blocked and interactive and not read_state().get("in_terminal"):
 			self._guide(blocked)
 		return all([self._report(name, state, interactive) for name, state in zip(vm_names, self._states(vm_names))])
+
+	def _may_wait_for_an_answer(self, vm_names):
+		"""On macOS 26 and earlier, the agent cannot write any report while macOS asks the user about its first file access."""
+		return not has_utm_switch() and self.agent_pid() is not None and not any(self._states(vm_names))
 
 	def _report(self, vm_name, state, interactive):
 		if not state:

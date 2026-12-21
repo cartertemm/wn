@@ -285,6 +285,24 @@ class FixTests(AccessTestCase):
 		self.assertIn("wn-agent.app\n", self.output.getvalue())
 		self.assertNotIn("UTM switch", self.output.getvalue())
 
+	def test_waits_for_the_answer_to_the_question_of_macos_26(self):
+		def answer_after_2_minutes():
+			self.silent = self.elapsed() < 120
+		self.use_macos(26)
+		self.error = None
+		self.on_sleep = answer_after_2_minutes
+		self.assertTrue(self.run_fix())
+		self.assertIn("Look for that question and choose Allow.", self.output.getvalue())
+		self.assertNotIn("--install", self.output.getvalue())
+
+	def test_does_not_mention_a_question_when_no_agent_runs(self):
+		self.use_macos(26)
+		self.silent = True
+		self.fix.agent_pid = lambda: None
+		self.assertFalse(self.run_fix())
+		self.assertNotIn("choose Allow", self.output.getvalue())
+		self.assertIn("wn agent --install", self.output.getvalue())
+
 	def test_an_agent_in_a_terminal_must_be_installed(self):
 		self.monitor.in_terminal = True
 		self.assertFalse(self.run_fix())
