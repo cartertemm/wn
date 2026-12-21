@@ -131,6 +131,17 @@ class LoopTests(unittest.TestCase):
 		sync, _ = self.run_loop([DISCHARGING_STATUS] * 3, seconds_per_poll=30, poll_seconds=30)
 		self.assertEqual(len(sync.readings), 3)
 
+	def test_an_early_wake_does_not_delay_the_next_write(self):
+		clock = {"now": 0.0}
+		sleeps = iter([25])
+		writes = []
+
+		def wait(seconds):
+			clock["now"] += next(sleeps, seconds)
+			return len(writes) == 3
+		run_sync_loop(lambda: {"Windows": FakeSync([])}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, monotonic=lambda: clock["now"], on_write=lambda percent, errors: writes.append(clock["now"]))
+		self.assertEqual(writes, [0, 30, 60])
+
 	def test_logs_errors_and_keeps_going(self):
 		sync, log = self.run_loop([DISCHARGING_STATUS] * 7, results=[BatteryBlockError("cannot write"), BATTERY_PATH])
 		self.assertEqual(len(sync.readings), 2)

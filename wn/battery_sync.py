@@ -149,6 +149,8 @@ def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECON
 						wait_seconds = min(poll_seconds, BLOCKED_RETRY_SECONDS)
 					if on_write is not None:
 						on_write(reading.percent, errors)
+				else:
+					wait_seconds = min(poll_seconds, next_write_time - now)
 		except Exception as error:
 			messages[None] = str(error)
 		for vm_name, message in messages.items():
