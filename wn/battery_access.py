@@ -3,7 +3,9 @@
 macOS 27 denies an app the files of another developer's app without asking. The user has to turn on a switch in System Settings.
 """
 
+import contextlib
 import errno
+import fcntl
 import json
 import os
 import subprocess
@@ -13,11 +15,11 @@ from wn.appbundle import BUNDLE_NAME, reset_app_data_permission
 from wn.battery_sync import BLOCKED_RETRY_SECONDS, WRITE_INTERVAL_SECONDS, BatteryBlockedError
 from wn.errors import WnError
 from wn.invocation import wn_command
-from wn.share_sftp import remove_file, start_daemon_thread, write_private_file
+from wn.share_sftp import start_daemon_thread, write_private_file
 from wn.utm_config import UTM_GROUP_CONTAINER
 
 STATE_FILE = os.path.join("~", "Library", "Application Support", "wn", "battery-state.json")
-FIX_PID_FILE = os.path.join("~", "Library", "Application Support", "wn", "battery-fix.pid")
+FIX_LOCK_FILE = os.path.join("~", "Library", "Application Support", "wn", "battery-fix.lock")
 WRITTEN_STATE = "written"
 BLOCKED_STATE = "blocked"
 FAILED_STATE = "failed"
@@ -41,8 +43,25 @@ def state_path():
 	return os.path.expanduser(STATE_FILE)
 
 
-def fix_pid_path():
-	return os.path.expanduser(FIX_PID_FILE)
+def fix_lock_path():
+	return os.path.expanduser(FIX_LOCK_FILE)
+
+
+@contextlib.contextmanager
+def fix_lock():
+	"""Mark that a command is guiding the user. macOS drops the lock when the process ends, even after a crash. It is shared, so two commands can hold it."""
+	with open(fix_lock_path(), "a") as handle:
+		fcntl.flock(handle, fcntl.LOCK_SH)
+		yield
+
+
+def fix_running():
+	with open(fix_lock_path(), "a") as handle:
+		try:
+			fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+		except BlockingIOError:
+			return True
+	return False
 
 
 def read_state():
@@ -195,17 +214,15 @@ class BatteryFix:
 		return all(state and state["state"] != BLOCKED_STATE for state in self._states(vm_names))
 
 	def _guide(self, vm_names):
-		write_private_file(fix_pid_path(), "{}\n".format(os.getpid()))
 		try:
-			self._print("macOS is blocking the battery. Opening System Settings...")
-			ask_macos_again(self.run_command, self.sleep)
-			self._print("Find {} under Files & Folders and turn on its UTM switch.".format(BUNDLE_NAME))
-			self._print("Waiting for you. Press Ctrl+C to skip this.")
-			_wait_until(lambda: self._unblocked(vm_names), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
+			with fix_lock():
+				self._print("macOS is blocking the battery. Opening System Settings...")
+				ask_macos_again(self.run_command, self.sleep)
+				self._print("Find {} under Files & Folders and turn on its UTM switch.".format(BUNDLE_NAME))
+				self._print("Waiting for you. Press Ctrl+C to skip this.")
+				_wait_until(lambda: self._unblocked(vm_names), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
 		except KeyboardInterrupt:
 			self._print("")
-		finally:
-			remove_file(fix_pid_path())
 
 
 def terminal_name():

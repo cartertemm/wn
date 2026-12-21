@@ -2,6 +2,7 @@ import errno
 import io
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -141,6 +142,17 @@ class MonitorTests(AccessTestCase):
 		self.assertEqual((result.returncode, result.stderr), (0, ""))
 
 
+class FixLockTests(AccessTestCase):
+	def test_a_killed_command_does_not_look_like_a_running_one(self):
+		os.makedirs(os.path.dirname(battery_access.fix_lock_path()))
+		script = "import time\nfrom wn.battery_access import fix_lock\nwith fix_lock():\n\tprint('locked', flush=True)\n\ttime.sleep(60)"
+		with subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True) as process:
+			self.assertEqual(process.stdout.readline(), "locked\n")
+			self.assertTrue(battery_access.fix_running())
+			process.kill()
+		self.assertFalse(battery_access.fix_running())
+
+
 class FixTests(AccessTestCase):
 	"""The fake agent reports ``self.error`` after each second of sleep, unless ``self.silent`` is set."""
 
@@ -170,13 +182,13 @@ class FixTests(AccessTestCase):
 	def test_guides_the_user_until_the_battery_works(self):
 		def turn_on_the_switch():
 			if self.elapsed() > 20:
-				self.assertTrue(os.path.exists(battery_access.fix_pid_path()))
+				self.assertTrue(battery_access.fix_running())
 				self.error = None
 		self.on_sleep = turn_on_the_switch
 		self.assertTrue(self.run_fix())
 		self.assertEqual(self.commands, [RESET, OPEN])
 		self.assertTrue(self.output.getvalue().endswith("The battery works. Windows shows 51%.\n"))
-		self.assertFalse(os.path.exists(battery_access.fix_pid_path()))
+		self.assertFalse(battery_access.fix_running())
 
 	def test_shows_another_error_that_the_block_was_hiding(self):
 		def unblock():
@@ -236,7 +248,7 @@ class FixTests(AccessTestCase):
 				raise KeyboardInterrupt
 		self.on_sleep = press_ctrl_c
 		self.assertFalse(self.run_fix())
-		self.assertFalse(os.path.exists(battery_access.fix_pid_path()))
+		self.assertFalse(battery_access.fix_running())
 
 	def test_only_prints_the_command_without_a_terminal(self):
 		self.assertFalse(self.run_fix(interactive=False))

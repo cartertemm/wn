@@ -15,7 +15,7 @@ from xml.sax.saxutils import escape
 
 from wn.appbundle import build_app, camera_executable_path, executable_path, keymap_executable_path, remove_app
 from wn.backend import create_backend
-from wn.battery_access import BLOCKED_STATE, AccessMonitor, BatteryFix, fix_pid_path, state_path, vm_state
+from wn.battery_access import BLOCKED_STATE, AccessMonitor, BatteryFix, fix_running, state_path, vm_state
 from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
 from wn.clipboard import CONNECTED_STATE as CLIPBOARD_CONNECTED_STATE, PROTOCOL_VERSION as CLIPBOARD_PROTOCOL_VERSION, ClipboardServer, read_state as read_clipboard_state
@@ -499,7 +499,7 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 		poll_seconds = POLL_SECONDS
 		if wait is None:
 			wait, poll_seconds = power_change_waiter(output)
-		monitor = AccessMonitor(fix_running=lambda: _live_pid(fix_pid_path()) is not None, in_terminal=not _started_by_launchd())
+		monitor = AccessMonitor(fix_running, in_terminal=not _started_by_launchd())
 		run_sync_loop(services.refresh, battery_status, output, wait, poll_seconds, on_write=monitor.update)
 	except KeyboardInterrupt:
 		return EXIT_STOPPED
