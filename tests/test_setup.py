@@ -3,10 +3,11 @@ import io
 import json
 import os
 import plistlib
+import subprocess
 import unittest
 from unittest import mock
 
-from fakes import FakeClock, pin_wn_command, share_item, short_temporary_directory
+from fakes import FakeBackend, FakeClock, pin_wn_command, share_item, short_temporary_directory
 from test_efivars import secure_flash
 from wn.backend import VMStatus
 from wn.backends.utm import UTMCtlError
@@ -24,7 +25,10 @@ from wn.setup import (
 	SetupError,
 	SetupOptions,
 	clone_file,
+	open_utm,
+	quit_utm,
 	restart_utm,
+	wait_for_vm,
 )
 from wn.unattend import EDITIONS, SETUP_DONE_MARKER
 from wn.utm_config import DEFAULT_AUDIO_ARGUMENTS, WINDOW_DISPLAY, UTMConfigError
@@ -777,6 +781,27 @@ class RestartUTMTests(unittest.TestCase):
 			return mock.Mock(stdout="", returncode=1 if command[0] == "pgrep" else 0)
 		restart_utm(run=run)
 		self.assertEqual(commands, [["pgrep", "-x", "UTM"], ["open", "-g", "/Applications/UTM.app"]])
+
+	def test_quit_reports_a_utm_that_does_not_quit(self):
+		def run(command, **kwargs):
+			return mock.Mock(stdout="4242\n" if command[0] == "pgrep" else "", returncode=0)
+		clock = FakeClock(1000.0)
+		with self.assertRaises(SetupError) as context:
+			quit_utm(run=run, sleep=clock.sleep, clock=clock)
+		self.assertIn("Quit it and run the command again", str(context.exception))
+
+	def test_open_reports_a_failure_as_a_wn_error(self):
+		def run(command, **kwargs):
+			raise subprocess.CalledProcessError(1, command)
+		with self.assertRaises(SetupError) as context:
+			open_utm(run=run)
+		self.assertIn("cannot open UTM", str(context.exception))
+
+	def test_wait_reports_a_vm_that_utm_does_not_list(self):
+		clock = FakeClock(1000.0)
+		with self.assertRaises(SetupError) as context:
+			wait_for_vm(FakeBackend(in_utm=False), "Work", sleep=clock.sleep, clock=clock)
+		self.assertIn("UTM did not list the VM 'Work'", str(context.exception))
 
 
 if __name__ == "__main__":
