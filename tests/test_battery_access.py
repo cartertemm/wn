@@ -186,6 +186,10 @@ class FixTests(AccessTestCase):
 		self.assertEqual(self.commands, [])
 		self.assertIn("Run wn agent fix in a terminal", self.output.getvalue())
 
+	def test_waits_for_an_agent_that_writes_every_30_seconds(self):
+		self.on_sleep = lambda: self.now >= 35 and self.report(None)
+		self.assertTrue(self.fix.run("Windows", True))
+
 	def test_an_agent_that_does_not_report(self):
 		self.assertFalse(self.fix.run("Windows", True))
 		self.assertIn("wn agent --install", self.output.getvalue())

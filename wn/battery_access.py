@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from wn.appbundle import BUNDLE_NAME, reset_app_data_permission
-from wn.battery_sync import BLOCKED_RETRY_SECONDS, BatteryBlockedError
+from wn.battery_sync import BLOCKED_RETRY_SECONDS, WRITE_INTERVAL_SECONDS, BatteryBlockedError
 from wn.errors import WnError
 from wn.invocation import wn_command
 from wn.share_sftp import remove_file, start_daemon_thread, utc_now, write_private_file
@@ -31,7 +31,7 @@ DIALOG_SCRIPT = """tell current application to activate
 display alert "Windows cannot see your Mac's battery level" message "macOS is blocking {app}. Choose {button}, find {app}, and turn on its UTM switch." buttons {{"Not Now", "{button}"}} default button "{button}" cancel button "Not Now"
 """.format(app=BUNDLE_NAME, button=OPEN_SETTINGS_BUTTON)
 SECOND = 1
-REPORT_TIMEOUT_SECONDS = 15
+REPORT_TIMEOUT_SECONDS = WRITE_INTERVAL_SECONDS + 15
 SWITCH_TIMEOUT_SECONDS = 10 * 60
 TERMINAL_NAMES = {"Apple_Terminal": "Terminal", "iTerm.app": "iTerm", "vscode": "Visual Studio Code", "ghostty": "Ghostty", "WezTerm": "WezTerm", "WarpTerminal": "Warp"}
 UNKNOWN_TERMINAL = "your terminal app"
@@ -157,6 +157,7 @@ class BatteryFix:
 
 	def run(self, vm_name, interactive):
 		"""Return True when Windows gets the battery level of the Mac."""
+		self._print("Checking the battery...")
 		state = _wait_until(lambda: vm_state(vm_name, self.agent_pid()), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
 		if not state:
 			self._print("The wn agent has not reported on the battery. Restart it with {} agent --install".format(wn_command()))

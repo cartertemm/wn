@@ -641,7 +641,7 @@ class AgentControlTests(unittest.TestCase):
 		self.write_pid_file(os.getpid())
 		self.write_battery_state(os.getpid(), Windows={"state": "written", "percent": 51})
 		exit_code, stdout, _ = self.run_cli(FakeLaunchctl(), "fix")
-		self.assertEqual((exit_code, stdout), (0, "The battery works. Windows shows 51%.\n"))
+		self.assertEqual((exit_code, stdout), (0, "Checking the battery...\nThe battery works. Windows shows 51%.\n"))
 
 	def test_fix_without_an_agent(self):
 		exit_code, _, stderr = self.run_cli(FakeLaunchctl(), "fix")
