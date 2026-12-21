@@ -85,14 +85,16 @@ class AccessMonitor:
 	"""Runs in the agent. Records whether each battery file could be written, and shows a dialog once when macOS blocks them.
 
 	The dialog waits 30 s, so it does not appear while ``wn agent fix`` or ``wn setup`` guides the user in a terminal.
+	An agent that was started in a terminal shows none, because macOS then blocks the terminal app and the switch of wn-agent has no effect.
 	"""
 
-	def __init__(self, fix_running, dialog=show_dialog, clock=time.monotonic, start_thread=start_daemon_thread, now=time.time):
+	def __init__(self, fix_running, dialog=show_dialog, clock=time.monotonic, start_thread=start_daemon_thread, now=time.time, in_terminal=False):
 		self.fix_running = fix_running
 		self.dialog = dialog
 		self.clock = clock
 		self.start_thread = start_thread
 		self.now = now
+		self.in_terminal = in_terminal
 		self.blocked_since = None
 		self.dialog_shown = bool(read_state().get("dialog_shown"))
 
@@ -112,7 +114,7 @@ class AccessMonitor:
 		now = self.clock()
 		if self.blocked_since is None:
 			self.blocked_since = now
-		if self.dialog_shown or now - self.blocked_since < DIALOG_DELAY_SECONDS or self.fix_running():
+		if self.in_terminal or self.dialog_shown or now - self.blocked_since < DIALOG_DELAY_SECONDS or self.fix_running():
 			return
 		self.dialog_shown = True
 		self.start_thread(lambda: self.dialog(self._dialog_needed))
@@ -128,7 +130,7 @@ class AccessMonitor:
 			else:
 				vms[name] = {"state": BLOCKED_STATE if isinstance(error, BatteryBlockedError) else FAILED_STATE, "detail": str(error)}
 		os.makedirs(os.path.dirname(state_path()), exist_ok=True)
-		write_private_file(state_path(), json.dumps({"pid": os.getpid(), "updated_unix": self.now(), "dialog_shown": self.dialog_shown, "vms": vms}))
+		write_private_file(state_path(), json.dumps({"pid": os.getpid(), "updated_unix": self.now(), "dialog_shown": self.dialog_shown, "in_terminal": self.in_terminal, "vms": vms}))
 
 
 def _wait_until(check, timeout, sleep, clock):
@@ -170,7 +172,7 @@ class BatteryFix:
 			self._print("\nSkipped the battery check. Run {} agent fix to check again".format(wn_command()))
 			return False
 		blocked = [name for name, state in zip(vm_names, self._states(vm_names)) if state and state["state"] == BLOCKED_STATE]
-		if blocked and interactive:
+		if blocked and interactive and not read_state().get("in_terminal"):
 			self._guide(blocked)
 		return all([self._report(name, state, interactive) for name, state in zip(vm_names, self._states(vm_names))])
 
@@ -179,6 +181,8 @@ class BatteryFix:
 			self._print("The wn agent has not reported on the battery of {}. Restart it with {} agent --install".format(vm_name, wn_command()))
 		elif state["state"] == FAILED_STATE:
 			self._print("The battery of {} does not work: {}".format(vm_name, state["detail"]))
+		elif state["state"] == BLOCKED_STATE and read_state().get("in_terminal"):
+			self._print("macOS is blocking the battery of {} because the wn agent runs in a terminal. Press Ctrl+C there, then run {} agent --install".format(vm_name, wn_command()))
 		elif state["state"] == BLOCKED_STATE:
 			self._print("macOS is blocking the battery of {}. Run {} agent fix {}".format(vm_name, wn_command(), "to try again" if interactive else "in a terminal"))
 		else:

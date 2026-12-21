@@ -91,6 +91,12 @@ class MonitorTests(AccessTestCase):
 		self.blocked_at(60)
 		self.assertEqual(self.dialogs, [])
 
+	def test_shows_no_dialog_when_the_agent_runs_in_a_terminal(self):
+		self.monitor.in_terminal = True
+		self.blocked_at(0)
+		self.blocked_at(60)
+		self.assertEqual(self.dialogs, [])
+
 	def test_shows_no_dialog_for_another_error(self):
 		for now in (0, 60):
 			self.now = now
@@ -236,6 +242,12 @@ class FixTests(AccessTestCase):
 		self.assertFalse(self.run_fix(interactive=False))
 		self.assertEqual(self.commands, [])
 		self.assertIn("Run wn agent fix in a terminal", self.output.getvalue())
+
+	def test_an_agent_in_a_terminal_must_be_installed(self):
+		self.monitor.in_terminal = True
+		self.assertFalse(self.run_fix())
+		self.assertEqual(self.commands, [])
+		self.assertIn("runs in a terminal. Press Ctrl+C there, then run wn agent --install", self.output.getvalue())
 
 	def test_waits_for_an_agent_that_writes_every_30_seconds(self):
 		def write_after_35_seconds():

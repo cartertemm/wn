@@ -643,6 +643,11 @@ class AgentControlTests(unittest.TestCase):
 		exit_code, stdout, _ = self.run_cli(FakeLaunchctl(), "fix")
 		self.assertEqual((exit_code, stdout), (0, "Checking the battery...\nThe battery works. Windows shows 51%.\n"))
 
+	def test_only_the_launchd_job_counts_as_started_by_launchd(self):
+		for name, expected in (("com.wn.agent", True), ("0", False)):
+			with mock.patch.dict(os.environ, {"XPC_SERVICE_NAME": name}):
+				self.assertEqual(agent._started_by_launchd(), expected)
+
 	def test_fix_without_an_agent(self):
 		exit_code, _, stderr = self.run_cli(FakeLaunchctl(), "fix")
 		self.assertEqual(exit_code, 1)

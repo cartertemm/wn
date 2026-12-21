@@ -34,6 +34,7 @@ AC_POWER_TEXT = "'AC Power'"
 CHARGING_STATES = ("charging", "finishing charge")
 CHARGED_STATE = "charged"
 LAUNCHD_LABEL = "com.wn.agent"
+LAUNCHD_LABEL_VARIABLE = "XPC_SERVICE_NAME"
 LAUNCHD_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "launchd", LAUNCHD_LABEL + ".plist")
 LAUNCH_AGENTS_DIRECTORY = os.path.join("~", "Library", "LaunchAgents")
 LOG_PATH = os.path.join("~", "Library", "Logs", "wn-agent.log")
@@ -137,6 +138,10 @@ def _require_success(result, verb):
 
 def _service_target(uid):
 	return "gui/{}/{}".format(uid, LAUNCHD_LABEL)
+
+
+def _started_by_launchd():
+	return os.environ.get(LAUNCHD_LABEL_VARIABLE) == LAUNCHD_LABEL
 
 
 def launchd_state(run, uid):
@@ -494,7 +499,7 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 		poll_seconds = POLL_SECONDS
 		if wait is None:
 			wait, poll_seconds = power_change_waiter(output)
-		monitor = AccessMonitor(fix_running=lambda: _live_pid(fix_pid_path()) is not None)
+		monitor = AccessMonitor(fix_running=lambda: _live_pid(fix_pid_path()) is not None, in_terminal=not _started_by_launchd())
 		run_sync_loop(services.refresh, battery_status, output, wait, poll_seconds, on_write=monitor.update)
 	except KeyboardInterrupt:
 		return EXIT_STOPPED
