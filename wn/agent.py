@@ -500,6 +500,7 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 		if wait is None:
 			wait, poll_seconds = power_change_waiter(output)
 		monitor = AccessMonitor(fix_running, in_terminal=not _started_by_launchd())
+		monitor.start()
 		run_sync_loop(services.refresh, battery_status, output, wait, poll_seconds, on_write=monitor.update)
 	except KeyboardInterrupt:
 		return EXIT_STOPPED

@@ -143,6 +143,10 @@ class AccessMonitor:
 		self.blocked_since = None
 		self.dialog_shown = bool(read_state().get("dialog_shown"))
 
+	def start(self):
+		"""Record that this agent reports, before its first file access can make macOS ask the user a question."""
+		self._write_state(None, {})
+
 	def update(self, percent, errors):
 		"""Take the result of one round of writes. ``errors`` maps each VM name to its exception, or None when the write worked.
 
@@ -226,8 +230,9 @@ class BatteryFix:
 		return all([self._report(name, state, interactive) for name, state in zip(vm_names, self._states(vm_names))])
 
 	def _may_wait_for_an_answer(self, vm_names):
-		"""On macOS 26 and earlier, the agent cannot write any report while macOS asks the user about its first file access."""
-		return not has_utm_switch() and self.agent_pid() is not None and not any(self._states(vm_names))
+		"""On macOS 26 and earlier, the agent cannot write any report while macOS asks the user about its first file access. An agent from before ``AccessMonitor`` never writes its PID to the state file."""
+		agent_pid = self.agent_pid()
+		return not has_utm_switch() and agent_pid is not None and read_state().get("pid") == agent_pid and not any(self._states(vm_names))
 
 	def _report(self, vm_name, state, interactive):
 		if not state:

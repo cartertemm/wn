@@ -179,6 +179,7 @@ class FixTests(AccessTestCase):
 		self.monitor = AccessMonitor(lambda: True, clock=self.clock, now=self.clock)
 		self.fix = BatteryFix(self.output, os.getpid, self.run_command, self.sleep, self.clock, self.clock)
 		self.now = 1000
+		self.monitor.start()
 		self.vm_names = ["Windows"]
 		self.error = BLOCKED
 		self.silent = False
@@ -294,6 +295,15 @@ class FixTests(AccessTestCase):
 		self.assertTrue(self.run_fix())
 		self.assertIn("Look for that question and choose Allow.", self.output.getvalue())
 		self.assertNotIn("--install", self.output.getvalue())
+
+	def test_does_not_mention_a_question_when_the_agent_is_too_old_to_report(self):
+		self.use_macos(26)
+		self.silent = True
+		os.remove(battery_access.state_path())
+		self.assertFalse(self.run_fix())
+		self.assertLess(self.elapsed(), 60)
+		self.assertNotIn("choose Allow", self.output.getvalue())
+		self.assertIn("wn agent --install", self.output.getvalue())
 
 	def test_does_not_mention_a_question_when_no_agent_runs(self):
 		self.use_macos(26)
