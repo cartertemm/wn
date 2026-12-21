@@ -3,6 +3,7 @@ import io
 import json
 import os
 import plistlib
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -49,10 +50,10 @@ class RenameTestCase(unittest.TestCase):
 			utm_patcher.start()
 			self.addCleanup(utm_patcher.stop)
 
-	def write_bundle(self, name):
+	def write_bundle(self, name, battery=True):
 		bundle = bundle_path(name)
 		os.makedirs(os.path.join(bundle, "Data"), exist_ok=True)
-		config = build_config({"name": name, "mac_address": MAC_ADDRESS, "battery": True, "battery_file": default_battery_file(name)})
+		config = build_config({"name": name, "mac_address": MAC_ADDRESS, "battery": battery, "battery_file": default_battery_file(name)})
 		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
 			plist_file.write(config_plist_bytes(config))
 
@@ -143,6 +144,53 @@ class CheckRenameTests(RenameTestCase):
 		with self.assertRaises(WnError):
 			self.check(new="My VM")
 
+	def test_the_bundle_decides_if_a_space_is_allowed(self):
+		write_config(self.home.name, {"vms": {"Windows": {"battery_sync": False}}})
+		with self.assertRaises(WnError):
+			self.check(new="My VM")
+		write_config(self.home.name, {"vms": {"Windows": {}}})
+		self.write_bundle("Windows", battery=False)
+		self.check(new="My VM")
+
+	def test_refuses_a_vm_that_is_not_a_qemu_vm(self):
+		with open(os.path.join(bundle_path("Windows"), "config.plist"), "wb") as plist_file:
+			plistlib.dump({"Backend": "Apple", "Information": {"Name": "Windows"}}, plist_file)
+		with self.assertRaisesRegex(WnError, "is not a UTM QEMU configuration"):
+			self.check()
+
+	def test_refuses_shares_left_from_an_earlier_vm(self):
+		write_config(self.home.name, {"vms": {"Windows": {}}, "shares": [share_item(name="Private", vm="Work")]})
+		self.assert_refused("Private")
+
+	def test_refuses_a_battery_file_that_another_vm_uses(self):
+		for name in ("Windows", "Work"):
+			with self.subTest(name=name):
+				write_config(self.home.name, {"vms": {"Windows": {}, "Lab": {"battery_file": default_battery_file(name)}}})
+				self.assert_refused("battery_file setting of Lab")
+
+	def test_finds_a_bundle_with_a_decomposed_accent(self):
+		name = unicodedata.normalize("NFC", "Caf\u00e9")
+		write_config(self.home.name, {"vms": {name: {}}})
+		self.write_bundle(unicodedata.normalize("NFD", name))
+		self.machines = [("U1", "stopped", name)]
+		self.check(old=name)
+
+	def test_a_rename_in_utm_is_accepted_when_no_file_has_the_new_name(self):
+		os.rename(bundle_path("Windows"), bundle_path("Work"))
+		self.machines = [("U1", "stopped", "Work")]
+		touch(secret_path("Windows"), "good token")
+		self.check()
+
+	def test_a_rename_in_utm_is_refused_when_a_file_has_the_new_name(self):
+		os.rename(bundle_path("Windows"), bundle_path("Work"))
+		self.machines = [("U1", "stopped", "Work")]
+		touch(secret_path("Windows"), "good token")
+		touch(secret_path("Work"), "stale token")
+		with self.assertRaises(RenameError) as context:
+			self.check()
+		self.assertIn(secret_path("Work"), str(context.exception))
+		self.assertNotIn("delete", str(context.exception))
+
 	def test_allows_a_space_with_a_custom_battery_file(self):
 		write_config(self.home.name, {"vms": {"Windows": {"battery_file": "/tmp/battery.bin"}}})
 		self.check(new="My VM")
@@ -205,6 +253,7 @@ class PlanRenameTests(RenameTestCase):
 			self.assertFalse(os.path.exists(socket))
 		self.assertFalse(os.path.exists(bundle_path("Windows")))
 		self.assertEqual(self.bundle_vm_name("Work"), "Work")
+		self.assertEqual(sorted(os.listdir(bundle_path("Work"))), ["Data", "config.plist"])
 		values = self.config_values()
 		self.assertEqual(values["default_vm"], "Work")
 		self.assertEqual(list(values["vms"]), ["Work"])
@@ -253,6 +302,7 @@ class PlanRenameTests(RenameTestCase):
 		paths = share_paths()
 		touch(paths.client_key("Windows"), "made by the agent")
 		touch(paths.client_public_key("Windows"), "made by the agent")
+		check_rename("Windows", "Work", load_config(), [("U1", "stopped", "Work")])
 		self.assertEqual(self.rename("Windows", "Work")[0], 0)
 		self.assert_renamed()
 
@@ -266,6 +316,22 @@ class PlanRenameTests(RenameTestCase):
 		self.assertEqual(self.rename("Windows", "Work")[0], 0)
 		self.assertTrue(os.path.exists(default_battery_file("Windows")))
 		self.assertFalse(os.path.exists(default_battery_file("Work")))
+
+	def test_a_failure_after_a_rename_in_utm_can_run_again_and_finish(self):
+		os.rename(bundle_path("Windows"), bundle_path("Work"))
+		steps = self.plan("Windows", "Work")
+		steps[-1] = dataclasses.replace(steps[-1], run=fail)
+		self.assertEqual(self.run_steps(steps, "Windows", "Work")[0], 1)
+		check_rename("Windows", "Work", load_config(), [("U1", "stopped", "Work")])
+		self.assertEqual(self.rename("Windows", "Work")[0], 0)
+		self.assert_renamed()
+
+	def test_an_empty_battery_file_setting_means_the_default_file(self):
+		write_config(self.home.name, {"default_vm": "Windows", "vms": {"Windows": {"battery_file": ""}}, "shares": [share_item()]})
+		self.assertEqual(self.rename("Windows", "Work")[0], 0)
+		self.assert_renamed()
+		with open(os.path.join(bundle_path("Work"), "config.plist"), "rb") as plist_file:
+			self.assertIn("mem-path=wn-battery-Work.bin,", " ".join(plistlib.load(plist_file)["QEMU"]["AdditionalArguments"]))
 
 	def test_a_change_in_letter_case(self):
 		exit_code, _, errors = self.rename("Windows", "windows")

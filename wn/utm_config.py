@@ -478,9 +478,26 @@ def _name_bound_files(vm_name, battery_file):
 	return [os.path.basename(path) for path in paths]
 
 
+def _file_name_pattern(name):
+	"""Match ``name`` where it is a whole QEMU option value: after ':' or '=', and before ',' or the end."""
+	return r"(?<=[:=])" + re.escape(name) + r"(?=,|$)"
+
+
 def _replace_file_name(argument, old_name, new_name):
-	"""Replace ``old_name`` where it is a whole QEMU option value: after ':' or '=', and before ',' or the end."""
-	return re.sub(r"(?<=[:=])" + re.escape(old_name) + r"(?=,|$)", lambda match: new_name, argument)
+	return re.sub(_file_name_pattern(old_name), lambda match: new_name, argument)
+
+
+def bundle_uses_default_battery_file(bundle_path, vm_name):
+	"""Return True when the bundle's AdditionalArguments use the default battery file of ``vm_name``. Raise UTMConfigError when the bundle is not a QEMU VM."""
+	pattern = _file_name_pattern(os.path.basename(default_battery_file(vm_name)))
+	result = {}
+
+	def read_arguments(config):
+		result["uses"] = any(re.search(pattern, argument) for argument in config["QEMU"].get("AdditionalArguments", []))
+		return False
+
+	_edit_config(bundle_path, read_arguments)
+	return result["uses"]
 
 
 def rename_bundle_config(bundle_path, old, new, rename_battery_file=True):
