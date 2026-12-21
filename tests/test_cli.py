@@ -29,7 +29,7 @@ from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
 REMAP_QUESTION = "Remap the capslock key to numpad zero so it can be used as the screen reader modifier?"
-PRIVACY_QUESTION = "Turn off Windows privacy settings? (y = turn all off, n = keep all on, c = choose)"
+PRIVACY_QUESTION = "Turn off Windows tracking and data collection? (y = turn all off, n = keep all on, c = choose)"
 PRIVACY_NAMES = ("location", "find-my-device", "diagnostic-data", "inking-typing", "advertising-id", "tailored-experiences")
 PRO_PRIVACY_LABELS = ["Location", "Find my device", "Diagnostic data (lower to Required)", "Inking and typing", "Advertising ID", "Tailored experiences"]
 
@@ -2248,7 +2248,7 @@ class SetupCommandTests(CLITestCase):
 	def test_privacy_choice_by_typed_numbers(self):
 		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "c\n6,1\n")
 		self.assertEqual(options.privacy_off, ("location", "tailored-experiences"))
-		self.assertIn("Windows privacy settings to turn off:\n" + "".join("  {}. {}\n".format(number, label) for number, label in enumerate(PRO_PRIVACY_LABELS, start=1)), stdout)
+		self.assertIn("Windows tracking and data collection to turn off:\n" + "".join("  {}. {}\n".format(number, label) for number, label in enumerate(PRO_PRIVACY_LABELS, start=1)), stdout)
 		self.assertIn("Numbers separated by commas, 0 for none [0]: ", stdout)
 
 	def test_privacy_typed_numbers_ask_again_when_out_of_range(self):
@@ -2269,7 +2269,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(options.privacy_off, ("location", "diagnostic-data"))
 		self.assertEqual(menus[2].entries, PRO_PRIVACY_LABELS)
-		self.assertEqual(menus[2].settings["title"], "Windows privacy settings to turn off. Press Space to select or unselect, then press Enter.")
+		self.assertEqual(menus[2].settings["title"], "Windows tracking and data collection to turn off. Press Space to select or unselect, then press Enter.")
 		self.assertEqual(menus[2].settings["preselected_entries"], [])
 		self.assertTrue(stdout.endswith("Turn off: Location, Diagnostic data (lower to Required)\n"), stdout)
 
@@ -2288,7 +2288,7 @@ class SetupCommandTests(CLITestCase):
 		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), EDITIONS.index("Pro"), error], answers="\n" * 7 + "c\n2,3\n")
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(options.privacy_off, ("find-my-device", "diagnostic-data"))
-		self.assertIn("Cannot show a menu: the terminal failed ({}). Type your answers instead.\nWindows privacy settings to turn off:\n".format(error), stdout)
+		self.assertIn("Cannot show a menu: the terminal failed ({}). Type your answers instead.\nWindows tracking and data collection to turn off:\n".format(error), stdout)
 
 	def test_privacy_flag_skips_the_question(self):
 		_, options, stdout, _ = self.run_setup("--privacy-off", answers="\n" * 10)

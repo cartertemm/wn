@@ -70,8 +70,8 @@ START_QUESTION = "Which screen reader starts at sign-in?"
 YES_ANSWERS = ("y", "yes")
 NO_ANSWERS = ("n", "no")
 CHOOSE_ANSWERS = ("c", "choose")
-PRIVACY_QUESTION = "Turn off Windows privacy settings? (y = turn all off, n = keep all on, c = choose)"
-PRIVACY_MENU_TITLE = "Windows privacy settings to turn off"
+PRIVACY_QUESTION = "Turn off Windows tracking and data collection? (y = turn all off, n = keep all on, c = choose)"
+PRIVACY_MENU_TITLE = "Windows tracking and data collection to turn off"
 SETUP_CANCELED = "setup was canceled. No VM was created"
 SHARE_DESCRIPTION = """Show a folder on the Mac as a live folder in Windows. dir-on-mac is the Mac folder. dir-on-vm is the Windows folder where it appears. Put a Windows path in single quotes so the Mac shell keeps the backslashes, for example:
 
