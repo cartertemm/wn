@@ -150,18 +150,16 @@ class BatteryFix:
 		self.output.write(line + "\n")
 		self.output.flush()
 
-	def _written(self, vm_name):
+	def _unblocked(self, vm_name):
+		"""Return the VM's state once macOS no longer blocks it. An agent that restarts has no state yet, so keep waiting for it."""
 		state = vm_state(vm_name, self.agent_pid())
-		return state if state and state["state"] == WRITTEN_STATE else None
+		return state if state and state["state"] != BLOCKED_STATE else None
 
 	def run(self, vm_name, interactive):
 		"""Return True when Windows gets the battery level of the Mac."""
 		state = _wait_until(lambda: vm_state(vm_name, self.agent_pid()), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
 		if not state:
 			self._print("The wn agent has not reported on the battery. Restart it with {} agent --install".format(wn_command()))
-			return False
-		if state["state"] == FAILED_STATE:
-			self._print("The battery does not work: {}".format(state["detail"]))
 			return False
 		if state["state"] == BLOCKED_STATE:
 			if not interactive:
@@ -170,6 +168,9 @@ class BatteryFix:
 			state = self._guide(vm_name)
 			if not state:
 				return False
+		if state["state"] == FAILED_STATE:
+			self._print("The battery does not work: {}".format(state["detail"]))
+			return False
 		self._print("The battery works. {} shows {}%.".format(vm_name, state["percent"]))
 		return True
 
@@ -180,7 +181,7 @@ class BatteryFix:
 			ask_macos_again(self.run_command, self.sleep)
 			self._print("Find {} under Files & Folders and turn on its UTM switch.".format(BUNDLE_NAME))
 			self._print("Waiting for you. Press Ctrl+C to skip this.")
-			state = _wait_until(lambda: self._written(vm_name), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
+			state = _wait_until(lambda: self._unblocked(vm_name), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
 		except KeyboardInterrupt:
 			state = None
 			self._print("")

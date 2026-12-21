@@ -148,6 +148,27 @@ class FixTests(AccessTestCase):
 		self.assertTrue(self.output.getvalue().endswith("The battery works. Windows shows 51%.\n"))
 		self.assertFalse(os.path.exists(battery_access.fix_pid_path()))
 
+	def test_shows_another_error_that_the_block_was_hiding(self):
+		self.report(BLOCKED)
+		self.on_sleep = lambda: self.report(BatteryBlockError("missing"))
+		self.assertFalse(self.fix.run("Windows", True))
+		self.assertLess(self.now, 60)
+		self.assertTrue(self.output.getvalue().endswith("The battery does not work: missing\n"))
+
+	def test_keeps_waiting_while_the_agent_restarts(self):
+		self.report(BLOCKED)
+
+		def restart():
+			if self.now < 20:
+				os.remove(battery_access.state_path())
+				self.on_sleep = finish
+
+		def finish():
+			if self.now > 20:
+				self.report(None)
+		self.on_sleep = restart
+		self.assertTrue(self.fix.run("Windows", True))
+
 	def test_gives_up_after_10_minutes(self):
 		self.report(BLOCKED)
 		self.assertFalse(self.fix.run("Windows", True))
