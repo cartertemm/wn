@@ -9,14 +9,15 @@ from unittest import mock
 
 from fakes import pin_wn_command
 from wn import battery_access
-from wn.battery_access import FILES_AND_FOLDERS_URL, AccessMonitor, BatteryFix, read_state, require_utm_folders, show_dialog
+from wn.battery_access import FILES_AND_FOLDERS, FULL_DISK_ACCESS, AccessMonitor, BatteryFix, read_state, require_utm_folders, show_dialog
 from wn.battery_file import BatteryFile
 from wn.battery_sync import BatteryBlockError, BatteryBlockedError, battery_reading
 from wn.errors import WnError
 
 BLOCKED = BatteryBlockedError("denied")
 RESET = ["/usr/bin/tccutil", "reset", "SystemPolicyAppDataDetailed", "com.wn.agent"]
-OPEN = ["/usr/bin/open", FILES_AND_FOLDERS_URL]
+OPEN = ["/usr/bin/open", FILES_AND_FOLDERS.url]
+OPEN_FULL_DISK_ACCESS = ["/usr/bin/open", FULL_DISK_ACCESS.url]
 NOT_PERMITTED = PermissionError(errno.EPERM, "Operation not permitted")
 
 
@@ -31,10 +32,16 @@ class AccessTestCase(unittest.TestCase):
 		patcher = mock.patch.dict(os.environ, {"HOME": self.home.name, "TERM_PROGRAM": "Apple_Terminal"})
 		patcher.start()
 		self.addCleanup(patcher.stop)
+		self.use_macos(27)
 		self.now = 0
 		self.commands = []
 		self.output = io.StringIO()
 		self.on_sleep = lambda: None
+
+	def use_macos(self, version):
+		patcher = mock.patch("wn.battery_access.has_utm_switch", return_value=version >= 27)
+		patcher.start()
+		self.addCleanup(patcher.stop)
 
 	def clock(self):
 		return self.now
@@ -137,9 +144,20 @@ class MonitorTests(AccessTestCase):
 		run.assert_called_once()
 
 	def test_dialog_script_compiles(self):
-		with tempfile.TemporaryDirectory() as directory:
-			result = subprocess.run(["/usr/bin/osacompile", "-o", os.path.join(directory, "dialog.scpt"), "-e", battery_access.DIALOG_SCRIPT], capture_output=True, text=True)
-		self.assertEqual((result.returncode, result.stderr), (0, ""))
+		for version, step in ((27, "find wn-agent, and turn on its UTM switch."), (26, "and turn on wn-agent under Full Disk Access.")):
+			self.use_macos(version)
+			script = battery_access.dialog_script()
+			self.assertIn(step, script)
+			with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+				result = subprocess.run(["/usr/bin/osacompile", "-o", os.path.join(directory, "dialog.scpt"), "-e", script], capture_output=True, text=True)
+				self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+
+class MacOSVersionTests(unittest.TestCase):
+	def test_only_macos_27_and_later_have_the_utm_switch(self):
+		for release, expected in (("24.6.0", False), ("25.2.0", False), ("27.3.0", True)):
+			with self.subTest(release=release), mock.patch("wn.battery_access.os.uname", return_value=mock.Mock(release=release)):
+				self.assertEqual(battery_access.has_utm_switch(), expected)
 
 
 class FixLockTests(AccessTestCase):
@@ -255,6 +273,18 @@ class FixTests(AccessTestCase):
 		self.assertEqual(self.commands, [])
 		self.assertIn("Run wn agent fix in a terminal", self.output.getvalue())
 
+	def test_guides_to_full_disk_access_on_macos_26(self):
+		def turn_on_the_switch():
+			if self.elapsed() > 20:
+				self.error = None
+		self.use_macos(26)
+		self.on_sleep = turn_on_the_switch
+		self.assertTrue(self.run_fix())
+		self.assertEqual(self.commands, [OPEN_FULL_DISK_ACCESS])
+		self.assertIn("Turn on wn-agent under Full Disk Access.", self.output.getvalue())
+		self.assertIn("wn-agent.app\n", self.output.getvalue())
+		self.assertNotIn("UTM switch", self.output.getvalue())
+
 	def test_an_agent_in_a_terminal_must_be_installed(self):
 		self.monitor.in_terminal = True
 		self.assertFalse(self.run_fix())
@@ -295,6 +325,11 @@ class FolderTests(AccessTestCase):
 			self.require(True)
 		self.assertEqual(self.commands, [OPEN])
 		self.assertIn("Find Terminal under Files & Folders", self.output.getvalue())
+
+	def test_names_full_disk_access_on_macos_26(self):
+		self.use_macos(26)
+		with mock.patch("wn.battery_access.os.listdir", side_effect=NOT_PERMITTED), self.assertRaisesRegex(WnError, "Turn on Terminal under Full Disk Access"):
+			self.require(False)
 
 	def test_fails_at_once_without_a_terminal(self):
 		with mock.patch("wn.battery_access.os.listdir", side_effect=NOT_PERMITTED), self.assertRaises(WnError):

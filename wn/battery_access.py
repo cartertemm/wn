@@ -1,8 +1,10 @@
 """Guide the user when macOS blocks wn from UTM's files.
 
 macOS 27 denies an app the files of another developer's app without asking. The user has to turn on a switch in System Settings.
+macOS 26 and earlier ask, and have no such switch. There the user can give Full Disk Access after a denial.
 """
 
+import collections
 import contextlib
 import errno
 import fcntl
@@ -11,7 +13,7 @@ import os
 import subprocess
 import time
 
-from wn.appbundle import BUNDLE_NAME, reset_app_data_permission
+from wn.appbundle import BUNDLE_NAME, app_path, reset_app_data_permission
 from wn.battery_sync import BLOCKED_RETRY_SECONDS, WRITE_INTERVAL_SECONDS, BatteryBlockedError
 from wn.errors import WnError
 from wn.invocation import wn_command
@@ -25,13 +27,24 @@ BLOCKED_STATE = "blocked"
 FAILED_STATE = "failed"
 OPEN_PATH = "/usr/bin/open"
 OSASCRIPT_PATH = "/usr/bin/osascript"
-FILES_AND_FOLDERS_URL = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders"
-FILES_AND_FOLDERS_NAME = "System Settings > Privacy & Security > Files & Folders"
+MACOS_26_DARWIN_VERSION = 25
+AccessPage = collections.namedtuple("AccessPage", "url step dialog_step")
+FILES_AND_FOLDERS = AccessPage(
+	"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders",
+	"Find {0} under Files & Folders and turn on its UTM switch.",
+	"find {0}, and turn on its UTM switch.",
+)
+FULL_DISK_ACCESS = AccessPage(
+	"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
+	"Turn on {0} under Full Disk Access. If it is not in the list, add it with the + button.",
+	"and turn on {0} under Full Disk Access.",
+)
+PRIVACY_SETTINGS_NAME = "System Settings > Privacy & Security"
 DIALOG_DELAY_SECONDS = 30
 OPEN_SETTINGS_BUTTON = "Open Settings"
 DIALOG_SCRIPT = """tell current application to activate
-display alert "Windows cannot see your Mac's battery level" message "macOS is blocking {app}. Choose {button}, find {app}, and turn on its UTM switch." buttons {{"Not Now", "{button}"}} default button "{button}" cancel button "Not Now"
-""".format(app=BUNDLE_NAME, button=OPEN_SETTINGS_BUTTON)
+display alert "Windows cannot see your Mac's battery level" message "macOS is blocking {app}. Choose {button}, {step}" buttons {{"Not Now", "{button}"}} default button "{button}" cancel button "Not Now"
+"""
 SECOND = 1
 REPORT_TIMEOUT_SECONDS = WRITE_INTERVAL_SECONDS + 15
 SWITCH_TIMEOUT_SECONDS = 10 * 60
@@ -82,20 +95,33 @@ def vm_state(vm_name, agent_pid, after=0):
 	return state.get("vms", {}).get(vm_name)
 
 
+def has_utm_switch():
+	return int(os.uname().release.split(".")[0]) > MACOS_26_DARWIN_VERSION
+
+
+def access_page():
+	return FILES_AND_FOLDERS if has_utm_switch() else FULL_DISK_ACCESS
+
+
+def dialog_script():
+	return DIALOG_SCRIPT.format(app=BUNDLE_NAME, button=OPEN_SETTINGS_BUTTON, step=access_page().dialog_step.format(BUNDLE_NAME))
+
+
 def _open_settings(run):
-	run([OPEN_PATH, FILES_AND_FOLDERS_URL], capture_output=True)
+	run([OPEN_PATH, access_page().url], capture_output=True)
 
 
 def ask_macos_again(run=subprocess.run, sleep=time.sleep):
-	"""Clear the agent's saved permission, give the agent time to be denied again so macOS lists its current build, and open the Settings page."""
-	reset_app_data_permission(run)
-	sleep(BLOCKED_RETRY_SECONDS + SECOND)
+	"""Clear the agent's saved permission, give the agent time to be denied again so macOS lists its current build, and open the Settings page. macOS 26 and earlier have no such permission, so only open the page there."""
+	if has_utm_switch():
+		reset_app_data_permission(run)
+		sleep(BLOCKED_RETRY_SECONDS + SECOND)
 	_open_settings(run)
 
 
 def show_dialog(still_needed, run=subprocess.run, sleep=time.sleep):
 	"""Ask the user to turn on the switch, and open the Settings page if they agree. Clearing the permission after the switch is on would block the battery again, and the dialog can stay open for hours, so do nothing when ``still_needed`` returns False."""
-	result = run([OSASCRIPT_PATH, "-e", DIALOG_SCRIPT], capture_output=True, text=True)
+	result = run([OSASCRIPT_PATH, "-e", dialog_script()], capture_output=True, text=True)
 	if result.returncode == 0 and OPEN_SETTINGS_BUTTON in result.stdout and still_needed():
 		ask_macos_again(run, sleep)
 
@@ -218,7 +244,9 @@ class BatteryFix:
 			with fix_lock():
 				self._print("macOS is blocking the battery. Opening System Settings...")
 				ask_macos_again(self.run_command, self.sleep)
-				self._print("Find {} under Files & Folders and turn on its UTM switch.".format(BUNDLE_NAME))
+				self._print(access_page().step.format(BUNDLE_NAME))
+				if not has_utm_switch():
+					self._print("{} is at {}".format(BUNDLE_NAME, app_path()))
 				self._print("Waiting for you. Press Ctrl+C to skip this.")
 				_wait_until(lambda: self._unblocked(vm_names), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
 		except KeyboardInterrupt:
@@ -248,11 +276,11 @@ def require_utm_folders(bundle_directory, output, interactive, run=subprocess.ru
 	if allowed():
 		return
 	terminal = terminal_name()
-	error = WnError("macOS is blocking {} from UTM's files. Turn on its UTM switch in {}, then run {} setup again".format(terminal, FILES_AND_FOLDERS_NAME, wn_command()))
+	error = WnError("macOS is blocking {} from UTM's files. Open {}. {} Then run {} setup again".format(terminal, PRIVACY_SETTINGS_NAME, access_page().step.format(terminal), wn_command()))
 	if not interactive:
 		raise error
 	_open_settings(run)
-	output.write("macOS is blocking {0} from UTM's files, and setup needs them. Opening System Settings...\nFind {0} under Files & Folders and turn on its UTM switch.\nWaiting for you. If macOS closes {0}, open it and run {1} setup again.\n".format(terminal, wn_command()))
+	output.write("macOS is blocking {0} from UTM's files, and setup needs them. Opening System Settings...\n{2}\nWaiting for you. If macOS closes {0}, open it and run {1} setup again.\n".format(terminal, wn_command(), access_page().step.format(terminal)))
 	output.flush()
 	if not _wait_until(allowed, SWITCH_TIMEOUT_SECONDS, sleep, clock):
 		raise error

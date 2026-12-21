@@ -290,6 +290,9 @@ If Windows shows the wrong battery level, run `wn agent fix`. It opens the
 right page in System Settings and tells you which switch to turn on. If macOS
 asks whether wn-agent may access UTM's data, choose **Allow**.
 
+On macOS 26 or earlier, if you denied access, add wn-agent to System Settings >
+Privacy & Security > Full Disk Access.
+
 ### Screen reader
 
 NVDA is installed by default and starts when you sign in. You can also
