@@ -27,6 +27,8 @@ SOURCE_HASH_FILE = "wn-source.sha256"
 CLANG_PATH = "/usr/bin/clang"
 CODESIGN_PATH = "/usr/bin/codesign"
 AD_HOC_IDENTITY = "-"
+TCCUTIL_PATH = "/usr/bin/tccutil"
+APP_DATA_SERVICE = "SystemPolicyAppDataDetailed"
 APP_DATA_USAGE = "wn-agent writes the Mac's battery status to the battery file that UTM shares with the Windows VM."
 CAMERA_USAGE = "wn-agent shows the Mac's camera to the Windows VM as a USB webcam."
 
@@ -150,7 +152,17 @@ def build_app(run=None):
 	except BaseException:
 		remove_app()
 		raise
+	reset_app_data_permission(run)
 	return path
+
+
+def reset_app_data_permission(run):
+	"""Clear the saved choice about access to UTM's data.
+
+	macOS ties the choice to the build that asked first, and undoes the user's switch in System Settings for every later build.
+	macOS 26 and earlier do not have this permission, and there tccutil fails with no effect.
+	"""
+	run([TCCUTIL_PATH, "reset", APP_DATA_SERVICE, BUNDLE_IDENTIFIER], capture_output=True, text=True)
 
 
 def remove_app():

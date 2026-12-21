@@ -4,6 +4,7 @@ QEMU maps the file with ``share=on``, so the guest sees each write at once. The 
 NVDIMM through the ACPI NFIT table and points the battery SSDT at it. See docs/research/18-nvdimm-channel.md.
 """
 
+import errno
 import os
 import time
 
@@ -15,6 +16,7 @@ from wn.battery_sync import (
 	FULL_CAPACITY_MWH,
 	MAX_PERCENT,
 	BatteryBlockError,
+	BatteryBlockedError,
 	BatteryReading,
 	decode_block,
 	encode_block,
@@ -51,7 +53,8 @@ class BatteryFile:
 		try:
 			descriptor = os.open(self.path, self._flags, FILE_MODE)
 		except OSError as error:
-			raise BatteryBlockError("cannot write the battery file {}: {}".format(self.path, error)) from None
+			error_class = BatteryBlockedError if error.errno == errno.EPERM else BatteryBlockError
+			raise error_class("cannot write the battery file {}: {}".format(self.path, error)) from None
 		try:
 			if os.fstat(descriptor).st_size < FILE_SIZE:
 				os.ftruncate(descriptor, FILE_SIZE)

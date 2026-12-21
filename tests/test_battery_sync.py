@@ -7,6 +7,7 @@ from unittest import mock
 from wn.battery_sync import (
 	BLOCK_SIZE,
 	BatteryBlockError,
+	BatteryBlockedError,
 	battery_reading,
 	decode_block,
 	encode_block,
@@ -188,6 +189,20 @@ class LoopTests(unittest.TestCase):
 		log = io.StringIO()
 		run_sync_loop(lambda: {"Windows": FakeSync([BatteryBlockError("cannot write")]), "Work": FakeSync([])}, lambda: DISCHARGING_STATUS, log, lambda seconds: True)
 		self.assertEqual(log.getvalue(), "Windows: battery sync: cannot write\nWork: battery sync: battery file {} written\n".format(BATTERY_PATH))
+
+
+	def test_retries_every_5_seconds_while_macos_blocks_the_file(self):
+		blocked = BatteryBlockedError("denied")
+		sync = FakeSync([blocked, blocked])
+		waits = []
+		rounds = []
+
+		def wait(seconds):
+			waits.append(seconds)
+			return len(waits) == 3
+		run_sync_loop(lambda: {"Windows": sync}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, on_write=lambda percent, errors: rounds.append((percent, errors)))
+		self.assertEqual(waits, [5, 5, 30])
+		self.assertEqual([errors["Windows"] for _, errors in rounds], [blocked, blocked, None])
 
 
 class FileBatteryCommandTests(unittest.TestCase):

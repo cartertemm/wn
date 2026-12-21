@@ -26,6 +26,7 @@ MINUTES_PER_HOUR = 60
 MAX_PERCENT = 100
 POLL_SECONDS = 5
 WRITE_INTERVAL_SECONDS = 30
+BLOCKED_RETRY_SECONDS = 5
 LOG_PREFIX = "battery sync: "
 NO_BLOCK_MESSAGE = "no battery block (firmware driver not installed)"
 
@@ -34,6 +35,10 @@ BatteryReading = collections.namedtuple("BatteryReading", "flags percent rate_mw
 
 class BatteryBlockError(WnError):
 	"""Raised when the battery block cannot be read or written, or a value is out of range."""
+
+
+class BatteryBlockedError(BatteryBlockError):
+	"""Raised when macOS privacy protection denies access to the battery file."""
 
 
 def _rate_mw(status, remaining_mwh, charging, discharging):
@@ -99,25 +104,28 @@ def sync_message(path):
 	return "battery file {} written".format(path)
 
 
-def _write_message(battery_file, reading):
+def _try_write(battery_file, reading):
+	"""Return the log message and the error, or None as the error when the write worked."""
 	try:
-		return sync_message(battery_file.write(reading))
+		return sync_message(battery_file.write(reading)), None
 	except Exception as error:
-		return str(error)
+		return str(error), error
 
 
-def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECONDS, monotonic=time.monotonic):
+def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECONDS, monotonic=time.monotonic, on_write=None):
 	"""Poll pmset every ``poll_seconds`` and write each VM's battery file. Write at once when the reading changes, and every 30 s otherwise.
 
 	``battery_files`` returns the current ``{vm_name: BatteryFile}`` map and is called every poll. With no files, pmset is not read.
 	Any error is logged once per VM and the loop goes on, so a failed write can never stop the agent. ``wait`` sleeps
 	for up to the given seconds, can return early to poll at once, and returns True when the loop must end.
+	While macOS blocks a file, try again every 5 s. ``on_write`` gets the percent and ``{vm_name: error or None}`` after each round of writes.
 	"""
 	last_reading = None
 	next_write_time = 0
 	last_messages = {}
 	while True:
 		messages = {}
+		wait_seconds = poll_seconds
 		try:
 			files = battery_files()
 			if files:
@@ -126,8 +134,14 @@ def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECON
 				if reading != last_reading or now >= next_write_time:
 					last_reading = reading
 					next_write_time = now + WRITE_INTERVAL_SECONDS
+					errors = {}
 					for vm_name, battery_file in files.items():
-						messages[vm_name] = _write_message(battery_file, reading)
+						messages[vm_name], errors[vm_name] = _try_write(battery_file, reading)
+					if any(isinstance(error, BatteryBlockedError) for error in errors.values()):
+						next_write_time = now
+						wait_seconds = min(poll_seconds, BLOCKED_RETRY_SECONDS)
+					if on_write is not None:
+						on_write(reading.percent, errors)
 		except Exception as error:
 			messages[None] = str(error)
 		for vm_name, message in messages.items():
@@ -136,7 +150,7 @@ def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECON
 				log.write(prefix + LOG_PREFIX + message + "\n")
 				log.flush()
 				last_messages[vm_name] = message
-		if wait(poll_seconds):
+		if wait(wait_seconds):
 			return
 
 
