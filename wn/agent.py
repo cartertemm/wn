@@ -660,7 +660,7 @@ def fix_battery(config, output, interactive, vm_name=None):
 		output.write("No VM in the config has battery_sync, so there is nothing to fix\n")
 		return EXIT_BATTERY_WORKS
 	fix = BatteryFix(output, foreground_pid)
-	return EXIT_BATTERY_WORKS if all([fix.run(name, interactive) for name in names]) else EXIT_BATTERY_BLOCKED
+	return EXIT_BATTERY_WORKS if fix.run(names, interactive) else EXIT_BATTERY_BLOCKED
 
 
 def _vm_status_lines(config, vm_name, running):

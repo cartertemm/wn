@@ -143,6 +143,7 @@ class FixTests(AccessTestCase):
 		self.monitor = AccessMonitor(lambda: True, clock=self.clock, now=self.clock)
 		self.fix = BatteryFix(self.output, os.getpid, self.run_command, self.sleep, self.clock, self.clock)
 		self.now = 1000
+		self.vm_names = ["Windows"]
 		self.error = BLOCKED
 		self.silent = False
 
@@ -152,13 +153,13 @@ class FixTests(AccessTestCase):
 			self.report()
 
 	def report(self):
-		self.monitor.update(51, {"Windows": self.error})
+		self.monitor.update(51, dict.fromkeys(self.vm_names, self.error))
 
 	def elapsed(self):
 		return self.now - 1000
 
 	def run_fix(self, interactive=True):
-		return self.fix.run("Windows", interactive)
+		return self.fix.run(self.vm_names, interactive)
 
 	def test_guides_the_user_until_the_battery_works(self):
 		def turn_on_the_switch():
@@ -178,7 +179,7 @@ class FixTests(AccessTestCase):
 		self.on_sleep = unblock
 		self.assertFalse(self.run_fix())
 		self.assertLess(self.elapsed(), 60)
-		self.assertTrue(self.output.getvalue().endswith("The battery does not work: missing\n"))
+		self.assertTrue(self.output.getvalue().endswith("The battery of Windows does not work: missing\n"))
 
 	def test_keeps_waiting_while_the_agent_restarts(self):
 		def restart():
@@ -194,6 +195,28 @@ class FixTests(AccessTestCase):
 	def test_gives_up_after_10_minutes(self):
 		self.assertFalse(self.run_fix())
 		self.assertIn("Run wn agent fix to try again", self.output.getvalue())
+		self.assertLess(self.elapsed(), 11 * 60)
+
+	def test_guides_once_for_all_vms(self):
+		def turn_on_the_switch():
+			if self.elapsed() > 20:
+				self.error = None
+		self.vm_names = ["Windows", "Work"]
+		self.on_sleep = turn_on_the_switch
+		self.assertTrue(self.run_fix())
+		self.assertEqual(self.commands, [RESET, OPEN])
+		self.assertTrue(self.output.getvalue().endswith("The battery works. Windows shows 51%.\nThe battery works. Work shows 51%.\n"))
+
+	def test_ctrl_c_skips_all_vms(self):
+		def press_ctrl_c():
+			if self.elapsed() > 10:
+				raise KeyboardInterrupt
+		self.vm_names = ["Windows", "Work"]
+		self.on_sleep = press_ctrl_c
+		self.assertFalse(self.run_fix())
+		self.assertLess(self.elapsed(), 15)
+		self.assertEqual(self.commands, [RESET, OPEN])
+		self.assertEqual(self.output.getvalue().count("to try again"), 2)
 
 	def test_ctrl_c_skips(self):
 		def press_ctrl_c():

@@ -141,7 +141,7 @@ def _wait_until(check, timeout, sleep, clock):
 
 
 class BatteryFix:
-	"""``wn agent fix``: find out from the agent whether macOS blocks the battery file, and guide the user until it does not."""
+	"""``wn agent fix``: find out from the agent whether macOS blocks the battery files, and guide the user until it does not."""
 
 	def __init__(self, output, agent_pid, run=subprocess.run, sleep=time.sleep, clock=time.monotonic, now=time.time):
 		self.output = output
@@ -152,56 +152,52 @@ class BatteryFix:
 		self.now = now
 		self.started = None
 
-	def _state(self, vm_name):
-		"""Return a state that the agent wrote after this command started. An older one can say that the battery works when it no longer does."""
-		return vm_state(vm_name, self.agent_pid(), self.started)
+	def _states(self, vm_names):
+		"""Return the states that the agent wrote after this command started. An older one can say that the battery works when it no longer does."""
+		return [vm_state(name, self.agent_pid(), self.started) for name in vm_names]
 
 	def _print(self, line):
 		self.output.write(line + "\n")
 		self.output.flush()
 
-	def _unblocked(self, vm_name):
-		"""Return the VM's state once macOS no longer blocks it. An agent that restarts has no state yet, so keep waiting for it."""
-		state = self._state(vm_name)
-		return state if state and state["state"] != BLOCKED_STATE else None
-
-	def run(self, vm_name, interactive):
-		"""Return True when Windows gets the battery level of the Mac."""
+	def run(self, vm_names, interactive):
+		"""Return True when every VM gets the battery level of the Mac. One switch covers all VMs, so guide the user once."""
 		self.started = self.now()
 		self._print("Checking the battery...")
-		state = _wait_until(lambda: self._state(vm_name), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
-		if not state:
-			self._print("The wn agent has not reported on the battery. Restart it with {} agent --install".format(wn_command()))
-			return False
-		if state["state"] == BLOCKED_STATE:
-			if not interactive:
-				self._print("macOS is blocking the battery. Run {} agent fix in a terminal".format(wn_command()))
-				return False
-			state = self._guide(vm_name)
-			if not state:
-				return False
-		if state["state"] == FAILED_STATE:
-			self._print("The battery does not work: {}".format(state["detail"]))
-			return False
-		self._print("The battery works. {} shows {}%.".format(vm_name, state["percent"]))
-		return True
+		_wait_until(lambda: all(self._states(vm_names)), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
+		blocked = [name for name, state in zip(vm_names, self._states(vm_names)) if state and state["state"] == BLOCKED_STATE]
+		if blocked and interactive:
+			self._guide(blocked)
+		return all([self._report(name, state, interactive) for name, state in zip(vm_names, self._states(vm_names))])
 
-	def _guide(self, vm_name):
+	def _report(self, vm_name, state, interactive):
+		if not state:
+			self._print("The wn agent has not reported on the battery of {}. Restart it with {} agent --install".format(vm_name, wn_command()))
+		elif state["state"] == FAILED_STATE:
+			self._print("The battery of {} does not work: {}".format(vm_name, state["detail"]))
+		elif state["state"] == BLOCKED_STATE:
+			self._print("macOS is blocking the battery of {}. Run {} agent fix {}".format(vm_name, wn_command(), "to try again" if interactive else "in a terminal"))
+		else:
+			self._print("The battery works. {} shows {}%.".format(vm_name, state["percent"]))
+			return True
+		return False
+
+	def _unblocked(self, vm_names):
+		"""An agent that restarts has no states yet, so it does not count as unblocked."""
+		return all(state and state["state"] != BLOCKED_STATE for state in self._states(vm_names))
+
+	def _guide(self, vm_names):
 		write_private_file(fix_pid_path(), "{}\n".format(os.getpid()))
 		try:
 			self._print("macOS is blocking the battery. Opening System Settings...")
 			ask_macos_again(self.run_command, self.sleep)
 			self._print("Find {} under Files & Folders and turn on its UTM switch.".format(BUNDLE_NAME))
 			self._print("Waiting for you. Press Ctrl+C to skip this.")
-			state = _wait_until(lambda: self._unblocked(vm_name), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
+			_wait_until(lambda: self._unblocked(vm_names), SWITCH_TIMEOUT_SECONDS, self.sleep, self.clock)
 		except KeyboardInterrupt:
-			state = None
 			self._print("")
 		finally:
 			remove_file(fix_pid_path())
-		if not state:
-			self._print("The battery is still blocked. Run {} agent fix to try again".format(wn_command()))
-		return state
 
 
 def terminal_name():
