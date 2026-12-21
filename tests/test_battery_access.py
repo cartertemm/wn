@@ -59,11 +59,16 @@ class MonitorTests(AccessTestCase):
 	def setUp(self):
 		super().setUp()
 		self.dialogs = []
+		self.answered = True
 		self.fix_running = False
 		self.monitor = self.new_monitor()
 
 	def new_monitor(self):
-		return AccessMonitor(lambda: self.fix_running, dialog=self.dialogs.append, clock=self.clock, start_thread=lambda target: target())
+		return AccessMonitor(lambda: self.fix_running, dialog=self.show_dialog, clock=self.clock, start_thread=lambda target: target())
+
+	def show_dialog(self, still_needed):
+		self.dialogs.append(still_needed)
+		return self.answered
 
 	def blocked_at(self, now, monitor=None):
 		self.now = now
@@ -84,6 +89,18 @@ class MonitorTests(AccessTestCase):
 		self.blocked_at(40, restarted)
 		self.blocked_at(100, restarted)
 		self.assertEqual(len(self.dialogs), 1)
+
+	def test_shows_the_dialog_again_after_a_restart_when_the_user_did_not_answer(self):
+		self.answered = False
+		self.blocked_at(0)
+		self.blocked_at(30)
+		self.blocked_at(90)
+		self.assertEqual(len(self.dialogs), 1)
+		restarted = self.new_monitor()
+		restarted.start()
+		self.blocked_at(100, restarted)
+		self.blocked_at(130, restarted)
+		self.assertEqual(len(self.dialogs), 2)
 
 	def test_shows_a_dialog_again_for_a_new_block(self):
 		self.blocked_at(0)
@@ -122,7 +139,7 @@ class MonitorTests(AccessTestCase):
 		self.assertEqual(len(self.dialogs), 1)
 
 	def test_dialog_opens_settings_after_clearing_the_old_choice(self):
-		show_dialog(lambda: True, self.run_command, self.sleep)
+		self.assertTrue(show_dialog(lambda: True, self.run_command, self.sleep))
 		self.assertEqual(self.commands[1:], [RESET, OPEN])
 
 	def test_an_old_dialog_does_not_clear_access_that_works(self):
@@ -139,9 +156,13 @@ class MonitorTests(AccessTestCase):
 		self.assertEqual(len(self.commands), 1)
 
 	def test_not_now_changes_nothing(self):
-		run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="User canceled."))
-		show_dialog(lambda: True, run, self.sleep)
+		run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="execution error: User canceled. (-128)"))
+		self.assertTrue(show_dialog(lambda: True, run, self.sleep))
 		run.assert_called_once()
+
+	def test_a_killed_dialog_is_not_an_answer(self):
+		run = mock.Mock(return_value=subprocess.CompletedProcess([], -15, stdout="", stderr=""))
+		self.assertFalse(show_dialog(lambda: True, run, self.sleep))
 
 	def test_dialog_script_compiles(self):
 		for version, step in ((27, "find wn-agent, and turn on its UTM switch."), (26, "and turn on wn-agent under Full Disk Access.")):

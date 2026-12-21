@@ -42,6 +42,7 @@ FULL_DISK_ACCESS = AccessPage(
 PRIVACY_SETTINGS_NAME = "System Settings > Privacy & Security"
 DIALOG_DELAY_SECONDS = 30
 OPEN_SETTINGS_BUTTON = "Open Settings"
+USER_CANCELED_ERROR = "(-128)"
 DIALOG_SCRIPT = """tell current application to activate
 display alert "Windows cannot see your Mac's battery level" message "macOS is blocking {app}. Choose {button}, {step}" buttons {{"Not Now", "{button}"}} default button "{button}" cancel button "Not Now"
 """
@@ -120,10 +121,11 @@ def ask_macos_again(run=subprocess.run, sleep=time.sleep):
 
 
 def show_dialog(still_needed, run=subprocess.run, sleep=time.sleep):
-	"""Ask the user to turn on the switch, and open the Settings page if they agree. Clearing the permission after the switch is on would block the battery again, and the dialog can stay open for hours, so do nothing when ``still_needed`` returns False."""
+	"""Ask the user to turn on the switch, and open the Settings page if they agree. Clearing the permission after the switch is on would block the battery again, and the dialog can stay open for hours, so do nothing when ``still_needed`` returns False. Return True when the user chose a button."""
 	result = run([OSASCRIPT_PATH, "-e", dialog_script()], capture_output=True, text=True)
 	if result.returncode == 0 and OPEN_SETTINGS_BUTTON in result.stdout and still_needed():
 		ask_macos_again(run, sleep)
+	return result.returncode == 0 or USER_CANCELED_ERROR in result.stderr
 
 
 class AccessMonitor:
@@ -141,7 +143,8 @@ class AccessMonitor:
 		self.now = now
 		self.in_terminal = in_terminal
 		self.blocked_since = None
-		self.dialog_shown = bool(read_state().get("dialog_shown"))
+		self.dialog_answered = bool(read_state().get("dialog_shown"))
+		self.dialog_started = self.dialog_answered
 
 	def start(self):
 		"""Record that this agent reports, before its first file access can make macOS ask the user a question."""
@@ -156,17 +159,22 @@ class AccessMonitor:
 			self._blocked()
 		elif percent is not None:
 			self.blocked_since = None
-			self.dialog_shown = False
+			self.dialog_started = False
+			self.dialog_answered = False
 		self._write_state(percent, errors)
 
 	def _blocked(self):
 		now = self.clock()
 		if self.blocked_since is None:
 			self.blocked_since = now
-		if self.in_terminal or self.dialog_shown or now - self.blocked_since < DIALOG_DELAY_SECONDS or self.fix_running():
+		if self.in_terminal or self.dialog_started or now - self.blocked_since < DIALOG_DELAY_SECONDS or self.fix_running():
 			return
-		self.dialog_shown = True
-		self.start_thread(lambda: self.dialog(self._dialog_needed))
+		self.dialog_started = True
+		self.start_thread(self._show_dialog)
+
+	def _show_dialog(self):
+		if self.dialog(self._dialog_needed):
+			self.dialog_answered = True
 
 	def _dialog_needed(self):
 		return self.blocked_since is not None and not self.fix_running()
@@ -179,7 +187,7 @@ class AccessMonitor:
 			else:
 				vms[name] = {"state": BLOCKED_STATE if isinstance(error, BatteryBlockedError) else FAILED_STATE, "detail": str(error)}
 		os.makedirs(os.path.dirname(state_path()), exist_ok=True)
-		write_private_file(state_path(), json.dumps({"pid": os.getpid(), "updated_unix": self.now(), "dialog_shown": self.dialog_shown, "in_terminal": self.in_terminal, "vms": vms}))
+		write_private_file(state_path(), json.dumps({"pid": os.getpid(), "updated_unix": self.now(), "dialog_shown": self.dialog_answered, "in_terminal": self.in_terminal, "vms": vms}))
 
 
 def _wait_until(check, timeout, sleep, clock):
