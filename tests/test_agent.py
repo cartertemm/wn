@@ -621,7 +621,7 @@ class AgentControlTests(unittest.TestCase):
 		path = battery_access.state_path()
 		os.makedirs(os.path.dirname(path), exist_ok=True)
 		with open(path, "w") as state_file:
-			json.dump({"pid": pid, "vms": vms}, state_file)
+			json.dump({"pid": pid, "updated_unix": time.time() + 60, "vms": vms}, state_file)
 
 	def test_status_says_when_macos_blocks_the_battery(self):
 		self.write_pid_file(os.getpid())

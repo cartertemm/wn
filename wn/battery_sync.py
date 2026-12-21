@@ -119,6 +119,7 @@ def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECON
 	Any error is logged once per VM and the loop goes on, so a failed write can never stop the agent. ``wait`` sleeps
 	for up to the given seconds, can return early to poll at once, and returns True when the loop must end.
 	While macOS blocks a file, try again every 5 s. ``on_write`` gets the percent and ``{vm_name: error or None}`` after each round of writes.
+	When pmset cannot be read, nothing is written, and ``on_write`` gets None and that error for every VM.
 	"""
 	last_reading = None
 	next_write_time = 0
@@ -129,7 +130,13 @@ def run_sync_loop(battery_files, read_status, log, wait, poll_seconds=POLL_SECON
 		try:
 			files = battery_files()
 			if files:
-				reading = battery_reading(read_status())
+				try:
+					reading = battery_reading(read_status())
+				except Exception as error:
+					last_reading = None
+					if on_write is not None:
+						on_write(None, dict.fromkeys(files, error))
+					raise
 				now = monotonic()
 				if reading != last_reading or now >= next_write_time:
 					last_reading = reading

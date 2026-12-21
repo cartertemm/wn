@@ -190,6 +190,24 @@ class LoopTests(unittest.TestCase):
 		run_sync_loop(lambda: {"Windows": FakeSync([BatteryBlockError("cannot write")]), "Work": FakeSync([])}, lambda: DISCHARGING_STATUS, log, lambda seconds: True)
 		self.assertEqual(log.getvalue(), "Windows: battery sync: cannot write\nWork: battery sync: battery file {} written\n".format(BATTERY_PATH))
 
+	def test_reports_a_battery_that_cannot_be_read(self):
+		failure = BatteryBlockError("pmset failed")
+		statuses = [DISCHARGING_STATUS, failure, DISCHARGING_STATUS]
+		rounds = []
+		waits = []
+
+		def read_status():
+			status = statuses.pop(0)
+			if status is failure:
+				raise failure
+			return status
+
+		def wait(seconds):
+			waits.append(seconds)
+			return not statuses
+		run_sync_loop(lambda: {"Windows": FakeSync([])}, read_status, io.StringIO(), wait, monotonic=lambda: 0, on_write=lambda percent, errors: rounds.append((percent, errors)))
+		self.assertEqual([errors["Windows"] for _, errors in rounds], [None, failure, None])
+		self.assertIsNone(rounds[1][0])
 
 	def test_retries_every_5_seconds_while_macos_blocks_the_file(self):
 		blocked = BatteryBlockedError("denied")

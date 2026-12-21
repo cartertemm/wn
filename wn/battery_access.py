@@ -13,7 +13,7 @@ from wn.appbundle import BUNDLE_NAME, reset_app_data_permission
 from wn.battery_sync import BLOCKED_RETRY_SECONDS, WRITE_INTERVAL_SECONDS, BatteryBlockedError
 from wn.errors import WnError
 from wn.invocation import wn_command
-from wn.share_sftp import remove_file, start_daemon_thread, utc_now, write_private_file
+from wn.share_sftp import remove_file, start_daemon_thread, write_private_file
 from wn.utm_config import UTM_GROUP_CONTAINER
 
 STATE_FILE = os.path.join("~", "Library", "Application Support", "wn", "battery-state.json")
@@ -55,10 +55,10 @@ def read_state():
 	return state if isinstance(state, dict) else {}
 
 
-def vm_state(vm_name, agent_pid):
-	"""Return the VM's entry in the state file, or None when the agent with ``agent_pid`` has not written one."""
+def vm_state(vm_name, agent_pid, after=0):
+	"""Return the VM's entry in the state file, or None when the agent with ``agent_pid`` has not written one since the Unix time ``after``."""
 	state = read_state()
-	if agent_pid is None or state.get("pid") != agent_pid:
+	if agent_pid is None or state.get("pid") != agent_pid or state.get("updated_unix", 0) < after:
 		return None
 	return state.get("vms", {}).get(vm_name)
 
@@ -87,19 +87,23 @@ class AccessMonitor:
 	The dialog waits 30 s, so it does not appear while ``wn agent fix`` or ``wn setup`` guides the user in a terminal.
 	"""
 
-	def __init__(self, fix_running, dialog=show_dialog, clock=time.monotonic, start_thread=start_daemon_thread):
+	def __init__(self, fix_running, dialog=show_dialog, clock=time.monotonic, start_thread=start_daemon_thread, now=time.time):
 		self.fix_running = fix_running
 		self.dialog = dialog
 		self.clock = clock
 		self.start_thread = start_thread
+		self.now = now
 		self.blocked_since = None
 		self.dialog_shown = bool(read_state().get("dialog_shown"))
 
 	def update(self, percent, errors):
-		"""Take the result of one round of writes. ``errors`` maps each VM name to its exception, or None when the write worked."""
+		"""Take the result of one round of writes. ``errors`` maps each VM name to its exception, or None when the write worked.
+
+		``percent`` is None when the Mac's battery could not be read. No file was written then, so that says nothing about the block.
+		"""
 		if any(isinstance(error, BatteryBlockedError) for error in errors.values()):
 			self._blocked()
-		else:
+		elif percent is not None:
 			self.blocked_since = None
 			self.dialog_shown = False
 		self._write_state(percent, errors)
@@ -124,7 +128,7 @@ class AccessMonitor:
 			else:
 				vms[name] = {"state": BLOCKED_STATE if isinstance(error, BatteryBlockedError) else FAILED_STATE, "detail": str(error)}
 		os.makedirs(os.path.dirname(state_path()), exist_ok=True)
-		write_private_file(state_path(), json.dumps({"pid": os.getpid(), "updated": utc_now(), "dialog_shown": self.dialog_shown, "vms": vms}))
+		write_private_file(state_path(), json.dumps({"pid": os.getpid(), "updated_unix": self.now(), "dialog_shown": self.dialog_shown, "vms": vms}))
 
 
 def _wait_until(check, timeout, sleep, clock):
@@ -139,12 +143,18 @@ def _wait_until(check, timeout, sleep, clock):
 class BatteryFix:
 	"""``wn agent fix``: find out from the agent whether macOS blocks the battery file, and guide the user until it does not."""
 
-	def __init__(self, output, agent_pid, run=subprocess.run, sleep=time.sleep, clock=time.monotonic):
+	def __init__(self, output, agent_pid, run=subprocess.run, sleep=time.sleep, clock=time.monotonic, now=time.time):
 		self.output = output
 		self.agent_pid = agent_pid
 		self.run_command = run
 		self.sleep = sleep
 		self.clock = clock
+		self.now = now
+		self.started = None
+
+	def _state(self, vm_name):
+		"""Return a state that the agent wrote after this command started. An older one can say that the battery works when it no longer does."""
+		return vm_state(vm_name, self.agent_pid(), self.started)
 
 	def _print(self, line):
 		self.output.write(line + "\n")
@@ -152,13 +162,14 @@ class BatteryFix:
 
 	def _unblocked(self, vm_name):
 		"""Return the VM's state once macOS no longer blocks it. An agent that restarts has no state yet, so keep waiting for it."""
-		state = vm_state(vm_name, self.agent_pid())
+		state = self._state(vm_name)
 		return state if state and state["state"] != BLOCKED_STATE else None
 
 	def run(self, vm_name, interactive):
 		"""Return True when Windows gets the battery level of the Mac."""
+		self.started = self.now()
 		self._print("Checking the battery...")
-		state = _wait_until(lambda: vm_state(vm_name, self.agent_pid()), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
+		state = _wait_until(lambda: self._state(vm_name), REPORT_TIMEOUT_SECONDS, self.sleep, self.clock)
 		if not state:
 			self._print("The wn agent has not reported on the battery. Restart it with {} agent --install".format(wn_command()))
 			return False

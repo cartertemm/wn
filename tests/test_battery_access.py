@@ -98,6 +98,15 @@ class MonitorTests(AccessTestCase):
 		self.assertEqual(self.dialogs, [])
 		self.assertEqual(read_state()["vms"]["Windows"], {"state": "failed", "detail": "missing"})
 
+	def test_a_failed_battery_reading_does_not_end_the_block(self):
+		self.blocked_at(0)
+		self.blocked_at(30)
+		self.monitor.update(None, {"Windows": WnError("pmset failed")})
+		self.assertEqual(read_state()["vms"]["Windows"], {"state": "failed", "detail": "pmset failed"})
+		self.blocked_at(40)
+		self.blocked_at(100)
+		self.assertEqual(len(self.dialogs), 1)
+
 	def test_dialog_opens_settings_after_clearing_the_old_choice(self):
 		show_dialog(lambda: True, self.run_command, self.sleep)
 		self.assertEqual(self.commands[1:], [RESET, OPEN])
@@ -127,71 +136,96 @@ class MonitorTests(AccessTestCase):
 
 
 class FixTests(AccessTestCase):
+	"""The fake agent reports ``self.error`` after each second of sleep, unless ``self.silent`` is set."""
+
 	def setUp(self):
 		super().setUp()
-		self.monitor = AccessMonitor(lambda: True, clock=self.clock)
-		self.fix = BatteryFix(self.output, os.getpid, self.run_command, self.sleep, self.clock)
+		self.monitor = AccessMonitor(lambda: True, clock=self.clock, now=self.clock)
+		self.fix = BatteryFix(self.output, os.getpid, self.run_command, self.sleep, self.clock, self.clock)
+		self.now = 1000
+		self.error = BLOCKED
+		self.silent = False
 
-	def report(self, error):
-		self.monitor.update(51, {"Windows": error})
+	def sleep(self, seconds):
+		super().sleep(seconds)
+		if not self.silent:
+			self.report()
+
+	def report(self):
+		self.monitor.update(51, {"Windows": self.error})
+
+	def elapsed(self):
+		return self.now - 1000
+
+	def run_fix(self, interactive=True):
+		return self.fix.run("Windows", interactive)
 
 	def test_guides_the_user_until_the_battery_works(self):
-		self.report(BLOCKED)
-
 		def turn_on_the_switch():
-			self.assertTrue(os.path.exists(battery_access.fix_pid_path()))
-			if self.now > 20:
-				self.report(None)
+			if self.elapsed() > 20:
+				self.assertTrue(os.path.exists(battery_access.fix_pid_path()))
+				self.error = None
 		self.on_sleep = turn_on_the_switch
-		self.assertTrue(self.fix.run("Windows", True))
+		self.assertTrue(self.run_fix())
 		self.assertEqual(self.commands, [RESET, OPEN])
 		self.assertTrue(self.output.getvalue().endswith("The battery works. Windows shows 51%.\n"))
 		self.assertFalse(os.path.exists(battery_access.fix_pid_path()))
 
 	def test_shows_another_error_that_the_block_was_hiding(self):
-		self.report(BLOCKED)
-		self.on_sleep = lambda: self.report(BatteryBlockError("missing"))
-		self.assertFalse(self.fix.run("Windows", True))
-		self.assertLess(self.now, 60)
+		def unblock():
+			if self.elapsed() > 5:
+				self.error = BatteryBlockError("missing")
+		self.on_sleep = unblock
+		self.assertFalse(self.run_fix())
+		self.assertLess(self.elapsed(), 60)
 		self.assertTrue(self.output.getvalue().endswith("The battery does not work: missing\n"))
 
 	def test_keeps_waiting_while_the_agent_restarts(self):
-		self.report(BLOCKED)
-
 		def restart():
-			if self.now < 20:
+			self.silent = 10 < self.elapsed() < 20
+			if self.silent and os.path.exists(battery_access.state_path()):
 				os.remove(battery_access.state_path())
-				self.on_sleep = finish
-
-		def finish():
-			if self.now > 20:
-				self.report(None)
+			if self.elapsed() >= 20:
+				self.error = None
 		self.on_sleep = restart
-		self.assertTrue(self.fix.run("Windows", True))
+		self.assertTrue(self.run_fix())
+		self.assertGreaterEqual(self.elapsed(), 20)
 
 	def test_gives_up_after_10_minutes(self):
-		self.report(BLOCKED)
-		self.assertFalse(self.fix.run("Windows", True))
+		self.assertFalse(self.run_fix())
 		self.assertIn("Run wn agent fix to try again", self.output.getvalue())
 
 	def test_ctrl_c_skips(self):
-		self.report(BLOCKED)
-		self.on_sleep = mock.Mock(side_effect=KeyboardInterrupt)
-		self.assertFalse(self.fix.run("Windows", True))
+		def press_ctrl_c():
+			if self.elapsed() > 5:
+				raise KeyboardInterrupt
+		self.on_sleep = press_ctrl_c
+		self.assertFalse(self.run_fix())
 		self.assertFalse(os.path.exists(battery_access.fix_pid_path()))
 
 	def test_only_prints_the_command_without_a_terminal(self):
-		self.report(BLOCKED)
-		self.assertFalse(self.fix.run("Windows", False))
+		self.assertFalse(self.run_fix(interactive=False))
 		self.assertEqual(self.commands, [])
 		self.assertIn("Run wn agent fix in a terminal", self.output.getvalue())
 
 	def test_waits_for_an_agent_that_writes_every_30_seconds(self):
-		self.on_sleep = lambda: self.now >= 35 and self.report(None)
-		self.assertTrue(self.fix.run("Windows", True))
+		def write_after_35_seconds():
+			self.silent = self.elapsed() < 35
+		self.error = None
+		self.on_sleep = write_after_35_seconds
+		self.assertTrue(self.run_fix())
+
+	def test_does_not_trust_a_report_from_before_the_command(self):
+		self.error = None
+		self.report()
+		self.now += 1
+		self.error = BLOCKED
+		self.assertFalse(self.run_fix(interactive=False))
+		self.assertNotIn("The battery works", self.output.getvalue())
 
 	def test_an_agent_that_does_not_report(self):
-		self.assertFalse(self.fix.run("Windows", True))
+		self.silent = True
+		self.assertFalse(self.run_fix())
 		self.assertIn("wn agent --install", self.output.getvalue())
 
 
