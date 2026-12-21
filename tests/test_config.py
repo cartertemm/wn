@@ -18,6 +18,7 @@ from wn.config import (
 	load_config,
 	load_config_skipping_bad_entries,
 	remove_vm_settings,
+	rename_vm_settings,
 	resolve_vm_name,
 	set_default_vm,
 	update_config_file,
@@ -287,6 +288,30 @@ class ConfigTests(unittest.TestCase):
 		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Work": {}}}))
 		remove_vm_settings("Work")
 		self.assertEqual(self.read_file(), {"vms": {}})
+
+	def test_renaming_keeps_the_settings_and_the_place_in_vms(self):
+		self.write_config(json.dumps({"default_vm": "Home", "vms": {"Lab": {}, "Work": {"camera": True}, "Home": {}}}))
+		rename_vm_settings("Work", "Office")
+		values = self.read_file()
+		self.assertEqual(list(values["vms"]), ["Lab", "Office", "Home"])
+		self.assertEqual(values["vms"]["Office"], {"camera": True})
+		self.assertEqual(values["default_vm"], "Home")
+
+	def test_renaming_the_default_vm_moves_the_default(self):
+		self.write_config(json.dumps({"default_vm": "Work", "vms": {"Work": {}}}))
+		rename_vm_settings("Work", "Office")
+		self.assertEqual(self.read_file(), {"default_vm": "Office", "vms": {"Office": {}}})
+
+	def test_renaming_moves_only_the_shares_of_that_vm(self):
+		home_share = self.share_of("Home", name="other", port=SHARE_PORT + 1)
+		self.write_config(json.dumps({"vms": {"Work": {}, "Home": {}}, "shares": [self.share_of("Work"), home_share]}))
+		rename_vm_settings("Work", "Office")
+		self.assertEqual(self.read_file()["shares"], [self.share_of("Office"), home_share])
+
+	def test_renaming_without_shares_adds_no_shares(self):
+		self.write_config(json.dumps({"vms": {"Work": {}}}))
+		rename_vm_settings("Work", "Office")
+		self.assertNotIn("shares", self.read_file())
 
 	def test_agent_has_work(self):
 		share = Share(name="docs", vm="W", direction=MAC_TO_VM, mac_path="/Users/you/Documents", vm_path="C:\\Users\\you\\Mac", read_only=False, port=SHARE_PORT)

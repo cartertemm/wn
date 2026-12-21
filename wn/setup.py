@@ -146,17 +146,44 @@ def install_agent():
 	return install_launch_agent(sys.executable, REPOSITORY_DIRECTORY)
 
 
-def restart_utm(run=subprocess.run, sleep=time.sleep, clock=time.monotonic):
-	"""Quit UTM by PID if it runs, then open it in the background so it rereads every bundle."""
+def quit_utm(run=subprocess.run, sleep=time.sleep, clock=time.monotonic):
+	"""Quit UTM by PID if it runs, and wait until it is gone."""
 	result = run(["pgrep", "-x", UTM_PROCESS_NAME], capture_output=True, text=True)
 	for pid in result.stdout.split():
 		run(["kill", pid], capture_output=True)
 		deadline = clock() + UTM_QUIT_TIMEOUT_SECONDS
 		while run(["kill", "-0", pid], capture_output=True).returncode == 0:
 			if clock() > deadline:
-				raise SetupError("UTM (PID {}) did not quit within {} s. Quit it and run {} setup again".format(pid, UTM_QUIT_TIMEOUT_SECONDS, wn_command()))
+				raise SetupError("UTM (PID {}) did not quit within {} s. Quit it and run the command again".format(pid, UTM_QUIT_TIMEOUT_SECONDS))
 			sleep(SHORT_POLL_SECONDS / 4)
-	run(["open", "-g", UTM_APP_PATH], check=True)
+
+
+def open_utm(run=subprocess.run):
+	"""Open UTM in the background. It reads every bundle when it starts."""
+	try:
+		run(["open", "-g", UTM_APP_PATH], check=True)
+	except subprocess.CalledProcessError as error:
+		raise SetupError("cannot open UTM: {}".format(error)) from None
+
+
+def restart_utm(run=subprocess.run, sleep=time.sleep, clock=time.monotonic):
+	"""Quit UTM if it runs, then open it so it rereads every bundle."""
+	quit_utm(run, sleep, clock)
+	open_utm(run)
+
+
+def wait_for_vm(backend, name, sleep=time.sleep, clock=time.monotonic):
+	"""Wait until UTM lists VM ``name``, which is the VM of ``backend``."""
+	deadline = clock() + UTM_REGISTER_TIMEOUT_SECONDS
+	while True:
+		try:
+			if backend.exists():
+				return
+		except UTMCtlError:
+			pass
+		if clock() > deadline:
+			raise SetupError("UTM did not list the VM '{}' within {} s. Open UTM and check it".format(name, UTM_REGISTER_TIMEOUT_SECONDS))
+		sleep(SHORT_POLL_SECONDS)
 
 
 class Installer:
@@ -299,16 +326,7 @@ class Installer:
 		if running:
 			raise SetupError("wn setup restarts UTM, which stops every running VM. Running: {}. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run {} setup again".format(", ".join(running), self.bundle, wn_command()))
 		self.restart()
-		deadline = self.clock() + UTM_REGISTER_TIMEOUT_SECONDS
-		while True:
-			try:
-				if self.backend.exists():
-					return
-			except UTMCtlError:
-				pass
-			if self.clock() > deadline:
-				raise SetupError("UTM did not list the VM '{}' within {} s. Open UTM and check it".format(self.options.name, UTM_REGISTER_TIMEOUT_SECONDS))
-			self.sleep(SHORT_POLL_SECONDS)
+		wait_for_vm(self.backend, self.options.name, self.sleep, self.clock)
 
 	def _connect_qmp(self, timeout_seconds):
 		deadline = self.clock() + timeout_seconds

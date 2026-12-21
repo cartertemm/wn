@@ -31,6 +31,7 @@ from wn.utm_config import (
 	display_hardware,
 	merge_argument_blocks,
 	qmp_socket_file,
+	rename_bundle_config,
 	set_display_hardware,
 	set_headless,
 	update_additional_arguments,
@@ -737,3 +738,44 @@ class ArgumentBlockTests(unittest.TestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+
+class RenameBundleConfigTests(unittest.TestCase):
+	def setUp(self):
+		directory = tempfile.TemporaryDirectory()
+		self.addCleanup(directory.cleanup)
+		patcher = mock.patch.dict(os.environ, {"HOME": "/home/me"})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		self.bundle = write_bundle(directory.name, options(name="Win11", battery=True, camera=True))
+
+	def read_config(self):
+		with open(os.path.join(self.bundle, "config.plist"), "rb") as plist_file:
+			return plistlib.load(plist_file)
+
+	def test_renames_the_vm_and_its_files_in_the_arguments(self):
+		rename_bundle_config(self.bundle, "Win11", "Work")
+		config = self.read_config()
+		self.assertEqual(config["Information"]["Name"], "Work")
+		expected = build_config(options(name="Work", battery=True, battery_file=default_battery_file("Work"), camera=True))
+		self.assertEqual(arguments_of(config), arguments_of(expected))
+
+	def test_keeps_a_custom_battery_file(self):
+		rename_bundle_config(self.bundle, "Win11", "Work", rename_battery_file=False)
+		joined = " ".join(arguments_of(self.read_config()))
+		self.assertIn("mem-path=wn-battery-Win11.bin,", joined)
+		self.assertIn("unix:wn-Work.qmp,", joined)
+
+	def test_does_not_touch_a_longer_name(self):
+		rename_bundle_config(self.bundle, "Win1", "Work")
+		joined = " ".join(arguments_of(self.read_config()))
+		self.assertIn("unix:wn-Win11.qmp,", joined)
+
+	def test_a_second_run_does_not_write_the_file(self):
+		rename_bundle_config(self.bundle, "Win11", "Work")
+		config_path = os.path.join(self.bundle, "config.plist")
+		before = os.stat(config_path).st_mtime_ns
+		with mock.patch("wn.utm_config.os.replace") as replace:
+			rename_bundle_config(self.bundle, "Win11", "Work")
+		replace.assert_not_called()
+		self.assertEqual(os.stat(config_path).st_mtime_ns, before)

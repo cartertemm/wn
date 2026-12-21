@@ -1422,6 +1422,44 @@ class DeleteCommandTests(CLITestCase):
 		self.assertIn("nothing to delete for Windows\n", stdout)
 
 
+class RenameCommandTests(CLITestCase):
+	def setUp(self):
+		super().setUp()
+		self.backend.state = "stopped"
+		bundle = os.path.join(self.home.name, "Library", "Containers", "com.utmapp.UTM", "Data", "Documents", "Windows.utm")
+		os.makedirs(bundle)
+		with open(os.path.join(bundle, "config.plist"), "wb") as plist_file:
+			plistlib.dump({"Information": {"Name": "Windows"}, "QEMU": {"AdditionalArguments": ["-qmp", "unix:wn-Windows.qmp,server=on,wait=off"]}}, plist_file)
+		for name in ("quit_utm", "open_utm"):
+			patcher = mock.patch("wn.vm_rename." + name)
+			setattr(self, name, patcher.start())
+			self.addCleanup(patcher.stop)
+
+	def config_values(self):
+		with open(os.path.join(self.home.name, ".config", "wn", "config.json")) as config_file:
+			return json.load(config_file)
+
+	def test_renames_the_vm(self):
+		exit_code, stdout, stderr = self.run_cli("rename", "Windows", "Work")
+		self.assertEqual(exit_code, 0, stderr)
+		self.assertEqual(self.config_values()["default_vm"], "Work")
+		self.assertIn("Opened UTM, which now lists Work\n", stdout)
+		self.quit_utm.assert_called_once_with()
+		self.open_utm.assert_called_once_with()
+
+	def test_refuses_while_the_vm_runs(self):
+		self.backend.state = "started"
+		exit_code, _, stderr = self.run_cli("rename", "Windows", "Work")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("Running: Windows", stderr)
+		self.assertEqual(self.config_values()["default_vm"], "Windows")
+		self.quit_utm.assert_not_called()
+
+	def test_needs_both_names(self):
+		with self.assertRaises(SystemExit):
+			self.run_cli("rename", "Windows")
+
+
 class VMResolutionTests(CLITestCase):
 	def two_vms(self, default="Windows"):
 		values = {"vms": {"Windows": {}, "Work": {}}}
