@@ -16,7 +16,7 @@ from unittest import mock
 import fakes
 from fake_qmp_server import TCPFakeQMPServer, reply
 from fakes import pin_wn_command, unused_port, write_config, write_one_vm_config
-from wn import agent
+from wn import agent, battery_access
 from wn.agent import (
 	BOOTOUT_POLL_SECONDS,
 	BOOTOUT_WAIT_SECONDS,
@@ -245,7 +245,7 @@ class LaunchAgentTests(unittest.TestCase):
 	def test_install_builds_the_app_before_loading_it(self):
 		install_launch_agent("/usr/bin/python3", "/repo", run=self.run, uid=501)
 		commands = [call.args[0][0] for call in self.run.call_args_list]
-		self.assertEqual(commands, ["/usr/bin/clang", "/usr/bin/clang", "/usr/bin/clang", "/usr/bin/codesign", "/bin/launchctl"])
+		self.assertEqual(commands, ["/usr/bin/clang", "/usr/bin/clang", "/usr/bin/clang", "/usr/bin/codesign", "/usr/bin/tccutil", "/bin/launchctl"])
 		self.assertTrue(os.path.isfile(os.path.join(app_path(), "Contents", "Info.plist")))
 
 	def test_install_reports_a_build_failure_without_loading(self):
@@ -288,7 +288,7 @@ class LaunchAgentTests(unittest.TestCase):
 		self.assertEqual(self.launchctl_verbs()[-1], "bootstrap")
 
 	def test_install_reports_launchctl_failure(self):
-		self.run.side_effect = [completed(), completed(), completed(), completed(), subprocess.CompletedProcess([], 5, stdout="", stderr="Bootstrap failed: 5: Input/output error")]
+		self.run.side_effect = [completed(), completed(), completed(), completed(), completed(), subprocess.CompletedProcess([], 5, stdout="", stderr="Bootstrap failed: 5: Input/output error")]
 		with self.assertRaises(AgentError) as caught:
 			install_launch_agent("/usr/bin/python3", "/repo", run=self.run, uid=501)
 		self.assertIn("Input/output error", str(caught.exception))
@@ -356,9 +356,10 @@ class AgentCommandTests(unittest.TestCase):
 		self.assertEqual(stderr, "")
 
 	def test_install_uses_this_python_and_repo(self):
-		with mock.patch("wn.agent.subprocess.run", return_value=completed()) as run:
+		with mock.patch("wn.agent.subprocess.run", return_value=completed()) as run, mock.patch("wn.agent.fix_battery") as fix:
 			exit_code, stdout, _ = self.run_cli("--install")
 		self.assertEqual(exit_code, 0)
+		fix.assert_called_once()
 		with open(launch_agent_path(), "rb") as plist_file:
 			plist = plistlib.load(plist_file)
 		self.assertEqual(plist["WorkingDirectory"], os.path.dirname(os.path.dirname(os.path.abspath(agent.__file__))))
@@ -499,7 +500,7 @@ class AgentControlTests(unittest.TestCase):
 	def test_start_runs_in_the_foreground_when_not_installed(self):
 		launchctl = FakeLaunchctl()
 		seen = []
-		def loop_body(*_):
+		def loop_body(*_, **__):
 			with open(pid_file_path()) as pid_file:
 				seen.append(pid_file.read())
 		with mock.patch("wn.agent.run_sync_loop", side_effect=loop_body) as loop:
@@ -521,7 +522,7 @@ class AgentControlTests(unittest.TestCase):
 		self.assertEqual(launchctl.calls, [])
 
 	def test_sigterm_stops_the_foreground_agent_with_exit_code_1_and_removes_the_pid_file(self):
-		def loop(*_):
+		def loop(*_, **__):
 			os.kill(os.getpid(), signal.SIGTERM)
 			time.sleep(1)
 		previous = signal.getsignal(signal.SIGTERM)
@@ -615,6 +616,42 @@ class AgentControlTests(unittest.TestCase):
 		exit_code, stdout, _ = self.run_cli(FakeLaunchctl(), "status")
 		self.assertEqual(exit_code, 0)
 		self.assertIn("Running: yes, PID {}".format(os.getpid()), stdout)
+
+	def write_battery_state(self, pid, **vms):
+		path = battery_access.state_path()
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		with open(path, "w") as state_file:
+			json.dump({"pid": pid, "updated_unix": time.time() + 60, "vms": vms}, state_file)
+
+	def test_status_says_when_macos_blocks_the_battery(self):
+		self.write_pid_file(os.getpid())
+		self.write_battery_state(os.getpid(), Windows={"state": "blocked", "detail": "denied"})
+		write_one_vm_config(self.home.name, vm={"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		_, stdout, _ = self.run_cli(FakeLaunchctl(), "status")
+		self.assertIn("  Battery: blocked by macOS. Run wn agent fix\n", stdout)
+
+	def test_status_ignores_the_battery_state_of_an_older_agent(self):
+		self.write_pid_file(os.getpid())
+		self.write_battery_state(1, Windows={"state": "blocked", "detail": "denied"})
+		write_one_vm_config(self.home.name, vm={"qmp_socket": "tcp:127.0.0.1:{}".format(unused_port())})
+		_, stdout, _ = self.run_cli(FakeLaunchctl(), "status")
+		self.assertNotIn("blocked by macOS", stdout)
+
+	def test_fix_when_the_battery_works(self):
+		self.write_pid_file(os.getpid())
+		self.write_battery_state(os.getpid(), Windows={"state": "written", "percent": 51})
+		exit_code, stdout, _ = self.run_cli(FakeLaunchctl(), "fix")
+		self.assertEqual((exit_code, stdout), (0, "Checking the battery...\nThe battery works. Windows shows 51%.\n"))
+
+	def test_only_the_launchd_job_counts_as_started_by_launchd(self):
+		for name, expected in (("com.wn.agent", True), ("0", False)):
+			with mock.patch.dict(os.environ, {"XPC_SERVICE_NAME": name}):
+				self.assertEqual(agent._started_by_launchd(), expected)
+
+	def test_fix_without_an_agent(self):
+		exit_code, _, stderr = self.run_cli(FakeLaunchctl(), "fix")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("the wn agent is not installed. Run wn agent --install", stderr)
 
 	def test_status_of_an_empty_battery_file(self):
 		battery_path = os.path.join(self.home.name, "empty.bin")
@@ -1020,7 +1057,7 @@ class AgentShareTests(unittest.TestCase):
 		write_one_vm_config(self.home.name, vm={"camera": True})
 		calls = mock.Mock()
 		self.share_supervisor_class.return_value.stop.side_effect = lambda: calls.share_stop()
-		def loop(*_):
+		def loop(*_, **__):
 			os.kill(os.getpid(), signal.SIGTERM)
 			time.sleep(1)
 		with mock.patch("wn.agent.HelperSupervisor") as camera_class, mock.patch("wn.agent.run_sync_loop", side_effect=loop):
@@ -1165,7 +1202,7 @@ class AgentTwoVMTests(unittest.TestCase):
 		self.write_vms({"Windows": {}})
 		seen = []
 
-		def loop(battery_files, *_):
+		def loop(battery_files, *_, **__):
 			seen.append(list(battery_files()))
 			self.write_vms({"Windows": {}, "Work": {"camera": True}})
 			seen.append(list(battery_files()))
@@ -1179,7 +1216,7 @@ class AgentTwoVMTests(unittest.TestCase):
 		self.write_vms({"Windows": {}, "Work": {"camera": True}})
 		stops = []
 
-		def loop(battery_files, *_):
+		def loop(battery_files, *_, **__):
 			self.write_vms({"Windows": {}})
 			battery_files()
 			stops.append(camera_class.return_value.stop.call_count)
@@ -1197,7 +1234,7 @@ class AgentTwoVMTests(unittest.TestCase):
 		self.write_vms({"Windows": {}})
 		seen = []
 
-		def loop(battery_files, *_):
+		def loop(battery_files, *_, **__):
 			self.write_bytes(data)
 			seen.append(list(battery_files()))
 			seen.append(list(battery_files()))
@@ -1252,7 +1289,7 @@ class AgentTwoVMTests(unittest.TestCase):
 		self.write_vms({"Windows": {"camera": True}})
 		seen = []
 
-		def loop(battery_files, *_):
+		def loop(battery_files, *_, **__):
 			os.remove(config_path())
 			seen.append(battery_files())
 			seen.append(camera_class.return_value.stop.call_count)
@@ -1266,7 +1303,7 @@ class AgentTwoVMTests(unittest.TestCase):
 		self.write_vms({"Windows": {}})
 		seen = []
 
-		def loop(battery_files, *_):
+		def loop(battery_files, *_, **__):
 			self.write_vms({"Windows": {"battery_sync": False}})
 			seen.append(battery_files())
 			seen.append(battery_files())

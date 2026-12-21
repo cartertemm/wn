@@ -1706,7 +1706,7 @@ class SetupCommandTests(CLITestCase):
 	def run_setup(self, *argv, answers="", stdin_type=io.StringIO, stdout_type=io.StringIO):
 		stdout = stdout_type()
 		stderr = io.StringIO()
-		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"), mock.patch("wn.cli.getpass.getpass", return_value=""):
+		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"), mock.patch("wn.cli.getpass.getpass", return_value=""), mock.patch("wn.cli.agent.fix_battery") as self.fix_battery:
 			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=stdin_type(answers))
 		options = installer_class.call_args[0][0] if installer_class.called else None
 		return exit_code, options, stdout.getvalue(), stderr.getvalue()
@@ -1718,6 +1718,25 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual((options.cpus, options.memory_mib, options.disk_gib, options.headless), (8, 8192, 64, False))
 		self.assertEqual((options.software, options.start_screen_reader, options.edition), (("nvda",), "nvda", "Pro"))
 		self.assertEqual(options.downloads_dir, os.path.join("~", "Library", "Application Support", "wn", "downloads"))
+
+	def test_checks_the_battery_at_the_end(self):
+		self.run_setup("--yes")
+		self.fix_battery.assert_called_once()
+
+	def test_does_not_check_the_battery_with_no_battery(self):
+		self.run_setup("--yes", "--no-battery")
+		self.fix_battery.assert_not_called()
+
+	def test_stops_before_the_install_when_macos_blocks_utm_files(self):
+		with mock.patch("wn.battery_access.os.listdir", side_effect=PermissionError(errno.EPERM, "Operation not permitted")), mock.patch.dict(os.environ, {"TERM_PROGRAM": "Apple_Terminal"}):
+			exit_code, options, _, stderr = self.run_setup("--yes")
+		self.assertEqual((exit_code, options), (1, None))
+		self.assertIn("macOS is blocking Terminal from UTM's files", stderr)
+
+	def test_ctrl_c_while_macos_blocks_utm_files_cancels_setup(self):
+		with mock.patch("wn.cli.require_utm_folders", side_effect=KeyboardInterrupt):
+			exit_code, options, _, stderr = self.run_setup("--yes")
+		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
 
 	def test_yes_with_flags(self):
 		_, options, _, _ = self.run_setup("--yes", "--name", "Win", "--username", "carter", "--password", "pw", "--cpus", "4",

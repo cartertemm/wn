@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape
 
 from wn.appbundle import build_app, camera_executable_path, executable_path, keymap_executable_path, remove_app
 from wn.backend import create_backend
+from wn.battery_access import BLOCKED_STATE, AccessMonitor, BatteryFix, fix_running, state_path, vm_state
 from wn.battery_file import BatteryFile, battery_file_path
 from wn.battery_sync import LOG_PREFIX, MINUTES_PER_HOUR, POLL_SECONDS, WRITE_INTERVAL_SECONDS, battery_reading, run_sync_loop, sync_message
 from wn.clipboard import CONNECTED_STATE as CLIPBOARD_CONNECTED_STATE, PROTOCOL_VERSION as CLIPBOARD_PROTOCOL_VERSION, ClipboardServer, read_state as read_clipboard_state
@@ -33,6 +34,7 @@ AC_POWER_TEXT = "'AC Power'"
 CHARGING_STATES = ("charging", "finishing charge")
 CHARGED_STATE = "charged"
 LAUNCHD_LABEL = "com.wn.agent"
+LAUNCHD_LABEL_VARIABLE = "XPC_SERVICE_NAME"
 LAUNCHD_TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "launchd", LAUNCHD_LABEL + ".plist")
 LAUNCH_AGENTS_DIRECTORY = os.path.join("~", "Library", "LaunchAgents")
 LOG_PATH = os.path.join("~", "Library", "Logs", "wn-agent.log")
@@ -44,6 +46,8 @@ LAUNCHCTL_PID = re.compile(r"^\s*pid = (\d+)\s*$", re.MULTILINE)
 EXIT_RUNNING = 0
 EXIT_NOT_RUNNING = 1
 EXIT_STOPPED = 1
+EXIT_BATTERY_WORKS = 0
+EXIT_BATTERY_BLOCKED = 1
 LIBSYSTEM_PATH = "/usr/lib/libSystem.B.dylib"
 POWER_SOURCES_NOTIFICATION = b"com.apple.system.powersources"
 NOTIFY_STATUS_OK = 0
@@ -134,6 +138,10 @@ def _require_success(result, verb):
 
 def _service_target(uid):
 	return "gui/{}/{}".format(uid, LAUNCHD_LABEL)
+
+
+def _started_by_launchd():
+	return os.environ.get(LAUNCHD_LABEL_VARIABLE) == LAUNCHD_LABEL
 
 
 def launchd_state(run, uid):
@@ -243,6 +251,7 @@ def uninstall_launch_agent(run=None, uid=None):
 		return False
 	_launchctl(run, "bootout", "gui/{}/{}".format(uid, LAUNCHD_LABEL))
 	os.remove(path)
+	remove_file(state_path())
 	remove_app()
 	return True
 
@@ -490,7 +499,9 @@ def serve(config, output, wait=None, popen=subprocess.Popen):
 		poll_seconds = POLL_SECONDS
 		if wait is None:
 			wait, poll_seconds = power_change_waiter(output)
-		run_sync_loop(services.refresh, battery_status, output, wait, poll_seconds)
+		monitor = AccessMonitor(fix_running, in_terminal=not _started_by_launchd())
+		monitor.start()
+		run_sync_loop(services.refresh, battery_status, output, wait, poll_seconds, on_write=monitor.update)
 	except KeyboardInterrupt:
 		return EXIT_STOPPED
 	finally:
@@ -639,9 +650,28 @@ def _keymap_line(keymap):
 	return "Key map: {}, {}".format(count, "{} running, PID {}".format(KEYMAP_PROGRAM, pid) if pid is not None else "{} stopped".format(KEYMAP_PROGRAM))
 
 
+def _battery_line(vm_name, settings):
+	if not settings.battery_sync:
+		return "Battery file: off in the config"
+	state = vm_state(vm_name, foreground_pid())
+	if state and state["state"] == BLOCKED_STATE:
+		return "Battery: blocked by macOS. Run {} agent fix".format(wn_command())
+	return _battery_file_line(battery_file_path(vm_name, settings))
+
+
+def fix_battery(config, output, interactive, vm_name=None):
+	"""Guide the user until macOS lets the agent write the battery files. Return an exit code."""
+	names = [name for name in ([vm_name] if vm_name else config.vms) if config.vm(name).battery_sync]
+	if not names:
+		output.write("No VM in the config has battery_sync, so there is nothing to fix\n")
+		return EXIT_BATTERY_WORKS
+	fix = BatteryFix(output, foreground_pid)
+	return EXIT_BATTERY_WORKS if fix.run(names, interactive) else EXIT_BATTERY_BLOCKED
+
+
 def _vm_status_lines(config, vm_name, running):
 	settings = config.vm(vm_name)
-	battery = _battery_file_line(battery_file_path(vm_name, settings)) if settings.battery_sync else "Battery file: off in the config"
+	battery = _battery_line(vm_name, settings)
 	return [_qmp_line(qmp_address(config, vm_name)), battery] + _camera_lines(vm_name, settings) + [clipboard_line(settings, vm_name, running)] + _share_lines(config, vm_name, running)
 
 
@@ -671,7 +701,7 @@ def agent_status(config, output, vm_name=None, run=None, uid=None):
 	return EXIT_RUNNING if pid is not None else EXIT_NOT_RUNNING
 
 
-def run_agent_command(arguments, config, output, messages=None, wait=None, vm_name=None):
+def run_agent_command(arguments, config, output, messages=None, wait=None, vm_name=None, interactive=False):
 	messages = messages or sys.stderr
 	if arguments.once:
 		status = battery_status()
@@ -683,6 +713,8 @@ def run_agent_command(arguments, config, output, messages=None, wait=None, vm_na
 	elif arguments.install:
 		path = install_launch_agent(sys.executable, REPOSITORY_DIRECTORY)
 		output.write("Installed {}. The agent now starts when you log in. Log: {}\n".format(path, os.path.expanduser(LOG_PATH)))
+		if any(settings.battery_sync for settings in config.vms.values()):
+			fix_battery(config, output, interactive)
 	elif arguments.uninstall:
 		shares = [share for share in config.shares if share.vm in config.vms]
 		if shares and os.path.exists(launch_agent_path()):
@@ -697,5 +729,10 @@ def run_agent_command(arguments, config, output, messages=None, wait=None, vm_na
 		return start_agent(config, output, arguments.foreground, wait=wait)
 	elif arguments.agent_command == "stop":
 		stop_agent(output)
+	elif arguments.agent_command == "fix":
+		if not os.path.exists(launch_agent_path()) and foreground_pid() is None:
+			raise AgentError("the wn agent is not installed. Run {} agent --install".format(wn_command()))
+		start_stopped_agent(output)
+		return fix_battery(config, output, interactive, vm_name)
 	elif arguments.agent_command == "status":
 		return agent_status(config, output, vm_name)

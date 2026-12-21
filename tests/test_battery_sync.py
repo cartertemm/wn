@@ -7,6 +7,7 @@ from unittest import mock
 from wn.battery_sync import (
 	BLOCK_SIZE,
 	BatteryBlockError,
+	BatteryBlockedError,
 	battery_reading,
 	decode_block,
 	encode_block,
@@ -130,6 +131,17 @@ class LoopTests(unittest.TestCase):
 		sync, _ = self.run_loop([DISCHARGING_STATUS] * 3, seconds_per_poll=30, poll_seconds=30)
 		self.assertEqual(len(sync.readings), 3)
 
+	def test_an_early_wake_does_not_delay_the_next_write(self):
+		clock = {"now": 0.0}
+		sleeps = iter([25])
+		writes = []
+
+		def wait(seconds):
+			clock["now"] += next(sleeps, seconds)
+			return len(writes) == 3
+		run_sync_loop(lambda: {"Windows": FakeSync([])}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, monotonic=lambda: clock["now"], on_write=lambda reading, errors: writes.append(clock["now"]))
+		self.assertEqual(writes, [0, 30, 60])
+
 	def test_logs_errors_and_keeps_going(self):
 		sync, log = self.run_loop([DISCHARGING_STATUS] * 7, results=[BatteryBlockError("cannot write"), BATTERY_PATH])
 		self.assertEqual(len(sync.readings), 2)
@@ -188,6 +200,38 @@ class LoopTests(unittest.TestCase):
 		log = io.StringIO()
 		run_sync_loop(lambda: {"Windows": FakeSync([BatteryBlockError("cannot write")]), "Work": FakeSync([])}, lambda: DISCHARGING_STATUS, log, lambda seconds: True)
 		self.assertEqual(log.getvalue(), "Windows: battery sync: cannot write\nWork: battery sync: battery file {} written\n".format(BATTERY_PATH))
+
+	def test_reports_a_battery_that_cannot_be_read(self):
+		failure = BatteryBlockError("pmset failed")
+		statuses = [DISCHARGING_STATUS, failure, DISCHARGING_STATUS]
+		rounds = []
+		waits = []
+
+		def read_status():
+			status = statuses.pop(0)
+			if status is failure:
+				raise failure
+			return status
+
+		def wait(seconds):
+			waits.append(seconds)
+			return not statuses
+		run_sync_loop(lambda: {"Windows": FakeSync([])}, read_status, io.StringIO(), wait, monotonic=lambda: 0, on_write=lambda reading, errors: rounds.append((reading, errors)))
+		self.assertEqual([errors["Windows"] for _, errors in rounds], [None, failure, None])
+		self.assertIsNone(rounds[1][0])
+
+	def test_retries_every_5_seconds_while_macos_blocks_the_file(self):
+		blocked = BatteryBlockedError("denied")
+		sync = FakeSync([blocked, blocked])
+		waits = []
+		rounds = []
+
+		def wait(seconds):
+			waits.append(seconds)
+			return len(waits) == 3
+		run_sync_loop(lambda: {"Windows": sync}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, on_write=lambda reading, errors: rounds.append((reading, errors)))
+		self.assertEqual(waits, [5, 5, 30])
+		self.assertEqual([errors["Windows"] for _, errors in rounds], [blocked, blocked, None])
 
 
 class FileBatteryCommandTests(unittest.TestCase):

@@ -89,6 +89,7 @@ class AppBundleTests(unittest.TestCase):
 			mock.call(camera_build_command(camera_executable_path()), capture_output=True, text=True),
 			mock.call(keymap_build_command(keymap_executable_path()), capture_output=True, text=True),
 			mock.call(["/usr/bin/codesign", "--sign", "-", "--force", "--deep", self.app], capture_output=True, text=True),
+			mock.call(["/usr/bin/tccutil", "reset", "SystemPolicyAppDataDetailed", "com.wn.agent"], capture_output=True, text=True),
 		])
 
 	def test_build_reports_a_compiler_failure(self):
@@ -143,7 +144,7 @@ class AppBundleTests(unittest.TestCase):
 			os.remove(path())
 			self.run.reset_mock()
 			build_app(run=self.run)
-			self.assertEqual(self.run.call_count, 4)
+			self.assertEqual(self.run.call_count, 5)
 			self.assertTrue(os.path.exists(path()))
 
 	def test_source_hash_changes_with_info_plist(self):
@@ -188,7 +189,7 @@ class AppBundleTests(unittest.TestCase):
 				header.write("\n")
 			self.run.reset_mock()
 			build_app(run=self.run)
-		self.assertEqual(self.run.call_count, 4)
+		self.assertEqual(self.run.call_count, 5)
 
 	def test_build_runs_again_after_a_failed_build(self):
 		self.run.side_effect = None
@@ -198,7 +199,7 @@ class AppBundleTests(unittest.TestCase):
 		self.run.side_effect = build_outputs
 		self.run.reset_mock()
 		build_app(run=self.run)
-		self.assertEqual(self.run.call_count, 4)
+		self.assertEqual(self.run.call_count, 5)
 
 	def test_remove(self):
 		build_app(run=self.run)

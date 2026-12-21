@@ -13,6 +13,7 @@ from wn import __version__, agent, keygrab, mouse, vm_delete
 from wn.apps import APP_NAMES, APPS, DEFAULT_APP_NAMES, apps_named, check_replacements, screen_readers
 from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
+from wn.battery_access import require_utm_folders
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
 from wn.clipboard import CLIPBOARD_COMMAND
@@ -185,6 +186,7 @@ def _add_agent_parser(subcommands, vm_filter):
 	start.add_argument("--foreground", action="store_true", help=argparse.SUPPRESS)
 	actions.add_parser("stop", help="stop the launchd agent, or the agent running in the foreground")
 	actions.add_parser("status", parents=[vm_filter], help="show whether the agent is installed and running, and what it serves for each VM. Exits 1 when it is not running")
+	actions.add_parser("fix", parents=[vm_filter], help="open the right page in System Settings when macOS blocks the battery, and wait until it works")
 	agent_parser.set_defaults(agent_parser=agent_parser)
 
 
@@ -976,12 +978,16 @@ def _ask_software_and_edition(answers, start_screen_reader, prompter, stdin, std
 	answers["edition"] = prompter.ask("Windows 11 edition", answers["edition"], _check_edition, intro="Windows 11 editions:\n" + _edition_list())
 
 
+def _is_interactive(context):
+	return context.stdin.isatty() and context.stdout.isatty()
+
+
 def run_agent(context):
 	arguments = context.arguments
 	has_flag = arguments.once or arguments.install or arguments.uninstall
 	if has_flag == bool(arguments.agent_command):
-		arguments.agent_parser.error("give one of start, stop, status, --install, --uninstall, or --once")
-	return agent.run_agent_command(arguments, context.config, context.stdout, context.stderr, vm_name=context.vm_name)
+		arguments.agent_parser.error("give one of start, stop, status, fix, --install, --uninstall, or --once")
+	return agent.run_agent_command(arguments, context.config, context.stdout, context.stderr, vm_name=context.vm_name, interactive=_is_interactive(context))
 
 
 def run_battery(context):
@@ -991,6 +997,10 @@ def run_battery(context):
 def run_setup(context):
 	arguments = context.arguments
 	iso = _check_iso(arguments.iso) if arguments.iso is not None else None
+	try:
+		require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
+	except KeyboardInterrupt:
+		raise WnError(SETUP_CANCELED) from None
 	check_no_running_vms(context.backend_for(arguments.name))
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):
@@ -1005,6 +1015,8 @@ def run_setup(context):
 		**answers
 	)
 	Installer(options, context.stdout).run()
+	if options.battery:
+		agent.fix_battery(load_config(), context.stdout, _is_interactive(context), options.name)
 
 
 def _share_commands(context):

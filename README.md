@@ -286,9 +286,12 @@ Windows shows the Mac's charge level and power state in the taskbar, Settings,
 and Device Manager. A small macOS agent keeps it in sync and also feeds
 the camera to the VM.
 
-macOS asks whether wn-agent may access UTM's data. Choose **Allow**. If access
-is denied, add wn-agent to System Settings > Privacy & Security > Full Disk
-Access.
+If Windows shows the wrong battery level, run `wn agent fix`. It opens the
+right page in System Settings and tells you which switch to turn on. If macOS
+asks whether wn-agent may access UTM's data, choose **Allow**.
+
+On macOS 26 or earlier, if you denied access, add wn-agent to System Settings >
+Privacy & Security > Full Disk Access.
 
 ### Screen reader
 
