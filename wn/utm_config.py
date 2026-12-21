@@ -3,6 +3,7 @@
 import os
 import plistlib
 import random
+import re
 import shlex
 import uuid
 
@@ -468,6 +469,37 @@ def update_additional_arguments(bundle_path, options, blocks):
 
 	_edit_config(bundle_path, replace_arguments)
 	return result["before"], result["after"]
+
+
+def _name_bound_files(vm_name, battery_file):
+	paths = [qmp_socket_file(vm_name), qmp_socket_file(vm_name, session=True), camera_socket_file(vm_name)]
+	if battery_file:
+		paths.append(default_battery_file(vm_name))
+	return [os.path.basename(path) for path in paths]
+
+
+def _replace_file_name(argument, old_name, new_name):
+	"""Replace ``old_name`` where it is a whole QEMU option value: after ':' or '=', and before ',' or the end."""
+	return re.sub(r"(?<=[:=])" + re.escape(old_name) + r"(?=,|$)", lambda match: new_name, argument)
+
+
+def rename_bundle_config(bundle_path, old, new, rename_battery_file=True):
+	"""Set the VM name in the bundle's config.plist to ``new``, and point the QMP sockets and the camera socket in AdditionalArguments at the names for ``new``. With ``rename_battery_file``, the default battery file moves to the name for ``new`` too. The file is not written when it already uses ``new``."""
+	pairs = list(zip(_name_bound_files(old, rename_battery_file), _name_bound_files(new, rename_battery_file)))
+
+	def rename(config):
+		changed = config["Information"]["Name"] != new
+		config["Information"]["Name"] = new
+		if "AdditionalArguments" in config["QEMU"]:
+			before = config["QEMU"]["AdditionalArguments"]
+			after = list(before)
+			for old_name, new_name in pairs:
+				after = [_replace_file_name(argument, old_name, new_name) for argument in after]
+			config["QEMU"]["AdditionalArguments"] = after
+			changed = changed or after != before
+		return changed
+
+	_edit_config(bundle_path, rename)
 
 
 def set_display_hardware(bundle_path, hardware):
