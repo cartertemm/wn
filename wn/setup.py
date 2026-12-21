@@ -100,6 +100,7 @@ class SetupOptions:
 	camera: bool = True
 	iso: Optional[str] = None
 	remap_caps_lock: bool = False
+	privacy_off: Tuple[str, ...] = ()
 
 
 def nearest_existing_directory(path):
@@ -290,6 +291,7 @@ class Installer:
 			edition=options.edition,
 			time_zone=mac_time_zone(),
 			num_lock_off=options.remap_caps_lock,
+			privacy_off=options.privacy_off,
 		)
 
 	def restart_utm_and_wait(self):

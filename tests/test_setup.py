@@ -366,6 +366,14 @@ class RunTests(InstallerTestCase):
 			self.assertNotIn("keymap", json.load(config_file))
 		self.assertFalse(self.payload_calls[0][0].num_lock_off)
 
+	def test_privacy_choice_reaches_the_answer_file(self):
+		self.installer(privacy_off=("location", "tailored-experiences")).run()
+		self.assertEqual(self.payload_calls[0][0].privacy_off, ("location", "tailored-experiences"))
+
+	def test_privacy_settings_stay_on_by_default(self):
+		self.installer().run()
+		self.assertEqual(self.payload_calls[0][0].privacy_off, ())
+
 	def test_remap_caps_lock_without_battery_and_camera_installs_the_agent(self):
 		self.installer(battery=False, camera=False, remap_caps_lock=True).run()
 		self.assertEqual(len(self.agent_installs), 1)
