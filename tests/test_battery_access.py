@@ -13,9 +13,11 @@ from wn.battery_access import FILES_AND_FOLDERS, FULL_DISK_ACCESS, AccessMonitor
 from wn.battery_file import BatteryFile
 from wn.battery_sync import BatteryBlockError, BatteryBlockedError, battery_reading
 from wn.errors import WnError
-from wn.utm_config import DEFAULT_BUNDLE_DIRECTORY
+from wn.utm_config import DEFAULT_BUNDLE_DIRECTORY, default_battery_file
 
 BLOCKED = BatteryBlockedError("denied")
+READING = battery_reading({"present": True, "percent": 51})
+NO_BATTERY = battery_reading({"present": False, "percent": None, "on_ac": True})
 RESET = ["/usr/bin/tccutil", "reset", "SystemPolicyAppDataDetailed", "com.wn.agent"]
 OPEN = ["/usr/bin/open", FILES_AND_FOLDERS.url]
 OPEN_FULL_DISK_ACCESS = ["/usr/bin/open", FULL_DISK_ACCESS.url]
@@ -73,7 +75,7 @@ class MonitorTests(AccessTestCase):
 
 	def blocked_at(self, now, monitor=None):
 		self.now = now
-		(monitor or self.monitor).update(51, {"Windows": BLOCKED})
+		(monitor or self.monitor).update(READING, {"Windows": BLOCKED})
 
 	def test_shows_one_dialog_after_30_seconds(self):
 		self.blocked_at(0)
@@ -106,7 +108,7 @@ class MonitorTests(AccessTestCase):
 	def test_shows_a_dialog_again_for_a_new_block(self):
 		self.blocked_at(0)
 		self.blocked_at(30)
-		self.monitor.update(51, {"Windows": None})
+		self.monitor.update(READING, {"Windows": None})
 		self.blocked_at(100)
 		self.blocked_at(130)
 		self.assertEqual(len(self.dialogs), 2)
@@ -126,7 +128,7 @@ class MonitorTests(AccessTestCase):
 	def test_shows_no_dialog_for_another_error(self):
 		for now in (0, 60):
 			self.now = now
-			self.monitor.update(51, {"Windows": BatteryBlockError("missing")})
+			self.monitor.update(READING, {"Windows": BatteryBlockError("missing")})
 		self.assertEqual(self.dialogs, [])
 		self.assertEqual(read_state()["vms"]["Windows"], {"state": "failed", "detail": "missing"})
 
@@ -134,7 +136,7 @@ class MonitorTests(AccessTestCase):
 		self.blocked_at(0)
 		self.blocked_at(30)
 		self.monitor.update(None, {"Windows": WnError("pmset failed")})
-		self.assertEqual(read_state()["vms"]["Windows"], {"state": "failed", "detail": "pmset failed"})
+		self.assertEqual(read_state()["vms"]["Windows"], {"state": "unread", "detail": "pmset failed"})
 		self.blocked_at(40)
 		self.blocked_at(100)
 		self.assertEqual(len(self.dialogs), 1)
@@ -151,7 +153,7 @@ class MonitorTests(AccessTestCase):
 		self.fix_running = True
 		self.assertFalse(still_needed())
 		self.fix_running = False
-		self.monitor.update(51, {"Windows": None})
+		self.monitor.update(READING, {"Windows": None})
 		self.assertFalse(still_needed())
 		show_dialog(still_needed, self.run_command, self.sleep)
 		self.assertEqual(len(self.commands), 1)
@@ -204,6 +206,7 @@ class FixTests(AccessTestCase):
 		self.monitor.start()
 		self.vm_names = ["Windows"]
 		self.error = BLOCKED
+		self.reading = READING
 		self.silent = False
 
 	def sleep(self, seconds):
@@ -212,7 +215,7 @@ class FixTests(AccessTestCase):
 			self.report()
 
 	def report(self):
-		self.monitor.update(51, dict.fromkeys(self.vm_names, self.error))
+		self.monitor.update(self.reading, dict.fromkeys(self.vm_names, self.error))
 
 	def elapsed(self):
 		return self.now - 1000
@@ -239,6 +242,30 @@ class FixTests(AccessTestCase):
 		self.assertFalse(self.run_fix())
 		self.assertLess(self.elapsed(), 60)
 		self.assertTrue(self.output.getvalue().endswith("The battery of Windows does not work: missing\n"))
+
+	def test_keeps_waiting_when_the_mac_battery_cannot_be_read(self):
+		def fail_once_then_unblock():
+			pmset_fails = 10 < self.elapsed() < 20
+			self.reading = None if pmset_fails else READING
+			self.error = WnError("pmset failed") if pmset_fails else BLOCKED
+			if self.elapsed() > 30:
+				self.error = None
+		self.on_sleep = fail_once_then_unblock
+		self.assertTrue(self.run_fix())
+		self.assertGreater(self.elapsed(), 30)
+		self.assertNotIn("pmset failed", self.output.getvalue())
+
+	def test_shows_why_the_mac_battery_cannot_be_read(self):
+		self.reading = None
+		self.error = WnError("pmset failed")
+		self.assertFalse(self.run_fix())
+		self.assertTrue(self.output.getvalue().endswith("The battery of Windows does not work: pmset failed\n"))
+
+	def test_says_that_the_mac_has_no_battery(self):
+		self.reading = NO_BATTERY
+		self.error = None
+		self.assertTrue(self.run_fix())
+		self.assertTrue(self.output.getvalue().endswith("This Mac has no battery. Windows has no battery level to show.\n"))
 
 	def test_keeps_waiting_while_the_agent_restarts(self):
 		def restart():
@@ -415,13 +442,21 @@ class FolderTests(AccessTestCase):
 
 
 class BatteryFileErrorTests(AccessTestCase):
-	def write_with(self, error):
+	def write_with(self, error, path=None):
 		with mock.patch("wn.battery_file.os.open", side_effect=error):
-			BatteryFile("/x").write(battery_reading({"present": True, "percent": 51}))
+			BatteryFile(path or default_battery_file("Windows")).write(READING)
 
 	def test_a_privacy_denial_is_a_blocked_error(self):
 		with self.assertRaises(BatteryBlockedError):
 			self.write_with(NOT_PERMITTED)
+
+	def test_a_privacy_denial_outside_utm_names_the_folder(self):
+		folder = os.path.join(self.home.name, "Documents", "vm")
+		with self.assertRaises(BatteryBlockError) as caught:
+			self.write_with(NOT_PERMITTED, os.path.join(folder, "battery.bin"))
+		self.assertNotIsInstance(caught.exception, BatteryBlockedError)
+		self.assertIn("System Settings > Privacy & Security", str(caught.exception))
+		self.assertTrue(str(caught.exception).endswith("access to {}".format(folder)))
 
 	def test_file_permissions_are_not_a_blocked_error(self):
 		with self.assertRaises(BatteryBlockError) as caught:

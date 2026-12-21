@@ -139,7 +139,7 @@ class LoopTests(unittest.TestCase):
 		def wait(seconds):
 			clock["now"] += next(sleeps, seconds)
 			return len(writes) == 3
-		run_sync_loop(lambda: {"Windows": FakeSync([])}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, monotonic=lambda: clock["now"], on_write=lambda percent, errors: writes.append(clock["now"]))
+		run_sync_loop(lambda: {"Windows": FakeSync([])}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, monotonic=lambda: clock["now"], on_write=lambda reading, errors: writes.append(clock["now"]))
 		self.assertEqual(writes, [0, 30, 60])
 
 	def test_logs_errors_and_keeps_going(self):
@@ -216,7 +216,7 @@ class LoopTests(unittest.TestCase):
 		def wait(seconds):
 			waits.append(seconds)
 			return not statuses
-		run_sync_loop(lambda: {"Windows": FakeSync([])}, read_status, io.StringIO(), wait, monotonic=lambda: 0, on_write=lambda percent, errors: rounds.append((percent, errors)))
+		run_sync_loop(lambda: {"Windows": FakeSync([])}, read_status, io.StringIO(), wait, monotonic=lambda: 0, on_write=lambda reading, errors: rounds.append((reading, errors)))
 		self.assertEqual([errors["Windows"] for _, errors in rounds], [None, failure, None])
 		self.assertIsNone(rounds[1][0])
 
@@ -229,7 +229,7 @@ class LoopTests(unittest.TestCase):
 		def wait(seconds):
 			waits.append(seconds)
 			return len(waits) == 3
-		run_sync_loop(lambda: {"Windows": sync}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, on_write=lambda percent, errors: rounds.append((percent, errors)))
+		run_sync_loop(lambda: {"Windows": sync}, lambda: DISCHARGING_STATUS, io.StringIO(), wait, 30, on_write=lambda reading, errors: rounds.append((reading, errors)))
 		self.assertEqual(waits, [5, 5, 30])
 		self.assertEqual([errors["Windows"] for _, errors in rounds], [blocked, blocked, None])
 

@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from wn.appbundle import BUNDLE_NAME, app_path, reset_app_data_permission
-from wn.battery_sync import BLOCKED_RETRY_SECONDS, WRITE_INTERVAL_SECONDS, BatteryBlockedError
+from wn.battery_sync import BLOCKED_RETRY_SECONDS, FLAG_PRESENT, WRITE_INTERVAL_SECONDS, BatteryBlockedError
 from wn.errors import WnError
 from wn.invocation import wn_command
 from wn.share_sftp import start_daemon_thread, write_private_file
@@ -25,6 +25,8 @@ FIX_LOCK_FILE = os.path.join("~", "Library", "Application Support", "wn", "batte
 WRITTEN_STATE = "written"
 BLOCKED_STATE = "blocked"
 FAILED_STATE = "failed"
+UNREAD_STATE = "unread"
+NO_BATTERY_STATE = "no battery"
 OPEN_PATH = "/usr/bin/open"
 OSASCRIPT_PATH = "/usr/bin/osascript"
 MACOS_26_DARWIN_VERSION = 25
@@ -150,18 +152,18 @@ class AccessMonitor:
 		"""Record that this agent reports, before its first file access can make macOS ask the user a question."""
 		self._write_state(None, {})
 
-	def update(self, percent, errors):
+	def update(self, reading, errors):
 		"""Take the result of one round of writes. ``errors`` maps each VM name to its exception, or None when the write worked.
 
-		``percent`` is None when the Mac's battery could not be read. No file was written then, so that says nothing about the block.
+		``reading`` is None when the Mac's battery could not be read. No file was written then, so that says nothing about the block.
 		"""
 		if any(isinstance(error, BatteryBlockedError) for error in errors.values()):
 			self._blocked()
-		elif percent is not None:
+		elif reading is not None:
 			self.blocked_since = None
 			self.dialog_started = False
 			self.dialog_answered = False
-		self._write_state(percent, errors)
+		self._write_state(reading, errors)
 
 	def _blocked(self):
 		now = self.clock()
@@ -179,11 +181,15 @@ class AccessMonitor:
 	def _dialog_needed(self):
 		return self.blocked_since is not None and not self.fix_running()
 
-	def _write_state(self, percent, errors):
+	def _write_state(self, reading, errors):
 		vms = {}
 		for name, error in errors.items():
-			if error is None:
-				vms[name] = {"state": WRITTEN_STATE, "percent": percent}
+			if reading is None:
+				vms[name] = {"state": UNREAD_STATE, "detail": str(error)}
+			elif error is None and not reading.flags & FLAG_PRESENT:
+				vms[name] = {"state": NO_BATTERY_STATE}
+			elif error is None:
+				vms[name] = {"state": WRITTEN_STATE, "percent": reading.percent}
 			else:
 				vms[name] = {"state": BLOCKED_STATE if isinstance(error, BatteryBlockedError) else FAILED_STATE, "detail": str(error)}
 		os.makedirs(os.path.dirname(state_path()), exist_ok=True)
@@ -245,7 +251,7 @@ class BatteryFix:
 	def _report(self, vm_name, state, interactive):
 		if not state:
 			self._print("The wn agent has not reported on the battery of {}. Restart it with {} agent --install".format(vm_name, wn_command()))
-		elif state["state"] == FAILED_STATE:
+		elif state["state"] in (FAILED_STATE, UNREAD_STATE):
 			self._print("The battery of {} does not work: {}".format(vm_name, state["detail"]))
 		elif state["state"] == BLOCKED_STATE and read_state().get("in_terminal"):
 			self._print("macOS is blocking the battery of {} because the wn agent runs in a terminal. Press Ctrl+C there, then run {} agent --install".format(vm_name, wn_command()))
@@ -253,14 +259,17 @@ class BatteryFix:
 			self._print("macOS is blocking the battery of {0}. If {1} is already on under Full Disk Access, run {2} agent --install to restart it. Otherwise, run {2} agent fix to try again".format(vm_name, BUNDLE_NAME, wn_command()))
 		elif state["state"] == BLOCKED_STATE:
 			self._print("macOS is blocking the battery of {}. Run {} agent fix {}".format(vm_name, wn_command(), "to try again" if interactive else "in a terminal"))
+		elif state["state"] == NO_BATTERY_STATE:
+			self._print("This Mac has no battery. {} has no battery level to show.".format(vm_name))
+			return True
 		else:
 			self._print("The battery works. {} shows {}%.".format(vm_name, state["percent"]))
 			return True
 		return False
 
 	def _unblocked(self, vm_names):
-		"""An agent that restarts has no states yet, so it does not count as unblocked."""
-		return all(state and state["state"] != BLOCKED_STATE for state in self._states(vm_names))
+		"""An agent that restarts has no states yet, and a failed reading of the Mac's battery says nothing about the block. Neither counts as unblocked."""
+		return all(state and state["state"] not in (BLOCKED_STATE, UNREAD_STATE) for state in self._states(vm_names))
 
 	def _guide(self, vm_names):
 		try:
@@ -289,7 +298,7 @@ def is_blocked(directory):
 	return False
 
 
-def _is_utm_folder(directory):
+def is_utm_folder(directory):
 	path = os.path.realpath(directory)
 	roots = [os.path.realpath(os.path.expanduser(root)) for root in (UTM_CONTAINER, UTM_GROUP_CONTAINER)]
 	return any(os.path.commonpath([path, root]) == root for root in roots)
@@ -302,7 +311,7 @@ def require_utm_folders(bundle_directory, output, interactive, run=subprocess.ru
 	"""
 	directories = [os.path.expanduser(path) for path in (bundle_directory, UTM_GROUP_CONTAINER)]
 	terminal = terminal_name()
-	if not _is_utm_folder(directories[0]) and is_blocked(directories[0]):
+	if not is_utm_folder(directories[0]) and is_blocked(directories[0]):
 		raise WnError("macOS is blocking {0} from {1}. Open {2} and give {0} access to that folder. Then run {3} setup again".format(terminal, directories[0], PRIVACY_SETTINGS_NAME, wn_command()))
 
 	def allowed():
