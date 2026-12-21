@@ -17,7 +17,7 @@ from wn.invocation import wn_command
 from wn.setup import STOPPED_STATE, open_utm, quit_utm, wait_for_vm
 from wn.share_sftp import remove_file, share_paths
 from wn.shares import REMOVE_COMMAND, shares_for_vm
-from wn.utm_config import BUNDLE_SUFFIX, CONFIG_FILE_NAME, DEFAULT_BUNDLE_DIRECTORY, bundle_uses_default_battery_file, camera_socket_file, check_battery_file, check_qmp_socket_files, default_battery_file, qmp_socket_file, rename_bundle_config
+from wn.utm_config import BUNDLE_SUFFIX, CONFIG_FILE_NAME, DEFAULT_BUNDLE_DIRECTORY, bundle_uses_default_battery_file, bundle_uses_vm_name, camera_socket_file, check_battery_file, check_qmp_socket_files, default_battery_file, qmp_socket_file, rename_bundle_config
 
 EXIT_SUCCESS = 0
 EXIT_FAILURE = 1
@@ -129,6 +129,12 @@ def _check_bundle_can_move(old, new, names):
 		raise RenameError("{} already exists. Move it away or pick another name".format(bundle_path(new)))
 
 
+def _check_moved_bundle(old, new):
+	"""Raise when nothing shows that the bundle with the new name is VM ``old``. It can be another VM that only has that name."""
+	if not _has_marker(old, new) and not bundle_uses_vm_name(bundle_path(new), old):
+		raise RenameError("cannot find the UTM bundle {}, and {} looks like a different VM. If it is the same VM, rename it back to '{}' in UTM, then try again".format(bundle_path(old), bundle_path(new), old))
+
+
 def _check_no_leftover_files(old, new, settings, moved):
 	"""Raise when a file already has the new name. When the bundle has the new name too, the message must not suggest wn delete, because that would delete the VM."""
 	if moved:
@@ -141,7 +147,7 @@ def _check_no_leftover_files(old, new, settings, moved):
 
 
 def check_rename(old, new, config, machines):
-	"""Raise when VM ``old`` cannot be renamed to ``new``. ``machines`` holds ``(uuid, state, name)`` for every VM in UTM. A bundle that already has the new name is accepted, because a failed run or a rename in UTM moved it, unless UTM lists both names, which means they are two VMs. Other files with the new name are accepted only when the bundle has the marker of a failed run."""
+	"""Raise when VM ``old`` cannot be renamed to ``new``. ``machines`` holds ``(uuid, state, name)`` for every VM in UTM. A bundle that already has the new name is accepted, because a failed run or a rename in UTM moved it, unless UTM lists both names or nothing in the bundle uses the old name, which means they are two VMs. Other files with the new name are accepted only when the bundle has the marker of a failed run."""
 	check_vm_name(new)
 	check_qmp_socket_files(new)
 	if old not in config.vms:
@@ -155,7 +161,9 @@ def check_rename(old, new, config, machines):
 	_check_settings(old, new, config)
 	names = {name for _, _, name in machines}
 	moved = not exists_exactly(bundle_path(old)) and exists_exactly(bundle_path(new)) and not {old, new} <= names
-	if not moved:
+	if moved:
+		_check_moved_bundle(old, new)
+	else:
 		_check_bundle_can_move(old, new, names)
 	if not (moved and _has_marker(old, new)):
 		_check_no_leftover_files(old, new, settings, moved)

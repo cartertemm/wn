@@ -3,6 +3,7 @@ import io
 import json
 import os
 import plistlib
+import shutil
 import unicodedata
 import unittest
 from unittest import mock
@@ -60,6 +61,14 @@ class RenameTestCase(unittest.TestCase):
 	def bundle_vm_name(self, name):
 		with open(os.path.join(bundle_path(name), "config.plist"), "rb") as plist_file:
 			return plistlib.load(plist_file)["Information"]["Name"]
+
+	def set_bundle_vm_name(self, bundle_name, vm_name):
+		path = os.path.join(bundle_path(bundle_name), "config.plist")
+		with open(path, "rb") as plist_file:
+			config = plistlib.load(plist_file)
+		config["Information"]["Name"] = vm_name
+		with open(path, "wb") as plist_file:
+			plistlib.dump(config, plist_file)
 
 	def config_values(self):
 		return json.loads(read(config_path()))
@@ -213,6 +222,20 @@ class CheckRenameTests(RenameTestCase):
 			with self.subTest(name=name):
 				self.machines = [("U1", "stopped", name)]
 				self.check()
+
+	def test_refuses_another_vm_that_has_the_new_name(self):
+		shutil.rmtree(bundle_path("Windows"))
+		self.write_bundle("Work")
+		for machines in ([("U3", "stopped", "Work")], [("U1", "stopped", "Windows")], []):
+			with self.subTest(machines=machines):
+				self.machines = machines
+				self.assert_refused("looks like a different VM")
+
+	def test_a_rename_in_utm_that_changed_the_name_in_the_bundle_is_accepted(self):
+		os.rename(bundle_path("Windows"), bundle_path("Work"))
+		self.set_bundle_vm_name("Work", "Work")
+		self.machines = [("U1", "stopped", "Work")]
+		self.check()
 
 	def test_refuses_two_vms_that_look_like_a_resumed_run(self):
 		os.rename(bundle_path("Windows"), bundle_path("Work"))

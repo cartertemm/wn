@@ -500,6 +500,20 @@ def bundle_uses_default_battery_file(bundle_path, vm_name):
 	return result["uses"]
 
 
+def bundle_uses_vm_name(bundle_path, vm_name):
+	"""Return True when the bundle's config.plist has the VM name ``vm_name``, or its AdditionalArguments use a socket or the default battery file of ``vm_name``. Raise UTMConfigError when the bundle is not a QEMU VM."""
+	patterns = [_file_name_pattern(name) for name in _name_bound_files(vm_name, battery_file=True)]
+	result = {}
+
+	def read_names(config):
+		arguments = config["QEMU"].get("AdditionalArguments", [])
+		result["uses"] = config["Information"]["Name"] == vm_name or any(re.search(pattern, argument) for pattern in patterns for argument in arguments)
+		return False
+
+	_edit_config(bundle_path, read_names)
+	return result["uses"]
+
+
 def rename_bundle_config(bundle_path, old, new, rename_battery_file=True):
 	"""Set the VM name in the bundle's config.plist to ``new``, and point the QMP sockets and the camera socket in AdditionalArguments at the names for ``new``. With ``rename_battery_file``, the default battery file moves to the name for ``new`` too. The file is not written when it already uses ``new``."""
 	pairs = list(zip(_name_bound_files(old, rename_battery_file), _name_bound_files(new, rename_battery_file)))
