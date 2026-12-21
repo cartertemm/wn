@@ -55,7 +55,7 @@ class MonitorTests(AccessTestCase):
 		self.monitor = self.new_monitor()
 
 	def new_monitor(self):
-		return AccessMonitor(lambda: self.fix_running, dialog="dialog", clock=self.clock, start_thread=self.dialogs.append)
+		return AccessMonitor(lambda: self.fix_running, dialog=self.dialogs.append, clock=self.clock, start_thread=lambda target: target())
 
 	def blocked_at(self, now, monitor=None):
 		self.now = now
@@ -67,7 +67,7 @@ class MonitorTests(AccessTestCase):
 		self.assertEqual(self.dialogs, [])
 		self.blocked_at(30)
 		self.blocked_at(90)
-		self.assertEqual(self.dialogs, ["dialog"])
+		self.assertEqual(len(self.dialogs), 1)
 
 	def test_shows_no_second_dialog_after_the_agent_restarts(self):
 		self.blocked_at(0)
@@ -99,12 +99,25 @@ class MonitorTests(AccessTestCase):
 		self.assertEqual(read_state()["vms"]["Windows"], {"state": "failed", "detail": "missing"})
 
 	def test_dialog_opens_settings_after_clearing_the_old_choice(self):
-		show_dialog(self.run_command, self.sleep)
+		show_dialog(lambda: True, self.run_command, self.sleep)
 		self.assertEqual(self.commands[1:], [RESET, OPEN])
+
+	def test_an_old_dialog_does_not_clear_access_that_works(self):
+		self.blocked_at(0)
+		self.blocked_at(30)
+		still_needed = self.dialogs[0]
+		self.assertTrue(still_needed())
+		self.fix_running = True
+		self.assertFalse(still_needed())
+		self.fix_running = False
+		self.monitor.update(51, {"Windows": None})
+		self.assertFalse(still_needed())
+		show_dialog(still_needed, self.run_command, self.sleep)
+		self.assertEqual(len(self.commands), 1)
 
 	def test_not_now_changes_nothing(self):
 		run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="User canceled."))
-		show_dialog(run, self.sleep)
+		show_dialog(lambda: True, run, self.sleep)
 		run.assert_called_once()
 
 	def test_dialog_script_compiles(self):
