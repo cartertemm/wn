@@ -311,6 +311,18 @@ def remove_vm_settings(name, path=None):
 	update_config_file(update, path)
 
 
+def rename_vm_settings(old, new, path=None):
+	"""Rename VM ``old`` to ``new`` in vms, in its shares, and in default_vm. The entry keeps its settings and its place in vms."""
+	path = path or config_path()
+	current = _current_values(path)
+	update = {"vms": {new if name == old else name: entry for name, entry in (current.get("vms") or {}).items()}}
+	if "shares" in current:
+		update["shares"] = [dict(item, vm=new) if isinstance(item, dict) and item.get("vm") == old else item for item in current["shares"]]
+	if current.get("default_vm") == old:
+		update["default_vm"] = new
+	update_config_file(update, path)
+
+
 def agent_has_work(config):
 	"""Return True when a VM in the config has battery_sync, camera, or clipboard on, or has shares, or the key map is not empty, so the agent has something to serve."""
 	if config.keymap:
