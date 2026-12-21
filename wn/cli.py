@@ -9,7 +9,7 @@ import shlex
 import sys
 import time
 
-from wn import __version__, agent, keygrab, mouse, vm_delete
+from wn import __version__, agent, keygrab, mouse, vm_delete, vm_rename
 from wn.apps import APP_NAMES, APPS, DEFAULT_APP_NAMES, apps_named, check_replacements, screen_readers
 from wn.backend import create_backend
 from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
@@ -119,6 +119,10 @@ def build_parser():
 	scope.add_argument("--all", action="store_true", help="delete every VM in the config, the wn agent, the folder {} with the download cache, the share files, and wn-agent.app, and the config file. Takes no NAME or --vm".format(SUPPORT_DIRECTORY))
 	scope.add_argument("--cache", action="store_true", help="delete only the download cache {}. Takes no NAME or --vm".format(DEFAULT_DOWNLOADS_DIR))
 	delete.set_defaults(delete_parser=delete)
+	rename = subcommands.add_parser("rename", help="rename a VM in UTM and in wn. Stop every VM first",
+		description="Rename the VM in UTM, its files on the Mac, and its settings, shares, and default VM setting in the config. UTM restarts, so every VM must be stopped first. The Windows computer name stays the same.")
+	rename.add_argument("old", metavar="OLD", help="the name of the VM now")
+	rename.add_argument("new", metavar="NEW", help="the new name")
 	subcommands.add_parser("ip", parents=[vm_option, vm_name], help="print the guest IP address")
 	subcommands.add_parser("list", help="list the VMs and show the default VM")
 	default = subcommands.add_parser("default", help="show the default VM, or make NAME the default VM")
@@ -1120,11 +1124,19 @@ def _confirm_and_delete(context, items, subject):
 	return vm_delete.run_delete(items, context.stdout, context.stderr)
 
 
+def run_rename(context):
+	old, new = context.arguments.old, context.arguments.new
+	vm_rename.check_rename(old, new, context.config, context.backend_for(old).machines())
+	steps = vm_rename.plan_rename(old, new, context.config.vm(old), context.backend_for(new))
+	return vm_rename.run_rename(steps, old, new, context.stdout, context.stderr)
+
+
 COMMANDS = {
 	"start": run_start,
 	"stop": run_stop,
 	"status": run_status,
 	"delete": run_delete,
+	"rename": run_rename,
 	"ip": run_ip,
 	"list": run_list,
 	"default": run_default,
