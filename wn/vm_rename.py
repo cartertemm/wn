@@ -9,12 +9,13 @@ import shlex
 import unicodedata
 from typing import Callable
 
+from wn.backends.utm import STOPPED_STATE
 from wn.battery_file import battery_file_path
 from wn.clipboard import secret_path
 from wn.config import check_vm_name, check_vm_name_case, config_path, rename_vm_settings, vm_names
 from wn.errors import WnError
 from wn.invocation import wn_command
-from wn.setup import STOPPED_STATE, open_utm, quit_utm, wait_for_vm
+from wn.setup import open_utm, quit_utm, wait_for_vm
 from wn.share_sftp import remove_file, share_paths
 from wn.shares import REMOVE_COMMAND, shares_for_vm
 from wn.utm_config import BUNDLE_SUFFIX, CONFIG_FILE_NAME, DEFAULT_BUNDLE_DIRECTORY, bundle_uses_default_battery_file, bundle_uses_vm_name, camera_socket_file, check_battery_file, check_qmp_socket_files, default_battery_file, qmp_socket_file, rename_bundle_config

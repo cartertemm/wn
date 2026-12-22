@@ -12,13 +12,18 @@ LIST_HEADER_PREFIX = "UUID"
 LIST_COLUMN_COUNT = 3
 VM_NOT_FOUND_MESSAGE = "Error: Virtual machine not found."
 UTMCTL_TIMEOUT_SECONDS = 30
+STOPPED_STATE = "stopped"
+STARTING_STATE = "starting"
+RUNNING_STATE = "running"
+PAUSED_STATE = "paused"
+RESUMING_STATE = "resuming"
 UTM_STATES = {
-	"stopped": "stopped",
-	"starting": "starting",
-	"started": "running",
+	"stopped": STOPPED_STATE,
+	"starting": STARTING_STATE,
+	"started": RUNNING_STATE,
 	"pausing": "pausing",
-	"paused": "paused",
-	"resuming": "resuming",
+	"paused": PAUSED_STATE,
+	"resuming": RESUMING_STATE,
 	"stopping": "stopping",
 }
 

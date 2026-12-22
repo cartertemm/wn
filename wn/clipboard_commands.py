@@ -5,7 +5,7 @@ import os
 import time
 
 from wn.agent import LOG_PATH, clipboard_line, start_stopped_agent
-from wn.backends.utm import UnknownVMError, UTMCtlError
+from wn.backends.utm import RUNNING_STATE, UnknownVMError, UTMCtlError
 from wn.clipboard import (
 	CLIPBOARD_COMMAND,
 	CONNECTED_STATE,
@@ -20,7 +20,7 @@ from wn.config import load_config, remove_vm_setting, update_vm_settings, vm_hin
 from wn.guest_runner import GuestError, GuestRunner
 from wn.invocation import wn_command
 from wn.setup import install_agent
-from wn.share_commands import GUEST_AGENT_DOWN_MESSAGE, RUNNING_STATE, agent_is_installed, agent_is_running
+from wn.share_commands import GUEST_AGENT_DOWN_MESSAGE, agent_is_installed, agent_is_running
 from wn.share_sftp import host_address_present, seconds_since
 from wn.shares import HOST_ADDRESS
 

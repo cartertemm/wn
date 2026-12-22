@@ -12,7 +12,7 @@ import time
 from wn import __version__, agent, keygrab, mouse, vm_delete, vm_rename
 from wn.apps import APP_NAMES, APPS, DEFAULT_APP_NAMES, apps_named, check_replacements, screen_readers
 from wn.backend import create_backend
-from wn.backends.utm import DEFAULT_VM_NAME, DuplicateVMError, UnknownVMError
+from wn.backends.utm import DEFAULT_VM_NAME, PAUSED_STATE, RESUMING_STATE, RUNNING_STATE, STARTING_STATE, STOPPED_STATE, DuplicateVMError, UnknownVMError
 from wn.battery_access import require_utm_folders
 from wn.battery_file import BatteryFile, battery_file_path, prepare_battery_file
 from wn.battery_sync import run_battery_command
@@ -28,8 +28,8 @@ from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, se
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
-from wn.share_commands import RUNNING_STATE, ShareCommands
+from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
+from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
 from wn.unattend import DEFAULT_EDITION, EDITIONS, PRIVACY_SETTING_NAMES, PRIVACY_SETTINGS, privacy_label
@@ -61,8 +61,7 @@ DEFAULT_SCROLL_COUNT = 1
 DEFAULT_STOP_TIMEOUT_SECONDS = 120
 STOP_POLL_SECONDS = 2
 FORCE_STOP_TIMEOUT_SECONDS = 10
-ALREADY_RUNNING_STATES = (RUNNING_STATE, "starting", "resuming")
-PAUSED_STATE = "paused"
+ALREADY_RUNNING_STATES = (RUNNING_STATE, STARTING_STATE, RESUMING_STATE)
 WAKE_DISPLAY_KEY = "shift"
 WAKE_DISPLAY_SECONDS = 2
 DISPLAY_ON = "on"

@@ -12,7 +12,7 @@ import time
 
 from wn.agent import LOG_PATH, foreground_pid, launch_agent_path, launchd_state, start_stopped_agent
 from wn.backend import BackendError
-from wn.backends.utm import UnknownVMError, UTMCtlError, UTMCtlMissingError
+from wn.backends.utm import RUNNING_STATE, UnknownVMError, UTMCtlError, UTMCtlMissingError
 from wn.config import REMOVE_SETTING, agent_has_work, load_config, resolve_vm_name, update_config_file, vm_hint
 from wn.downloads import RCLONE_WINDOWS_BINARY, WINFSP_SOURCE, fetch_share_tools
 from wn.errors import WnError
@@ -82,7 +82,6 @@ FETCH_TIMEOUT_SECONDS = 300
 WINFSP_INSTALL_TIMEOUT_SECONDS = 120
 WRITE_BACK_SECONDS = 5
 RESTART_NEEDED_EXIT_CODE = 3010
-RUNNING_STATE = "running"
 MOUNTED_STATE = "mounted"
 REMOVING_STATE = "removing"
 BLOCKED_STATE = "blocked"

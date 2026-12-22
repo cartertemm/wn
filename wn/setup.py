@@ -12,7 +12,7 @@ from typing import Optional, Tuple
 
 from wn.agent import LOG_PATH, REPOSITORY_DIRECTORY, install_launch_agent, launch_agent_path
 from wn.apps import DEFAULT_APP_NAMES, apps_named
-from wn.backends.utm import UTMBackend, UTMCtlError
+from wn.backends.utm import STOPPED_STATE, UTMBackend, UTMCtlError
 from wn.battery_file import prepare_battery_file
 from wn.config import agent_has_work, check_vm_name, check_vm_name_case, config_path, load_config, update_config_file, update_vm_settings, vm_hint
 from wn.downloads import BYTES_PER_GB, CACHE_FILE_NAME, DEFAULT_DOWNLOADS_DIR, WINDOWS_ROLE, fetch_all, verified_roles
@@ -46,7 +46,6 @@ WINDOWS_ISO_IMAGE = "windows11-arm64.iso"
 PAYLOAD_IMAGE = "wnsetup.iso"
 DISK_IMAGE = DEFAULT_OPTIONS["disk_image"]
 CAPS_LOCK_TARGET = "kp_0"
-STOPPED_STATE = "stopped"
 DEFAULT_DISK_GIB = 64
 # Measured peak near 40 GB with Microsoft's ISO: an 8.1 GB download cache, the 8.5 GB ISO copy, and the disk image during install.
 MICROSOFT_ISO_SPACE_BYTES = 8 * BYTES_PER_GB
