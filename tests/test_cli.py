@@ -14,14 +14,15 @@ from unittest import mock
 
 from fake_keygrab_helper import read_log, write_fake_helper
 from fake_qmp_server import FakeQMPServer, error_reply, reply
-from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, pin_wn_command, share_item, short_temporary_directory, write_config, write_one_vm_config
+from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClient, ShowError, fake_terminal_menu, pin_wn_command, share_item, short_temporary_directory, unused_port, write_config, write_one_vm_config
 from wn.agent import launch_agent_path, pid_file_path
 from wn.apps import APP_NAMES, APPS, apps_named
 from wn.backends.utm import DuplicateVMError
 from wn.cli import main
+from wn.config import config_path
 from wn.errors import WnError
 from wn.keys import combo_to_input_events
-from wn.qmp import QMPConnectionError
+from wn.qmp import QMPConnectionError, qmp_client_for
 from wn.shares import FIRST_PORT
 from wn.unattend import EDITIONS as EDITION_TABLE
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
@@ -806,6 +807,85 @@ class GrabCommandTests(CLITestCase):
 		_, stdout, _ = self.run_cli("grab", "--dry-run")
 		self.assertIn('"meta_r"', stdout)
 		self.assertNotIn('"meta_l"', stdout)
+
+
+class UnreachableQMPTests(CLITestCase):
+	"""The commands that use QMP, with the real QMP client and no socket at the address."""
+
+	def setUp(self):
+		super().setUp()
+		self.helper_path, self.helper_log = write_fake_helper(self.home.name, GRAB_LINES)
+		self.screenshot_path = os.path.join(self.home.name, "screen.png")
+		self.commands = (("key", "ctrl+a"), ("type", "hi"), ("mouse", "click"), ("screenshot", self.screenshot_path), ("grab",))
+		self.write_vms("Windows")
+
+	def write_vms(self, default, **settings):
+		write_config(self.home.name, {"default_vm": default, "vms": {"Home": {}, "Windows": settings}, "keygrab_binary": self.helper_path})
+
+	def run_cli(self, *argv):
+		stdout = io.StringIO()
+		stderr = io.StringIO()
+		exit_code = main(list(argv), backend_factory=self.backends, qmp_client_factory=qmp_client_for, stdout=stdout, stderr=stderr)
+		return exit_code, stdout.getvalue(), stderr.getvalue()
+
+	def assert_each_command_fails(self, message, *options):
+		for command in self.commands:
+			with self.subTest(command=command):
+				self.backend.calls = []
+				address = self.backend.session_socket_path if command[0] == "grab" else self.backend.socket_path
+				details = "cannot connect to QMP socket {}: [Errno 2] No such file or directory".format(address)
+				self.assertEqual(self.run_cli(*command, *options), (1, "", "wn: error: {}\n".format(message.format(details=details))))
+				self.assertEqual(self.backend.calls.count(("status",)), 1)
+		self.assertFalse(os.path.exists(self.screenshot_path))
+		self.assertFalse(os.path.exists(self.helper_log))
+
+	def test_stopped(self):
+		self.backend.state = "stopped"
+		self.assert_each_command_fails("Windows is stopped. Start it with wn start")
+
+	def test_paused(self):
+		self.backend.state = "paused"
+		self.assert_each_command_fails("Windows is paused. Resume it with wn start")
+
+	def test_starting(self):
+		self.backend.state = "starting"
+		self.assert_each_command_fails("Windows is starting, and wn cannot reach its control socket. Try again in a few seconds. Details: {details}")
+
+	def test_running(self):
+		self.assert_each_command_fails("Windows is running, but wn cannot reach its control socket. If wn did not create this VM, it has no control socket yet. To add one, run wn stop, run wn update-vm-args --qmp, quit UTM and open it again, then run wn start. Details: {details}")
+
+	def test_hints_name_a_vm_that_is_not_the_default(self):
+		self.write_vms("Home")
+		for state, message in (
+			("stopped", "Windows is stopped. Start it with wn start Windows"),
+			("paused", "Windows is paused. Resume it with wn start Windows"),
+			("running", "Windows is running, but wn cannot reach its control socket. If wn did not create this VM, it has no control socket yet. To add one, run wn stop Windows, run wn update-vm-args --vm Windows --qmp, quit UTM and open it again, then run wn start Windows. Details: {details}"),
+		):
+			with self.subTest(state=state):
+				self.backend.state = state
+				self.assert_each_command_fails(message, "--vm", "Windows")
+
+	def test_configured_address(self):
+		for address, reason in (("/no/such.sock", "[Errno 2] No such file or directory"), ("tcp:127.0.0.1:{}".format(unused_port()), "[Errno 61] Connection refused")):
+			self.write_vms("Windows", qmp_socket=address)
+			for state, message in (
+				("stopped", "Windows is stopped. Start it with wn start"),
+				("running", "Windows is running, but wn cannot reach its control socket. Check the qmp_socket setting of Windows in {}, or remove it to use the default socket. Details: cannot connect to QMP socket {}: {}".format(config_path(), address, reason)),
+			):
+				with self.subTest(address=address, state=state):
+					self.backend.state = state
+					self.assertEqual(self.run_cli("key", "a"), (1, "", "wn: error: {}\n".format(message)))
+
+	def test_status_error_is_shown(self):
+		self.backend.in_utm = False
+		self.assert_each_command_fails("UTM has no VM named 'Windows'")
+
+	def test_dry_run_does_not_ask_for_the_state(self):
+		self.backend.state = "stopped"
+		for command in (("key", "a"), ("type", "a"), ("mouse", "click"), ("grab",)):
+			with self.subTest(command=command):
+				self.assertEqual(self.run_cli(*command, "--dry-run")[0], 0)
+		self.assertEqual(self.backend.calls, [])
 
 
 OLD_ARGUMENTS = ["-qmp", "tcp:127.0.0.1:4444,server=on,wait=off", "-audiodev", "coreaudio,id=ca0,out.buffer-length=20000", "-device", "intel-hda", "-device", "hda-output,audiodev=ca0"]

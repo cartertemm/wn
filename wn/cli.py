@@ -1,6 +1,7 @@
 """Command line interface for wn."""
 
 import argparse
+import contextlib
 import difflib
 import getpass
 import json
@@ -26,7 +27,7 @@ from wn.keymap import apply_to_keycode_table
 from wn.keymap_commands import KEYMAP_COMMAND, list_keys, list_mappings, set_mapping, unset_mapping
 from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, send_input_steps
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
-from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
+from wn.qmp import QMPConnectionError, QMPError, QMPUnreachableError, qmp_client_for
 from wn.screendump import save_screenshot
 from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
@@ -483,12 +484,38 @@ def run_ip(context):
 	context.print(address)
 
 
+def _unreachable_vm_error(context, error):
+	status = context.backend.status()
+	hint = vm_hint(context.config, context.vm_name)
+	if status.state == STOPPED_STATE:
+		return WnError("{} is stopped. Start it with {} start{}".format(status.name, wn_command(), hint))
+	if status.state == PAUSED_STATE:
+		return WnError("{} is paused. Resume it with {} start{}".format(status.name, wn_command(), hint))
+	if status.state != RUNNING_STATE:
+		return WnError("{} is {}, and wn cannot reach its control socket. Try again in a few seconds. Details: {}".format(status.name, status.state, error))
+	if context.vm.qmp_socket:
+		next_step = "Check the qmp_socket setting of {} in {}, or remove it to use the default socket".format(context.vm_name, config_path())
+	else:
+		next_step = "If wn did not create this VM, it has no control socket yet. To add one, run {wn} stop{0}, run {wn} update-vm-args{1} --qmp, quit UTM and open it again, then run {wn} start{0}".format(hint, vm_hint(context.config, context.vm_name, option=True), wn=wn_command())
+	return WnError("{} is running, but wn cannot reach its control socket. {}. Details: {}".format(status.name, next_step, error))
+
+
+@contextlib.contextmanager
+def _qmp_client(context, session=False):
+	"""Connect to the VM's QMP socket. When nothing answers there, raise an error that gives the VM state and the next step."""
+	try:
+		with context.connect_qmp(session=session) as client:
+			yield client
+	except QMPUnreachableError as error:
+		raise _unreachable_vm_error(context, error) from None
+
+
 def _send_or_print_steps(context, steps):
 	if context.arguments.dry_run:
 		for arguments, _ in steps:
 			context.print(json.dumps({"execute": INPUT_SEND_EVENT, "arguments": arguments}))
 		return
-	with context.connect_qmp() as client:
+	with _qmp_client(context) as client:
 		send_input_steps(client, steps)
 
 
@@ -529,7 +556,7 @@ def run_mouse(context):
 
 
 def run_screenshot(context):
-	with context.connect_qmp() as client:
+	with _qmp_client(context) as client:
 		path = save_screenshot(client, os.path.abspath(context.arguments.output))
 	context.print(path)
 
@@ -561,7 +588,7 @@ def run_grab(context):
 	if context.arguments.dry_run:
 		_grab_with(context, DryRunQMPClient(context.print))
 		return
-	with context.connect_qmp(session=True) as client:
+	with _qmp_client(context, session=True) as client:
 		_grab_with(context, client)
 
 

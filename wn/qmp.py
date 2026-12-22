@@ -13,6 +13,10 @@ class QMPConnectionError(WnError):
 	"""Raised when the QMP socket cannot be reached or closes early."""
 
 
+class QMPUnreachableError(QMPConnectionError):
+	"""Raised when nothing accepts a connection at the QMP address."""
+
+
 class QMPError(WnError):
 	"""Raised when QEMU answers a command with an error."""
 
@@ -48,7 +52,7 @@ class QMPClient:
 		try:
 			self._socket = self._create_socket()
 		except OSError as error:
-			raise QMPConnectionError("cannot connect to QMP socket {}: {}".format(self.socket_path, error)) from None
+			raise QMPUnreachableError("cannot connect to QMP socket {}: {}".format(self.socket_path, error)) from None
 		self._stream = self._socket.makefile("rwb")
 		self._handshake()
 
