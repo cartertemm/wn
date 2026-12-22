@@ -214,6 +214,7 @@ class Installer:
 		downloads = self.fetch(self.options.downloads_dir, apps=apps_named(self.options.software), report=self.report,
 			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso)
 		self.create_bundle(downloads)
+		self.register_vm()
 		self.report("Restarting UTM so it finds the new VM")
 		self.restart_utm_and_wait()
 		self.report("Starting the VM. Windows Setup runs on its own from here")
@@ -225,7 +226,6 @@ class Installer:
 		else:
 			self.finish_bundle(display=None)
 		address = self.wait_for_ip()
-		self.register_vm()
 		self.update_agent()
 		self.print_summary(address)
 		return address

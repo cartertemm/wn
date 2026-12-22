@@ -451,6 +451,16 @@ class RunTests(InstallerTestCase):
 		self.assertEqual(self.config_values(), {"default_vm": "Home", "vms": {"Home": {}, "Windows": {"camera": True, "battery_sync": True}}})
 		self.assertNotIn("Warning", self.output.getvalue())
 
+	def test_vm_is_registered_when_the_install_wait_is_interrupted(self):
+		with mock.patch("wn.setup.Installer.wait_for_install", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+			self.installer().run()
+		self.assertEqual(self.config_values()["vms"], {"Windows": {"camera": True, "battery_sync": True}})
+
+	def test_vm_is_not_registered_when_the_bundle_is_not_created(self):
+		with mock.patch("wn.setup.create_empty_qcow2", side_effect=OSError("disk full")), self.assertRaises(SetupError):
+			self.installer().run()
+		self.assertFalse(os.path.exists(os.path.join(self.directory.name, ".config", "wn", "config.json")))
+
 	def test_progress_lines_have_elapsed_time(self):
 		self.installer().run()
 		lines = [line for line in self.output.getvalue().splitlines() if line.startswith("[")]
