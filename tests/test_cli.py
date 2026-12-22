@@ -123,12 +123,24 @@ class CLITestCase(unittest.TestCase):
 
 class LifecycleCommandTests(CLITestCase):
 	def test_start(self):
-		self.assertEqual(self.run_cli("start")[0], 0)
-		self.assertEqual(self.backend.calls, [("start",)])
+		for state in ("stopped", "paused"):
+			with self.subTest(state=state):
+				self.backend.calls = []
+				self.backend.state = state
+				self.assertEqual(self.run_cli("start"), (0, "", ""))
+				self.assertEqual(self.backend.calls, [("status",), ("start",)])
+
+	def test_start_when_already_running(self):
+		for state in ("running", "starting", "resuming"):
+			with self.subTest(state=state):
+				self.backend.calls = []
+				self.backend.state = state
+				self.assertEqual(self.run_cli("start"), (0, "Windows: already running\n", ""))
+				self.assertEqual(self.backend.calls, [("status",)])
 
 	def test_stop(self):
 		self.run_cli("stop")
-		self.assertEqual(self.backend.calls, [("qmp_socket_path", False), ("stop", False), ("status",)])
+		self.assertEqual(self.backend.calls, [("status",), ("qmp_socket_path", False), ("stop", False), ("status",)])
 
 	def test_stop_presses_shift_first_so_the_display_is_on(self):
 		with mock.patch("wn.cli.time.sleep") as sleep:
@@ -144,48 +156,59 @@ class LifecycleCommandTests(CLITestCase):
 		exit_code = main(["stop"], backend_factory=self.backends, qmp_client_factory=unreachable, stdout=io.StringIO(), stderr=stderr)
 		self.assertEqual(exit_code, 0)
 		self.assertIn("wn: warning: cannot wake the display", stderr.getvalue())
-		self.assertEqual(self.backend.calls, [("qmp_socket_path", False), ("stop", False), ("status",)])
+		self.assertEqual(self.backend.calls, [("status",), ("qmp_socket_path", False), ("stop", False), ("status",)])
+
+	def test_stop_when_already_stopped(self):
+		for options in ((), ("--no-wait",), ("--timeout", "10"), ("--force-after-timeout",), ("--force",), ("--force", "--yes")):
+			with self.subTest(options=options):
+				self.backend.calls = []
+				self.backend.state = "stopped"
+				self.assertEqual(self.run_cli("stop", *options, stdin=io.StringIO()), (0, "Windows: already stopped\n", ""))
+				self.assertEqual(self.backend.calls, [("status",)])
+				self.assertEqual(self.qmp_log, [])
 
 	def test_stop_no_wait(self):
 		exit_code, stdout, _ = self.run_cli("stop", "--no-wait")
 		self.assertEqual(exit_code, 0)
 		self.assertEqual(stdout, "Windows: shutdown requested\n")
-		self.assertEqual(self.backend.calls, [("qmp_socket_path", False), ("stop", False)])
+		self.assertEqual(self.backend.calls, [("status",), ("qmp_socket_path", False), ("stop", False)])
 
 	def test_stop_force(self):
 		self.run_cli("stop", "--force", "--yes")
-		self.assertEqual(self.backend.calls, [("stop", True)])
+		self.assertEqual(self.backend.calls, [("status",), ("stop", True)])
 		self.assertEqual(self.qmp_log, [])
 
 	def test_stop_force_asks_first(self):
 		for answer in ("y\n", "yes\n", "YES\n"):
 			with self.subTest(answer=answer):
 				self.backend.calls = []
+				self.backend.state = "running"
 				exit_code, stdout, _ = self.run_cli("stop", "--force", stdin=TerminalInput(answer))
 				self.assertEqual(exit_code, 0)
 				self.assertEqual(stdout, "Power off Windows without shutting it down? Unsaved work is lost. [y/N]: ")
-				self.assertEqual(self.backend.calls, [("stop", True)])
+				self.assertEqual(self.backend.calls, [("status",), ("stop", True)])
 
 	def test_stop_force_declined(self):
 		for answer in ("n\n", "\n", "maybe\n"):
 			with self.subTest(answer=answer):
+				self.backend.calls = []
 				exit_code, stdout, _ = self.run_cli("stop", "--force", stdin=TerminalInput(answer))
 				self.assertEqual(exit_code, 1)
 				self.assertEqual(stdout, "Power off Windows without shutting it down? Unsaved work is lost. [y/N]: Windows: not powered off\n")
-				self.assertEqual(self.backend.calls, [])
+				self.assertEqual(self.backend.calls, [("status",)])
 
 	def test_stop_force_without_terminal_needs_yes(self):
 		exit_code, stdout, stderr = self.run_cli("stop", "--force", stdin=io.StringIO("y\n"))
 		self.assertEqual(exit_code, 1)
 		self.assertEqual(stdout, "")
 		self.assertIn("Add --yes", stderr)
-		self.assertEqual(self.backend.calls, [])
+		self.assertEqual(self.backend.calls, [("status",)])
 
 	def test_stop_force_yes_does_not_ask(self):
 		exit_code, stdout, _ = self.run_cli("stop", "--force", "--yes", stdin=TerminalInput(""))
 		self.assertEqual(exit_code, 0)
 		self.assertEqual(stdout, "")
-		self.assertEqual(self.backend.calls, [("stop", True)])
+		self.assertEqual(self.backend.calls, [("status",), ("stop", True)])
 
 	def test_status(self):
 		exit_code, stdout, _ = self.run_cli("status")
@@ -395,6 +418,39 @@ class StopCommandTests(CLITestCase):
 	def vm_state(self):
 		with open(self.state_path) as state_file:
 			return json.load(state_file)["vms"][0]
+
+	def vm_commands(self):
+		with open(self.state_path) as state_file:
+			return [call[0] for call in json.load(state_file)["calls"]]
+
+	def test_start_a_running_vm(self):
+		self.write_vm(status="started")
+		self.assertEqual(self.run_real_cli("start"), (0, "Windows: already running\n", ""))
+		self.assertEqual(self.vm_commands(), ["list"])
+
+	def test_stop_a_stopped_vm(self):
+		self.write_vm(status="stopped")
+		self.assertEqual(self.run_real_cli("stop"), (0, "Windows: already stopped\n", ""))
+		self.assertEqual(self.vm_commands(), ["list"])
+
+	def test_stop_a_paused_vm(self):
+		write_config(self.home.name, {"utmctl_path": os.path.join(self.home.name, "utmctl"), "default_vm": "Home", "vms": {"Home": {}, "Windows": {}}})
+		self.write_vm(status="paused")
+		for options in ((), ("--no-wait",), ("--force-after-timeout",)):
+			with self.subTest(options=options):
+				self.assertEqual(self.run_real_cli("stop", "Windows", *options), (1, "", "wn: error: Windows is paused, and a paused VM cannot shut down. Run wn start Windows to resume it and then wn stop Windows, or run wn stop Windows --force to power off now\n"))
+				self.assertNotIn("stop", self.vm_commands())
+
+	def test_force_powers_off_a_paused_vm(self):
+		self.write_vm(status="paused")
+		self.assertEqual(self.run_real_cli("stop", "--force", "--yes"), (0, "", ""))
+		self.assertEqual(self.vm_state()["last_stop_flags"], ["--force"])
+
+	def test_vm_unknown_to_utm(self):
+		self.write_vm(name="Other")
+		for argv in (("start",), ("stop",), ("stop", "--force", "--yes")):
+			with self.subTest(argv=argv):
+				self.assertEqual(self.run_real_cli(*argv), (1, "", "wn: error: UTM has no VM named 'Windows'. Known VMs: Other\n"))
 
 	def test_waits_until_windows_has_stopped(self):
 		self.write_vm(status="started", request_stop_lists=3)
@@ -1473,15 +1529,19 @@ class VMResolutionTests(CLITestCase):
 
 	def test_vm_option_and_bare_name_pick_the_vm(self):
 		self.two_vms()
-		self.assertEqual(self.run_cli("start", "--vm", "Work")[0], 0)
-		self.assertEqual(self.run_cli("start", "Work")[0], 0)
-		self.assertEqual(self.backends["Work"].calls, [("start",), ("start",)])
+		for argv in (("start", "--vm", "Work"), ("start", "Work")):
+			with self.subTest(argv=argv):
+				self.backends["Work"].calls = []
+				self.backends["Work"].state = "stopped"
+				self.assertEqual(self.run_cli(*argv)[0], 0)
+				self.assertEqual(self.backends["Work"].calls, [("status",), ("start",)])
 		self.assertEqual(self.backend.calls, [])
 
 	def test_without_a_name_the_default_vm_is_used(self):
 		self.two_vms()
+		self.backend.state = "stopped"
 		self.run_cli("start")
-		self.assertEqual(self.backend.calls, [("start",)])
+		self.assertEqual(self.backend.calls, [("status",), ("start",)])
 
 	def test_key_goes_to_the_qmp_socket_of_the_named_vm(self):
 		self.two_vms()
@@ -1570,6 +1630,7 @@ class VMResolutionTests(CLITestCase):
 		):
 			with self.subTest(argv=argv):
 				self.backends["Work"].calls = []
+				self.backends["Work"].state = "running"
 				exit_code, _, stderr = self.run_cli(*argv)
 				self.assertEqual(exit_code, 0, stderr)
 				self.assertIn(call, self.backends["Work"].calls)
@@ -1638,8 +1699,9 @@ class VMResolutionTests(CLITestCase):
 
 	def test_the_only_vm_is_used_without_a_default(self):
 		write_config(self.home.name, {"vms": {"Work": {}}})
+		self.backends["Work"].state = "stopped"
 		self.run_cli("start")
-		self.assertEqual(self.backends["Work"].calls, [("start",)])
+		self.assertEqual(self.backends["Work"].calls, [("status",), ("start",)])
 
 	def test_no_vms(self):
 		write_config(self.home.name, {"vms": {}})

@@ -3,6 +3,8 @@
 State format: {"vms": [{"uuid", "name", "status", "ip_addresses"}], "fail": {command: stderr}, "calls": [argv]}.
 A VM with "request_stop_lists": N goes to "stopping" on ``stop --request`` and to "stopped" after N more ``list``
 calls. N = -1 means Windows never shuts down, so the VM stays "started".
+Like UTM, ``start`` needs a stopped or paused VM, ``stop --request`` a started one, and ``stop --force`` a started or
+paused one.
 ``file push <vm> <path>`` stores stdin as UTF-8 text in the VM's "files" dict, and ``file pull`` prints it.
 ``exec <vm> --cmd ...`` only checks the VM; the call is recorded in "calls".
 """
@@ -15,6 +17,8 @@ STATE_ENVIRONMENT_VARIABLE = "FAKE_UTMCTL_STATE"
 LIST_HEADER = "UUID                                 Status   Name"
 STATUS_COLUMN_WIDTH = 8
 NOT_FOUND_MESSAGE = "Error: Virtual machine not found."
+NOT_AVAILABLE_MESSAGE = "Operation not available."
+NOT_RUNNING_MESSAGE = "The virtual machine is not running."
 
 
 def load_state(path):
@@ -35,6 +39,12 @@ def find_vm(state, name):
 	sys.exit(1)
 
 
+def require_status(vm, allowed, message):
+	if vm["status"] not in allowed:
+		print(message, file=sys.stderr)
+		sys.exit(1)
+
+
 def list_vms(state, arguments):
 	print(LIST_HEADER)
 	for vm in state["vms"]:
@@ -51,11 +61,14 @@ def show_status(state, arguments):
 
 
 def start(state, arguments):
-	find_vm(state, arguments[0])["status"] = "started"
+	vm = find_vm(state, arguments[0])
+	require_status(vm, ("stopped", "paused"), NOT_AVAILABLE_MESSAGE)
+	vm["status"] = "started"
 
 
 def stop(state, arguments):
 	vm = find_vm(state, arguments[0])
+	require_status(vm, ("started",) if "--request" in arguments else ("started", "paused"), NOT_RUNNING_MESSAGE)
 	vm["last_stop_flags"] = arguments[1:]
 	lists = vm.get("request_stop_lists")
 	if lists is None or "--request" not in arguments:

@@ -262,7 +262,7 @@ class UTMBackendNameTests(FakeUTMCtlTestCase):
 		self.assertIn(["start", "Windows 11"], self.read_state()["calls"])
 
 	def test_one_instance_lists_once(self):
-		self.update_vm(status="started", ip_addresses=["192.168.64.5"])
+		self.update_vm(ip_addresses=["192.168.64.5"])
 		backend = self.backend()
 		backend.start()
 		backend.ip()

@@ -143,9 +143,14 @@ class FakeBackend(Backend):
 
 	def start(self):
 		self.calls.append(("start",))
+		if self.state not in ("stopped", "paused"):
+			raise UTMCtlError("utmctl start failed with exit code 1: Operation not available.")
+		self.state = "running"
 
 	def stop(self, force=False):
 		self.calls.append(("stop", force))
+		if self.state != "running" and not (force and self.state == "paused"):
+			raise UTMCtlError("utmctl stop failed with exit code 1: The virtual machine is not running.")
 		self.state = "stopped"
 
 	def status(self):

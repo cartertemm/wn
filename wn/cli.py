@@ -29,7 +29,7 @@ from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import save_screenshot
 from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, STOPPED_STATE, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
-from wn.share_commands import ShareCommands
+from wn.share_commands import RUNNING_STATE, ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
 from wn.unattend import DEFAULT_EDITION, EDITIONS, PRIVACY_SETTING_NAMES, PRIVACY_SETTINGS, privacy_label
@@ -61,6 +61,8 @@ DEFAULT_SCROLL_COUNT = 1
 DEFAULT_STOP_TIMEOUT_SECONDS = 120
 STOP_POLL_SECONDS = 2
 FORCE_STOP_TIMEOUT_SECONDS = 10
+ALREADY_RUNNING_STATES = (RUNNING_STATE, "starting", "resuming")
+PAUSED_STATE = "paused"
 WAKE_DISPLAY_KEY = "shift"
 WAKE_DISPLAY_SECONDS = 2
 DISPLAY_ON = "on"
@@ -342,6 +344,10 @@ class CommandContext:
 
 
 def run_start(context):
+	status = context.backend.status()
+	if status.state in ALREADY_RUNNING_STATES:
+		context.print("{}: already running".format(status.name))
+		return
 	context.backend.start()
 
 
@@ -349,12 +355,18 @@ def run_stop(context):
 	arguments = context.arguments
 	if arguments.no_wait and (arguments.force_after_timeout or arguments.timeout is not None):
 		arguments.stop_parser.error("--no-wait cannot be used with --timeout or --force-after-timeout")
+	status = context.backend.status()
+	if status.state == STOPPED_STATE:
+		context.print("{}: already stopped".format(status.name))
+		return
 	if arguments.force:
 		if not arguments.yes and not _confirm_power_off(context):
 			context.print("{}: not powered off".format(context.vm_name))
 			return EXIT_FAILURE
 		context.backend.stop(force=True)
 		return
+	if status.state == PAUSED_STATE:
+		raise WnError("{0} is paused, and a paused VM cannot shut down. Run {wn} start{1} to resume it and then {wn} stop{1}, or run {wn} stop{1} --force to power off now".format(status.name, vm_hint(context.config, context.vm_name), wn=wn_command()))
 	_wake_display(context)
 	context.backend.stop()
 	if arguments.no_wait:
