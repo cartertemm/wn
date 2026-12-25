@@ -1,5 +1,6 @@
 """Create a Windows 11 ARM64 VM in UTM and install it with no input after the questions."""
 
+import contextlib
 import dataclasses
 import os
 import shlex
@@ -141,6 +142,17 @@ def check_new_vm_name(name, battery_file=None):
 			raise SetupError("QEMU cannot open the battery file {} because its name has a space. Pick a VM name without spaces, or add --no-battery".format(battery_file)) from None
 
 
+@contextlib.contextmanager
+def keep_awake(popen=subprocess.Popen):
+	"""Keep the Mac from idle sleep, which pauses the VM. ``-w`` makes caffeinate exit with wn, even when wn is killed."""
+	process = popen(["caffeinate", "-i", "-w", str(os.getpid())])
+	try:
+		yield
+	finally:
+		process.terminate()
+		process.wait()
+
+
 def install_agent():
 	return install_launch_agent(sys.executable, REPOSITORY_DIRECTORY)
 
@@ -189,7 +201,7 @@ class Installer:
 	"""Runs every step of ``wn setup``. The collaborators are parameters so tests can replace them."""
 
 	def __init__(self, options, output, backend=None, fetch=fetch_all, build_payload=build_payload_iso, restart=restart_utm,
-			qmp_client_factory=qmp_client_for, clock=time.monotonic, sleep=time.sleep, install_agent=install_agent):
+			qmp_client_factory=qmp_client_for, clock=time.monotonic, sleep=time.sleep, install_agent=install_agent, keep_awake=keep_awake):
 		self.options = options
 		self.output = output
 		self.backend = backend or UTMBackend({}, options.name)
@@ -200,6 +212,7 @@ class Installer:
 		self.clock = clock
 		self.sleep = sleep
 		self.install_agent = install_agent
+		self.keep_awake = keep_awake
 		self.started_at = clock()
 		self.bundle = os.path.join(os.path.expanduser(options.bundle_dir), options.name + BUNDLE_SUFFIX)
 		self.battery_file = options.battery_file or default_battery_file(options.name)
@@ -210,6 +223,10 @@ class Installer:
 		self.output.flush()
 
 	def run(self):
+		with self.keep_awake():
+			return self._install()
+
+	def _install(self):
 		self.check_ready()
 		downloads = self.fetch(self.options.downloads_dir, apps=apps_named(self.options.software), report=self.report,
 			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso)
