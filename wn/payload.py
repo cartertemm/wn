@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
+from wn.downloads import GUEST_DIRECTORY
 from wn.errors import WnError
 from wn.unattend import (
 	APPS_FOLDER,
@@ -31,7 +32,6 @@ from wn.unattend import (
 VOLUME_NAME = "WNSETUP"
 ANSWER_FILE_NAME = "autounattend.xml"
 GUEST_TOOLS_PATTERN = "utm-guest-tools-*.exe"
-GUEST_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guest")
 MIC_SPEAKER_SCRIPT_PATH = os.path.join(GUEST_DIRECTORY, MIC_SPEAKER_SCRIPT)
 BATTERY_DRIVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "efi", "wn-acpi.efi")
 BATTERY_FILES = (

@@ -17,6 +17,7 @@ from typing import Dict, Mapping, Optional, Tuple
 from wn.errors import WnError
 
 DEFAULT_DOWNLOADS_DIR = os.path.join("~", "Library", "Application Support", "wn", "downloads")
+GUEST_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guest")
 CACHE_FILE_NAME = "verified.json"
 PART_SUFFIX = ".part"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
@@ -550,6 +551,16 @@ class Url:
 		return _Source(self.url, _url_file_name(self.url), self.sha256, headers=self.headers)
 
 
+@dataclasses.dataclass(frozen=True)
+class GuestScript:
+	"""A script in ``wn/guest`` that installs an app. It ships with wn, so nothing is downloaded."""
+	name: str
+
+	@property
+	def path(self):
+		return os.path.join(GUEST_DIRECTORY, self.name)
+
+
 def sha256_of_file(path):
 	digest = hashlib.sha256()
 	with open(path, "rb") as file:
@@ -703,6 +714,12 @@ class _Fetcher:
 				self._report("{}: trying the next mirror after this error: {}".format(WINDOWS_LABEL, error))
 
 
+def _app_path(app, fetcher, http):
+	if isinstance(app.source, GuestScript):
+		return app.source.path
+	return fetcher.ensure(APP_ROLE.format(app.name), app.label, app.source.resolve(http))
+
+
 def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None, local_iso=None):
 	"""Download and verify everything a Windows 11 ARM64 UTM install needs, and the files of ``apps``, into ``downloads_dir``.
 
@@ -721,7 +738,7 @@ def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None
 		windows_iso = fetcher.windows_iso()
 	virtio_iso = fetcher.ensure(VIRTIO_ROLE, VIRTIO_LABEL, _virtio_source(http))
 	guest_tools_iso = fetcher.ensure(GUEST_TOOLS_ROLE, GUEST_TOOLS_LABEL, _guest_tools_source(http))
-	app_paths = {app.name: fetcher.ensure(APP_ROLE.format(app.name), app.label, app.source.resolve(http)) for app in apps}
+	app_paths = {app.name: _app_path(app, fetcher, http) for app in apps}
 	return Downloads(windows_iso, virtio_iso, guest_tools_iso, app_paths)
 
 

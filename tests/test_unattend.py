@@ -470,6 +470,12 @@ class SetupCommandTests(unittest.TestCase):
 	def test_nvda_chosen_to_start_also_runs_at_the_sign_in_screen(self):
 		self.assertIn('cmd /c reg add "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility" /v Configuration /t REG_SZ /d nvda_nvda_v1 /f' + LOG, self.commands)
 
+	def test_store_script_runs_from_the_disc_before_winget(self):
+		commands = setup_commands(GUEST_TOOLS, {"winget": "winget-install.ps1", "store": "install-store.ps1"})
+		store = PAYLOAD_LOOP + "powershell -ExecutionPolicy Bypass -File %d:\\tools\\apps\\store\\install-store.ps1 <nul" + LOG
+		self.assertIn(store, commands)
+		self.assertLess(commands.index(store), first_index(commands, "winget-install.ps1"))
+
 	def test_zip_app_commands_use_the_app_folder(self):
 		commands = setup_commands(GUEST_TOOLS, {"notepad2": "notepad2_4.2.25_x64.zip"})
 		self.assertIn(PAYLOAD_LOOP + 'xcopy %d:\\tools\\apps\\notepad2 "C:\\Program Files\\Notepad2" /E /I /Y' + LOG, commands)

@@ -17,6 +17,7 @@ from wn.payload import (
 )
 import xml.etree.ElementTree as ET
 
+from wn.downloads import GuestScript
 from wn.unattend import FIRST_LOGON_DRIVERS, PAYLOAD_TAG, SETUP_DRIVERS, WINPE_DRIVER_FOLDER, UnattendOptions
 
 ISO_SECTOR_SIZE = 2048
@@ -163,6 +164,13 @@ class PayloadImageTests(unittest.TestCase):
 		self.assertEqual(sorted(os.listdir(folder)), ["Notepad2.exe", "Notepad2.ini"])
 		with open(os.path.join(folder, "Notepad2.exe"), "rb") as program:
 			self.assertEqual(program.read(), b"notepad2")
+
+	def test_guest_script_is_copied_and_stays_in_the_repo(self):
+		script = GuestScript("install-store.ps1").path
+		stage_payload(self.staging, self.virtio_iso, self.guest_tools_iso, {"store": script})
+		staged = os.path.join(self.staging, "tools", "apps", "store", "install-store.ps1")
+		with open(staged, "rb") as copy, open(script, "rb") as source:
+			self.assertEqual(copy.read(), source.read())
 
 	def test_zip_with_an_upper_case_suffix_is_extracted(self):
 		upper_zip = os.path.join(self.directory.name, "Tool.ZIP")
