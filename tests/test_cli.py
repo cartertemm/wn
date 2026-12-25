@@ -1983,6 +1983,10 @@ class SetupCommandTests(CLITestCase):
 		_, options, _, _ = self.run_setup("--yes", "--software", "jaws,scoop")
 		self.assertEqual(options.start_screen_reader, "jaws")
 
+	def test_software_accepts_the_store(self):
+		_, options, _, _ = self.run_setup("--yes", "--software", "store")
+		self.assertEqual(options.software, ("store",))
+
 	def test_yes_without_a_screen_reader_starts_none(self):
 		_, options, _, _ = self.run_setup("--yes", "--software", "winget")
 		self.assertIsNone(options.start_screen_reader)

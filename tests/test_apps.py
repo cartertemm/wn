@@ -1,8 +1,9 @@
+import os
 import string
 import unittest
 
 from wn.apps import APP_NAMES, APPS, apps_named, check_replacements, screen_readers
-from wn.downloads import GitHubAsset, Url
+from wn.downloads import GitHubAsset, GuestScript, Url
 
 COMMAND_FIELDS = {"dir", "file"}
 ZIP_SUFFIX = ".zip"
@@ -44,6 +45,13 @@ class CatalogTests(unittest.TestCase):
 				if not fields(command):
 					with self.subTest(app=app.name, command=command):
 						self.assertTrue(command.startswith("cmd /c "), command)
+
+	def test_guest_scripts_ship_with_wn(self):
+		scripts = [app.source for app in APPS if isinstance(app.source, GuestScript)]
+		self.assertTrue(scripts)
+		for script in scripts:
+			with self.subTest(script=script.name):
+				self.assertTrue(os.path.isfile(script.path))
 
 	def test_screen_readers_are_the_apps_with_start_commands(self):
 		self.assertEqual(screen_readers(APP_NAMES), tuple(app.name for app in APPS if app.start_commands))

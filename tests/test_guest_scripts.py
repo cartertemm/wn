@@ -3,6 +3,7 @@ import re
 import unittest
 
 SCRIPTS_DIRECTORY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wn", "guest", "shares")
+STORE_SCRIPT = os.path.join(os.path.dirname(SCRIPTS_DIRECTORY), "install-store.ps1")
 RUNNER_SCRIPTS = ("prepare.ps1", "fetch.ps1", "task.ps1", "cleanup.ps1", "unprepare.ps1")
 COMMON_SCRIPT = "common.ps1"
 SHARED_FUNCTIONS = ("Test-CacheFiles", "Find-LinkedParent", "Wait-TaskStopped")
@@ -42,6 +43,14 @@ def run_text(name):
 def function_body(text, name):
 	start = text.index("function {}".format(name))
 	return text[start:text.index("\n}\n", start) + len("\n}\n")]
+
+
+class StoreScriptTests(unittest.TestCase):
+	def test_script_is_ascii_and_waits_for_the_store_package(self):
+		with open(STORE_SCRIPT, encoding="ascii") as script_file:
+			text = script_file.read()
+		self.assertIn("$StorePackage = 'Microsoft.WindowsStore'", text)
+		self.assertIn("WSReset.exe\" -ArgumentList '-i'", text)
 
 
 class GuestScriptTextTests(unittest.TestCase):

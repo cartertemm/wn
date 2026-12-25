@@ -105,6 +105,7 @@ first sign in. Setup asks which apps to install. NVDA is selected by default. He
 | --- | --- |
 | `nvda` | NVDA screen reader |
 | `jaws` | JAWS screen reader |
+| `store` | Microsoft Store, for editions of Windows that don't include it (such as IoT LTSC) |
 | `winget` | Winget package manager, for editions of Windows that don't include it (such as IOT LTSC) |
 | `scoop` | Scoop package manager |
 | `notepad2` | Notepad2 text editor. Replaces the stock Windows notepad. |

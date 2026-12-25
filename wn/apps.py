@@ -3,9 +3,9 @@
 import dataclasses
 from typing import Optional, Tuple, Union
 
-from wn.downloads import GitHubAsset, NvdaRelease, Url, WingetPackage
+from wn.downloads import GitHubAsset, GuestScript, NvdaRelease, Url, WingetPackage
 
-Source = Union[NvdaRelease, WingetPackage, GitHubAsset, Url]
+Source = Union[NvdaRelease, WingetPackage, GitHubAsset, GuestScript, Url]
 
 ACCESSIBILITY_KEY = r"Software\Microsoft\Windows NT\CurrentVersion\Accessibility"
 NVDA_AT_NAME = "nvda_nvda_v1"
@@ -75,6 +75,12 @@ APPS = (
 			r'cmd /c reg add "{}" /v JAWS /t REG_SZ /d "\"{}\" /run" /f'.format(JAWS_RUN_KEY, JAWS_EXE),
 			r'cmd /c reg add "{}" /v Run /t REG_DWORD /d 1 /f'.format(JAWS_SETTINGS_KEY),
 		),
+	),
+	App(
+		name="store",
+		label="Microsoft Store",
+		source=GuestScript("install-store.ps1"),
+		commands=(r"powershell -ExecutionPolicy Bypass -File {dir}\{file} <nul",),
 	),
 	App(
 		name="winget",

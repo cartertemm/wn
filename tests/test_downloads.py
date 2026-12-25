@@ -20,6 +20,7 @@ from wn.downloads import (
 	DownloadError,
 	Downloads,
 	GitHubAsset,
+	GuestScript,
 	NvdaRelease,
 	PinnedIso,
 	ShareTools,
@@ -555,6 +556,15 @@ class FetchAllTests(FetchTestCase):
 		result = self.fetch(apps=NVDA_APPS)
 		self.assertEqual(result.apps, {"nvda": self.path(NVDA_NAME)})
 		self.assertIn("NVDA screen reader: already downloaded and verified", self.lines)
+
+	def test_guest_script_app_is_not_downloaded(self):
+		self.fetch()
+		cache = self.read(CACHE_FILE_NAME)
+		script = GuestScript("install-store.ps1")
+		result = self.fetch(apps=(App(name="script", label="Script tool", source=script, commands=()),))
+		self.assertEqual(result.apps, {"script": script.path})
+		self.assertEqual(self.read(CACHE_FILE_NAME), cache)
+		self.assertNotIn("Script tool", "\n".join(self.lines))
 
 	def test_unsafe_file_name_from_microsoft_raises(self):
 		unsafe = dict(LINKS_RESPONSE["ProductDownloadOptions"][1], Uri="https://software.download.prss.microsoft.com/dbazure/..%2F..%2Fevil.iso")
