@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import io
 import json
@@ -25,6 +26,7 @@ from wn.setup import (
 	SetupError,
 	SetupOptions,
 	clone_file,
+	keep_awake,
 	open_utm,
 	quit_utm,
 	restart_utm,
@@ -139,6 +141,7 @@ class InstallerTestCase(unittest.TestCase):
 		self.fetch_calls = []
 		self.fetch_windows_isos = []
 		self.agent_installs = []
+		self.awake_log = []
 		self.output = io.StringIO()
 		self.group_container = os.path.join(root, "Library", "Group Containers", "WDNLXAD4W8.com.utmapp.UTM")
 		os.makedirs(self.group_container)
@@ -177,13 +180,21 @@ class InstallerTestCase(unittest.TestCase):
 		self.agent_installs.append(self.clock())
 		return os.path.join(self.directory.name, "Library", "LaunchAgents", "com.wn.agent.plist")
 
+	@contextlib.contextmanager
+	def keep_awake(self):
+		self.awake_log.append("awake")
+		try:
+			yield
+		finally:
+			self.awake_log.append("released")
+
 	def installer(self, **overrides):
 		values = {"name": "Windows", "username": "carter", "bundle_dir": self.bundle_dir, "downloads_dir": "/dl"}
 		values.update(overrides)
 		return Installer(
 			SetupOptions(**values), self.output, backend=self.backend, fetch=self.fetch, build_payload=self.build_payload,
 			restart=self.restart_utm, qmp_client_factory=FakeQMP(self.qmp_log),
-			clock=self.clock, sleep=self.clock.sleep, install_agent=self.install_agent,
+			clock=self.clock, sleep=self.clock.sleep, install_agent=self.install_agent, keep_awake=self.keep_awake,
 		)
 
 	def bundle_config(self):
@@ -450,6 +461,22 @@ class RunTests(InstallerTestCase):
 		self.installer().run()
 		self.assertEqual(self.config_values(), {"default_vm": "Home", "vms": {"Home": {}, "Windows": {"camera": True, "battery_sync": True}}})
 		self.assertNotIn("Warning", self.output.getvalue())
+
+	def test_mac_stays_awake_from_the_download_to_the_summary(self):
+		installer = self.installer()
+		fetch, print_summary = installer.fetch, installer.print_summary
+		installer.fetch = lambda *args, **kwargs: self.awake_log.append("fetch") or fetch(*args, **kwargs)
+		installer.print_summary = lambda address: self.awake_log.append("summary") or print_summary(address)
+		installer.run()
+		self.assertEqual(self.awake_log, ["awake", "fetch", "summary", "released"])
+
+	def test_mac_may_sleep_again_after_setup_fails_or_is_canceled(self):
+		for error in (SetupError("no space"), KeyboardInterrupt()):
+			with self.subTest(error=error):
+				self.awake_log.clear()
+				with mock.patch("wn.setup.Installer.check_ready", side_effect=error), self.assertRaises(type(error)):
+					self.installer().run()
+				self.assertEqual(self.awake_log, ["awake", "released"])
 
 	def test_vm_is_registered_when_the_install_wait_is_interrupted(self):
 		with mock.patch("wn.setup.Installer.wait_for_install", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -812,6 +839,15 @@ class RestartUTMTests(unittest.TestCase):
 		with self.assertRaises(SetupError) as context:
 			wait_for_vm(FakeBackend(in_utm=False), "Work", sleep=clock.sleep, clock=clock)
 		self.assertIn("UTM did not list the VM 'Work'", str(context.exception))
+
+
+class KeepAwakeTests(unittest.TestCase):
+	def test_caffeinate_runs_until_the_block_ends(self):
+		popen = mock.Mock()
+		with keep_awake(popen=popen):
+			popen.assert_called_once_with(["caffeinate", "-i", "-w", str(os.getpid())])
+			popen.return_value.terminate.assert_not_called()
+		self.assertEqual(popen.return_value.mock_calls, [mock.call.terminate(), mock.call.wait()])
 
 
 if __name__ == "__main__":
