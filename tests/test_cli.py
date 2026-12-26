@@ -5,10 +5,12 @@ import io
 import json
 import os
 import plistlib
+import signal
 import stat
 import subprocess
 import sys
 import termios
+import time
 import unittest
 from unittest import mock
 
@@ -27,6 +29,10 @@ from wn.shares import FIRST_PORT
 from wn.unattend import EDITIONS as EDITION_TABLE
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
 
+REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROCESS_TIMEOUT_SECONDS = 10
+# Python handles a signal that lands just before a sleep only after that sleep, so the hold must end before the timeout.
+INTERRUPTED_HOLD_MS = "3000"
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
 REMAP_QUESTION = "Remap the capslock key to numpad zero so it can be used as the screen reader modifier?"
@@ -580,6 +586,21 @@ class KeyCommandTests(CLITestCase):
 		self.assertIn("enter", stderr)
 		self.assertEqual(self.qmp_log, [])
 
+	def test_negative_pauses_are_usage_errors(self):
+		for option in ("--hold-ms", "--delay-ms"):
+			with self.subTest(option=option), mock.patch("sys.stderr", io.StringIO()) as stderr:
+				with self.assertRaises(SystemExit):
+					self.run_cli("key", "a", "{}=-1".format(option))
+				self.assertIn("0 or more", stderr.getvalue())
+		self.assertEqual(self.qmp_log, [])
+
+	def test_negative_delay_in_the_config_is_reported(self):
+		write_config(self.home.name, {"key_delay_ms": -1, "vms": {"Windows": {}}})
+		exit_code, _, stderr = self.run_cli("key", "a")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("key_delay_ms", stderr)
+		self.assertEqual(self.qmp_log, [])
+
 
 class TypeCommandTests(CLITestCase):
 	def test_dry_run(self):
@@ -685,6 +706,34 @@ class UTMWiringTests(CLITestCase):
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual([request["execute"] for request in server.received], ["qmp_capabilities", "input-send-event", "input-send-event"])
 		self.assertEqual([request["arguments"] for request in server.received[1:]], list(combo_to_input_events("win+r")))
+
+	def interrupt_wn(self, signal_number, *argv):
+		"""Run wn in its own process, send it ``signal_number`` after the first key press, and return the sent input, exit code, and stderr."""
+		write_one_vm_config(self.home.name, backend="utm")
+		with self.vm_qmp_server({"input-send-event": lambda request: [reply(request, {})]}) as server:
+			process = subprocess.Popen([sys.executable, "-m", "wn", *argv], cwd=REPOSITORY, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+			try:
+				deadline = time.monotonic() + PROCESS_TIMEOUT_SECONDS
+				while len(server.received) < 2 and time.monotonic() < deadline:
+					time.sleep(0.01)
+				process.send_signal(signal_number)
+				_, stderr = process.communicate(timeout=PROCESS_TIMEOUT_SECONDS)
+			finally:
+				process.kill()
+				process.wait()
+		return [request["arguments"] for request in server.received[1:]], process.returncode, stderr
+
+	def test_interrupted_key_is_released(self):
+		for signal_number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+			with self.subTest(signal=signal_number):
+				sent, exit_code, stderr = self.interrupt_wn(signal_number, "key", "win+ctrl+c", "--hold-ms", INTERRUPTED_HOLD_MS)
+				self.assertEqual(sent, list(combo_to_input_events("win+ctrl+c")))
+				self.assertEqual(exit_code, -signal.SIGINT)
+				self.assertEqual(stderr, "\nwn: canceled\n")
+
+	def test_interrupted_text_is_released(self):
+		sent, _, _ = self.interrupt_wn(signal.SIGINT, "type", "HELLO", "--hold-ms", INTERRUPTED_HOLD_MS)
+		self.assertEqual(sent, list(combo_to_input_events("shift+h")))
 
 	def screendump_handlers(self):
 		container = os.path.expanduser(UTM_GROUP_CONTAINER)

@@ -7,6 +7,7 @@ import getpass
 import json
 import os
 import shlex
+import signal
 import sys
 import time
 
@@ -299,9 +300,15 @@ def _add_update_vm_args_parser(subcommands, vm_option):
 	update.add_argument("--extra-args", metavar="ARGS", help="QEMU arguments that replace every argument that is not QMP, ramfb, audio, battery, or camera, such as \"-device virtio-keyboard-pci,id=vkbd\"")
 
 
+def _milliseconds(text):
+	if not text.isdecimal():
+		raise argparse.ArgumentTypeError("'{}' is not a whole number of milliseconds, 0 or more".format(text))
+	return int(text)
+
+
 def _add_key_options(parser):
-	parser.add_argument("--delay-ms", type=int, help="pause after each key press (default: key_delay_ms from the config)")
-	parser.add_argument("--hold-ms", type=int, help="how long each combo stays down before it is released (default: {})".format(DEFAULT_HOLD_MS))
+	parser.add_argument("--delay-ms", type=_milliseconds, help="pause after each key press (default: key_delay_ms from the config)")
+	parser.add_argument("--hold-ms", type=_milliseconds, help="how long each combo stays down before it is released (default: {})".format(DEFAULT_HOLD_MS))
 	parser.add_argument("--dry-run", action="store_true", help="print the QMP commands as JSON instead of sending them")
 
 
@@ -522,6 +529,8 @@ def _send_or_print_steps(context, steps):
 def _send_or_print_combos(context, combos):
 	arguments = context.arguments
 	delay_ms = context.config.key_delay_ms if arguments.delay_ms is None else arguments.delay_ms
+	if delay_ms < 0:
+		raise WnError("key_delay_ms in the config must be 0 or more, not {}".format(delay_ms))
 	_send_or_print_steps(context, combos_to_input_steps(combos, delay_ms, arguments.hold_ms))
 
 
@@ -1228,6 +1237,12 @@ def _command_vm_name(arguments, config):
 	return None
 
 
+def _end_by_interrupt():
+	"""End wn the way Ctrl+C ends a program with no handler. A shell script that runs wn then stops too."""
+	signal.signal(signal.SIGINT, signal.SIG_DFL)
+	os.kill(os.getpid(), signal.SIGINT)
+
+
 def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_client_for, stdout=None, stderr=None, stdin=None):
 	stdout = stdout or sys.stdout
 	stderr = stderr or sys.stderr
@@ -1241,4 +1256,9 @@ def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_clien
 	except WnError as error:
 		stderr.write("wn: error: {}\n".format(error))
 		return EXIT_FAILURE
+	except KeyboardInterrupt:
+		stderr.write("\nwn: canceled\n")
+		stdout.flush()
+		stderr.flush()
+		return _end_by_interrupt()
 	return EXIT_SUCCESS if exit_code is None else exit_code
