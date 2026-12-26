@@ -159,7 +159,7 @@ class InstallerTestCase(unittest.TestCase):
 		self.disk_usage = usage_patch.start()
 		self.addCleanup(usage_patch.stop)
 
-	def fetch(self, downloads_dir, apps=(), report=None, pinned_iso=None, local_iso=None):
+	def fetch(self, downloads_dir, apps=(), report=None, pinned_iso=None, local_iso=None, output=None):
 		self.fetch_calls.append((downloads_dir, tuple(app.name for app in apps)))
 		self.fetch_windows_isos.append((pinned_iso, local_iso))
 		return Downloads(windows_iso=local_iso or self.windows_iso, virtio_iso="virtio.iso", guest_tools_iso="tools.iso", apps={app.name: app.name + ".exe" for app in apps})

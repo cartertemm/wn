@@ -629,7 +629,7 @@ class HeaderTests(FetchTestCase):
 		self.opener.routes[FIXED_URL] = FIXED_DATA
 		os.makedirs(self.downloads_dir)
 		http = downloads._Http(recording_open)
-		fetcher = downloads._Fetcher(self.downloads_dir, http, self.lines.append)
+		fetcher = downloads._Fetcher(self.downloads_dir, http, self.lines.append, None)
 		path = fetcher.ensure("app_fixed", "Fixed", Url(FIXED_URL, sha256_of(FIXED_DATA), {"Referer": FIXED_REFERER}).resolve(http))
 		self.assertEqual(seen, [(FIXED_URL, FIXED_REFERER)])
 		self.assertEqual(path, self.path(FIXED_NAME))
@@ -805,29 +805,19 @@ class PinnedIsoTests(FetchTestCase):
 
 
 class ProgressTests(unittest.TestCase):
-	def test_progress_lines_are_throttled_by_percent(self):
-		lines = []
-		progress = downloads.Progress("Windows ISO", 8500 * downloads.BYTES_PER_MB, lines.append, clock=lambda: 0)
-		for step in range(1, 1001):
-			progress.update(step * 8500 * downloads.BYTES_PER_MB // 1000)
-		self.assertEqual(len(lines), 100 // downloads.PROGRESS_PERCENT_STEP)
-		self.assertEqual(lines[-1], "Windows ISO: 100% (8.5 of 8.5 GB)")
+	def shown(self, done_bytes, total_bytes):
+		progress = mock.Mock()
+		downloads._show_progress(progress, done_bytes, total_bytes)
+		return progress.update.call_args.args
 
-	def test_progress_reports_after_interval_even_without_percent_step(self):
-		lines = []
-		now = [0]
-		progress = downloads.Progress("Windows ISO", 8500 * downloads.BYTES_PER_MB, lines.append, clock=lambda: now[0])
-		now[0] = downloads.PROGRESS_INTERVAL_SECONDS
-		progress.update(3600 * downloads.BYTES_PER_MB // 100)
-		self.assertEqual(lines, ["Windows ISO: 0% (0.0 of 8.5 GB)"])
+	def test_large_download_is_shown_in_gigabytes(self):
+		self.assertEqual(self.shown(3825 * downloads.BYTES_PER_MB, 8500 * downloads.BYTES_PER_MB), (45, "3.8 of 8.5 GB"))
 
-	def test_progress_without_size(self):
-		lines = []
-		now = [0]
-		progress = downloads.Progress("NVDA installer", None, lines.append, clock=lambda: now[0])
-		now[0] = downloads.PROGRESS_INTERVAL_SECONDS
-		progress.update(42 * downloads.BYTES_PER_MB)
-		self.assertEqual(lines, ["NVDA installer: 42.0 MB"])
+	def test_small_download_is_shown_in_megabytes(self):
+		self.assertEqual(self.shown(21 * downloads.BYTES_PER_MB, 42 * downloads.BYTES_PER_MB), (50, "21.0 of 42.0 MB"))
+
+	def test_download_without_size(self):
+		self.assertEqual(self.shown(42 * downloads.BYTES_PER_MB, None), (None, "42.0 MB"))
 
 
 RCLONE_MAC_URL = "https://downloads.example.invalid/rclone-mac.zip"
@@ -902,6 +892,14 @@ class ShareToolsTests(unittest.TestCase):
 		))
 		self.assertEqual(downloads.RCLONE_MAC_BINARY, ZipMember("rclone-v1.76.0-osx-arm64/rclone", "da7c43d491e41966f4af7f5f4ac34f7dac2c8866e3675393ef0316ebc57ccd42"))
 		self.assertEqual(downloads.RCLONE_WINDOWS_BINARY, ZipMember("rclone-v1.76.0-windows-arm64/rclone.exe", "666b57912d75ecc67b38960c4e28448e94b61d7977f5f709e25c0c7a3c6d7fcd"))
+
+	def test_progress_updates_in_place_on_a_terminal(self):
+		self.patch_sources()
+		terminal = io.StringIO()
+		terminal.isatty = lambda: True
+		fetch_share_tools(self.downloads_dir, report=self.lines.append, opener=self.opener, output=terminal)
+		self.assertIn("\r{}: 100%, 0.0 of 0.0 MB\x1b[K\n".format(downloads.WINFSP_LABEL), terminal.getvalue())
+		self.assertFalse(any("%" in line for line in self.lines))
 
 	def test_fetch_share_tools_downloads_and_verifies_three_files(self):
 		self.patch_sources()

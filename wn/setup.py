@@ -212,7 +212,7 @@ class Installer:
 	def run(self):
 		self.check_ready()
 		downloads = self.fetch(self.options.downloads_dir, apps=apps_named(self.options.software), report=self.report,
-			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso)
+			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso, output=self.output)
 		self.create_bundle(downloads)
 		self.register_vm()
 		self.report("Restarting UTM so it finds the new VM")

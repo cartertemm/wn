@@ -200,7 +200,7 @@ class ShareCommandTestCase(unittest.TestCase):
 		options = dict(
 			runner_factory=lambda backend: self.runner,
 			paths=self.paths,
-			fetch_tools=lambda report: TOOLS,
+			fetch_tools=lambda report, output: TOOLS,
 			install_binaries=lambda tools, paths: None,
 			ensure_key=lambda paths, vm_name: None,
 			new_host_key=self.new_host_key,
@@ -375,7 +375,7 @@ class AgentTests(ShareCommandTestCase):
 			events.append(("start", self.config_text() == before))
 			self.serve(SHARE_NAME)
 
-		def fetch(report):
+		def fetch(report, output):
 			events.append(("fetch", self.config_text() == before))
 			return TOOLS
 

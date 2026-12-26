@@ -511,7 +511,7 @@ class ShareCommands:
 		if not self.address_present():
 			raise ShareError(NO_HOST_ADDRESS_MESSAGE.format(HOST_ADDRESS, SHARE_COMMAND, wn=wn_command()))
 		self._ensure_agent()
-		tools = self.fetch_tools(report=self._print)
+		tools = self.fetch_tools(report=self._print, output=self.output)
 		self.install_binaries(tools, self.paths)
 		self.ensure_key(self.paths, self.current_vm)
 		share = dataclasses.replace(share, port=pick_port(current, self.can_bind))
