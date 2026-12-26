@@ -15,6 +15,7 @@ import zipfile
 from typing import Dict, Mapping, Optional, Tuple
 
 from wn.errors import WnError
+from wn.progress import FULL_PERCENT, Progress
 
 DEFAULT_DOWNLOADS_DIR = os.path.join("~", "Library", "Application Support", "wn", "downloads")
 GUEST_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guest")
@@ -25,9 +26,6 @@ REQUEST_TIMEOUT_SECONDS = 60
 CHUNK_SIZE = 1024 * 1024
 BYTES_PER_MB = 1000 ** 2
 BYTES_PER_GB = 1000 ** 3
-PROGRESS_PERCENT_STEP = 5
-PROGRESS_INTERVAL_SECONDS = 10
-FULL_PERCENT = 100
 MAXIMUM_REDIRECTS = 10
 REDIRECT_CODES = (301, 302, 303, 307, 308)
 SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -266,37 +264,12 @@ def _url_file_name(url):
 	return _safe_file_name(urllib.parse.urlsplit(url).path.split("/")[-1])
 
 
-def _format_size(byte_count, unit_bytes):
-	return "{:.1f}".format(byte_count / unit_bytes)
-
-
-class Progress:
-	"""Report download progress at most every few percent or every few seconds."""
-
-	def __init__(self, label, total_bytes, report, clock=time.monotonic):
-		self._label = label
-		self._total_bytes = total_bytes
-		self._report = report
-		self._clock = clock
-		self._last_percent = 0
-		self._last_time = clock()
-
-	def update(self, done_bytes):
-		now = self._clock()
-		interval_passed = now - self._last_time >= PROGRESS_INTERVAL_SECONDS
-		if not self._total_bytes:
-			if interval_passed:
-				self._report("{}: {} MB".format(self._label, _format_size(done_bytes, BYTES_PER_MB)))
-				self._last_time = now
-			return
-		percent = done_bytes * FULL_PERCENT // self._total_bytes
-		finished = done_bytes >= self._total_bytes
-		if not (interval_passed or finished or percent >= self._last_percent + PROGRESS_PERCENT_STEP):
-			return
-		unit_name, unit_bytes = ("GB", BYTES_PER_GB) if self._total_bytes >= BYTES_PER_GB else ("MB", BYTES_PER_MB)
-		self._report("{}: {}% ({} of {} {})".format(self._label, percent, _format_size(done_bytes, unit_bytes), _format_size(self._total_bytes, unit_bytes), unit_name))
-		self._last_percent = percent
-		self._last_time = now
+def _show_progress(progress, done_bytes, total_bytes):
+	if not total_bytes:
+		progress.update(None, "{:.1f} MB".format(done_bytes / BYTES_PER_MB))
+		return
+	unit_name, unit_bytes = ("GB", BYTES_PER_GB) if total_bytes >= BYTES_PER_GB else ("MB", BYTES_PER_MB)
+	progress.update(done_bytes * FULL_PERCENT // total_bytes, "{:.1f} of {:.1f} {}".format(done_bytes / unit_bytes, total_bytes / unit_bytes, unit_name))
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -599,10 +572,11 @@ def verified_roles(directory):
 
 
 class _Fetcher:
-	def __init__(self, directory, http, report):
+	def __init__(self, directory, http, report, output):
 		self._directory = directory
 		self._http = http
 		self._report = report
+		self._output = output
 		self._cache_path = os.path.join(directory, CACHE_FILE_NAME)
 		self._cache = _load_cache(self._cache_path)
 
@@ -661,13 +635,14 @@ class _Fetcher:
 		try:
 			with self._http.open(source.url, source.headers) as response, _disk_write(label, part_path, open, part_path, "wb") as part_file:
 				length = response.headers.get("Content-Length")
-				progress = Progress(label, int(length) if length and length.isdigit() else None, self._report)
+				total_bytes = int(length) if length and length.isdigit() else None
 				done_bytes = 0
-				for chunk in iter(lambda: response.read(CHUNK_SIZE), b""):
-					_disk_write(label, part_path, part_file.write, chunk)
-					digest.update(chunk)
-					done_bytes += len(chunk)
-					progress.update(done_bytes)
+				with Progress(label, self._output, self._report) as progress:
+					for chunk in iter(lambda: response.read(CHUNK_SIZE), b""):
+						_disk_write(label, part_path, part_file.write, chunk)
+						digest.update(chunk)
+						done_bytes += len(chunk)
+						_show_progress(progress, done_bytes, total_bytes)
 				_disk_write(label, part_path, part_file.flush)
 		except (OSError, http.client.HTTPException) as error:
 			_remove_if_present(part_path)
@@ -720,16 +695,17 @@ def _app_path(app, fetcher, http):
 	return fetcher.ensure(APP_ROLE.format(app.name), app.label, app.source.resolve(http))
 
 
-def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None, local_iso=None):
+def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None, local_iso=None, output=None):
 	"""Download and verify everything a Windows 11 ARM64 UTM install needs, and the files of ``apps``, into ``downloads_dir``.
 
 	The Windows ISO is ``local_iso`` when given, else ``pinned_iso`` from its mirrors, else the multi-edition ISO from Microsoft's download page.
 	``Downloads.apps`` maps each app's name to its file.
+	``report`` prints one message. When ``output`` is a terminal, progress updates in place there.
 	"""
 	directory = os.path.abspath(os.path.expanduser(downloads_dir))
 	os.makedirs(directory, exist_ok=True)
 	http = _Http(opener or _default_opener())
-	fetcher = _Fetcher(directory, http, report)
+	fetcher = _Fetcher(directory, http, report, output)
 	if local_iso is not None:
 		windows_iso = local_iso
 	elif pinned_iso is not None:
@@ -742,12 +718,12 @@ def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None
 	return Downloads(windows_iso, virtio_iso, guest_tools_iso, app_paths)
 
 
-def fetch_share_tools(downloads_dir=DEFAULT_DOWNLOADS_DIR, report=print, opener=None):
-	"""Download and verify the pinned rclone zips and the WinFsp installer into ``downloads_dir``."""
+def fetch_share_tools(downloads_dir=DEFAULT_DOWNLOADS_DIR, report=print, opener=None, output=None):
+	"""Download and verify the pinned rclone zips and the WinFsp installer into ``downloads_dir``. When ``output`` is a terminal, progress updates in place there."""
 	directory = os.path.abspath(os.path.expanduser(downloads_dir))
 	os.makedirs(directory, exist_ok=True)
 	http = _Http(opener or _default_opener())
-	fetcher = _Fetcher(directory, http, report)
+	fetcher = _Fetcher(directory, http, report, output)
 	return ShareTools(
 		fetcher.ensure(RCLONE_MAC_ROLE, RCLONE_MAC_LABEL, RCLONE_MAC_SOURCE),
 		fetcher.ensure(RCLONE_WINDOWS_ROLE, RCLONE_WINDOWS_LABEL, RCLONE_WINDOWS_SOURCE),
