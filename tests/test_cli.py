@@ -149,7 +149,7 @@ class LifecycleCommandTests(CLITestCase):
 			with self.subTest(state=state):
 				self.backend.calls = []
 				self.backend.state = state
-				self.assertEqual(self.run_cli("start"), (0, "", ""))
+				self.assertEqual(self.run_cli("start"), (0, "Windows: started\n", ""))
 				self.assertEqual(self.backend.calls, [("status",), ("start",)])
 
 	def test_start_when_already_running(self):

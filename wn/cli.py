@@ -389,6 +389,7 @@ def run_start(context):
 		context.print("{}: already running".format(status.name))
 		return
 	context.backend.start()
+	context.print("{}: started".format(status.name))
 
 
 def run_stop(context):
