@@ -84,8 +84,8 @@ a display window. You can change this later with `wn display on` or
 
 You can turn off location, Find my device, diagnostic data, inking and typing,
 tailored experiences, and the advertising ID during unattended setup for a more
-private Windows experience. During setup, you will be asked to choose to turn them all off, keep
-the default settings, or customize each setting.
+private Windows experience. Setup asks whether to turn them all off, keep the
+defaults, or customize each one.
 
 | Setting | What it does |
 |---|---|
@@ -98,8 +98,9 @@ the default settings, or customize each setting.
 
 ## Apps
 
-Setup can install extra apps while it builds the VM so they are ready when you
-first sign in. Setup asks which apps to install. NVDA is selected by default. Here is a list of the apps that we currently support. If you have ideas for others, please open an issue and tell us about them.
+Setup can install these apps while it builds the VM. NVDA is selected by
+default. If you have ideas for others, please open an issue and tell us about
+them.
 
 | Name | App |
 | --- | --- |
@@ -167,11 +168,16 @@ continues.
 | `wn type 'Get-ComputerInfo'` | Types text into Windows. |
 | `wn mouse move 640 400 --screen 1280x800` | Moves, clicks, or scrolls the mouse. |
 | `wn screenshot screen.png` | Saves the Windows screen as a PNG. |
-| `wn display off` | Makes the VM headless, so UTM opens no window. `wn display on` brings the window back, and `wn display` shows which one the VM uses. Stop the VM first, then quit and reopen UTM. |
+| `wn display off` | Makes the VM headless. UTM opens no window for it. |
+| `wn display on` | Brings the VM window back. |
+| `wn display` | Shows whether the VM has a window or is headless. |
 | `wn grab` | Sends every Mac key press to Windows. The first run builds the key helper, which requires the Xcode Command Line Tools (`xcode-select --install`). |
-| `wn delete` | Deletes the default VM, its disk, and everything `wn` made for it on the Mac. Stop the VM first. Name another VM with `wn delete NAME`. Deleting the last VM in the config also removes the `wn` agent. Use `--all` instead of a name to delete every VM in the config, the `wn` agent, the download cache, the share files, wn-agent.app, and the config file. Use `--cache` instead to delete only the download cache. |
+| `wn delete` | Deletes the default VM and its disk. Stop the VM first. See [Delete a VM](#delete-a-vm). |
 
 Run `wn <command> --help` for the options available to a command.
+
+Before you turn the display on or off, stop the VM. Afterward, quit and reopen
+UTM.
 
 For everyday use, type in the UTM window. Command maps to the Windows key.
 Control and Option together capture or release the keyboard.
@@ -180,6 +186,20 @@ If you prefer to grab the Mac keyboard directly, or use the VM headless, run
 `wn grab`. Press Control, Option, and Command together to release or
 grab the keyboard. During `wn grab`, Caps Lock works as the screen reader
 modifier key, for example in NVDA.
+
+### Delete a VM
+
+Stop the VM before you delete it. `wn delete` removes the VM, its disk, and
+everything `wn` made for it on the Mac.
+
+| Command | What it deletes |
+|---|---|
+| `wn delete` | The default VM. |
+| `wn delete NAME` | The VM with that name. |
+| `wn delete --all` | Every VM in the config, the `wn` agent, wn-agent.app, the download cache, the share files, and the config file. |
+| `wn delete --cache` | Only the download cache. |
+
+Deleting the last VM in the config also removes the `wn` agent.
 
 ## Multiple VMs
 
@@ -209,7 +229,11 @@ work.
 | `wn list` | Lists the VMs, their state, and the default VM. |
 | `wn default` | Prints the default VM. |
 | `wn default Work` | Makes Work the default VM. If UTM has a VM named Work that `wn` does not know yet, this also adds it. |
-| `wn rename Work Office` | Renames the VM Work to Office, in UTM and in `wn`. Its shares, clipboard, battery, and camera keep working. Stop every VM first, because UTM restarts. The Windows computer name stays the same. |
+| `wn rename Work Office` | Renames the VM Work to Office, in UTM and in `wn`. |
+
+Stop every VM before you rename one. Renaming restarts UTM. The VM's shares,
+clipboard, battery, and camera keep working, and the Windows computer name
+stays the same.
 
 With no name, `wn status`, `wn shares`, and `wn agent status` report every
 VM. Each share name can be used by only one VM, so two VMs cannot both have a
@@ -249,10 +273,9 @@ available again without losing data.
 
 ## Clipboard
 
-UTM copies text from Windows to the Mac in every mode. It copies Mac text to
-Windows only while the VM's window has focus, so a VM with no window, such as
-one made with `wn setup --headless`, never gets it. To send the text you copy
-on the Mac to Windows, run this while the VM is running:
+UTM always copies text from Windows to the Mac. Mac text reaches Windows only
+while the VM window has focus. A headless VM never gets it. To send Mac text to
+Windows in both cases, run this while the VM is running:
 
 ```sh
 wn clipboard on
@@ -330,7 +353,7 @@ When you map a key to a keypad key, keep Num Lock off in Windows. If Num Lock
 is on, the key types a digit. If your keyboard doesn't have a Num Lock key,
 press Windows+Ctrl+O to open the On-Screen Keyboard, choose **Options**, turn
 on the numeric keypad, and then press **NumLock** on the On-Screen Keyboard.
-Also make sure that **Num Lock is forced on** is turned off in UTM's settings.
+In UTM's settings, turn off **Num Lock is forced on**.
 
 Older versions of `wn` told you to set up the screen reader key with Karabiner-Elements. However, you no longer need to do this. If you followed those steps, set Caps Lock back to Caps Lock in System Settings > Keyboard > Keyboard Shortcuts > Modifier Keys.
 
@@ -373,7 +396,7 @@ The main project folders are:
 1. `wn/` contains the CLI, setup code, UTM configuration, camera helper, and
    VM control code.
 2. `tests/` contains the automated tests.
-3. `wn/keygrab-helper/` contains the Swift keyboard helper, in case you do not want to send keys through UTM.
+3. `wn/keygrab-helper/` contains the Swift keyboard helper used by `wn grab`.
 4. `efi/` contains the source of the native battery firmware driver. The
    built driver is `wn/efi/wn-acpi.efi`.
 
