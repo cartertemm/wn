@@ -94,6 +94,39 @@ SHARE_EPILOG = """Limits:
   While the Mac side cannot be reached (wn agent stopped, Mac asleep), file operations in the shared folder wait until it is back. Nothing is lost."""
 
 
+OVERVIEW = """wn runs Windows 11 on your Mac and controls it from the terminal.
+
+Get started:
+  {wn} setup                     Create a Windows 11 VM and install it
+  {wn} start                     Start Windows
+  {wn} stop                      Shut down Windows
+  {wn} status                    Show whether each VM is running
+
+Use Windows:
+  {wn} grab                      Send every Mac key press to Windows
+  {wn} key ctrl+alt+del          Press key combinations
+  {wn} type TEXT                 Type text
+  {wn} screenshot FILE           Save the Windows screen as a PNG file
+  {wn} display on                Give the VM a window (off: run it with no window)
+
+Work with the Mac:
+  {wn} share MAC-DIR VM-DIR      Show a Mac folder in Windows
+  {wn} shares                    List the shared folders
+  {wn} unshare NAME              Stop sharing a folder
+  {wn} clipboard on              Send the text you copy on the Mac to Windows
+  {wn} keymap set FROM TO        Make a Mac key reach Windows as another key
+
+Manage VMs:
+  {wn} list                      List the VMs and show the default VM
+  {wn} default NAME              Make NAME the default VM
+  {wn} rename OLD NEW            Rename a VM
+  {wn} delete NAME               Delete a VM and its disk
+
+Run {wn} --help to see every command.
+Run {wn} COMMAND --help to see the options of one command.
+"""
+
+
 def build_parser():
 	parser = argparse.ArgumentParser(prog="wn", description="Control a Windows VM from the terminal.")
 	parser.add_argument("--version", action="version", version="wn " + __version__)
@@ -1231,6 +1264,11 @@ def _command_vm_name(arguments, config):
 def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_client_for, stdout=None, stderr=None, stdin=None):
 	stdout = stdout or sys.stdout
 	stderr = stderr or sys.stderr
+	if argv is None:
+		argv = sys.argv[1:]
+	if not argv:
+		stdout.write(OVERVIEW.format(wn=wn_command()))
+		return EXIT_SUCCESS
 	arguments = build_parser().parse_args(argv)
 	if arguments.command == "display":
 		_split_display_state(arguments)

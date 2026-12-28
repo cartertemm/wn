@@ -18,7 +18,7 @@ from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClien
 from wn.agent import launch_agent_path, pid_file_path
 from wn.apps import APP_NAMES, APPS, apps_named
 from wn.backends.utm import DuplicateVMError
-from wn.cli import main
+from wn.cli import COMMANDS, main
 from wn.config import config_path
 from wn.errors import WnError
 from wn.keys import combo_to_input_events
@@ -120,6 +120,21 @@ class CLITestCase(unittest.TestCase):
 			stdin=stdin,
 		)
 		return exit_code, stdout.getvalue(), stderr.getvalue()
+
+
+class OverviewTests(CLITestCase):
+	def test_no_arguments_prints_the_overview(self):
+		exit_code, stdout, stderr = self.run_cli()
+		self.assertEqual(exit_code, 0)
+		self.assertEqual(stderr, "")
+		self.assertIn("wn setup", stdout)
+		self.assertIn("wn --help", stdout)
+
+	def test_every_overview_command_parses(self):
+		_, stdout, _ = self.run_cli()
+		commands = {line.split()[1] for line in stdout.splitlines() if line.startswith("  wn ")}
+		self.assertGreater(len(commands), 10)
+		self.assertLessEqual(commands, set(COMMANDS))
 
 
 class LifecycleCommandTests(CLITestCase):
@@ -234,12 +249,6 @@ class LifecycleCommandTests(CLITestCase):
 				self.run_cli(command)
 			self.assertEqual(context.exception.code, 2)
 			self.assertIn("invalid choice", error_output.getvalue())
-
-	def test_missing_subcommand_is_usage_error(self):
-		with mock.patch("sys.stderr", io.StringIO()):
-			with self.assertRaises(SystemExit) as context:
-				self.run_cli()
-		self.assertEqual(context.exception.code, 2)
 
 
 class ShareCommandTests(CLITestCase):
