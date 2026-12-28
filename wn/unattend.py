@@ -33,6 +33,11 @@ COMMAND_LINE_MAX_LENGTH = 1024
 COMPUTER_NAME_MAX_LENGTH = 15
 USERNAME_MAX_LENGTH = 20
 USERNAME_FORBIDDEN_CHARACTERS = '"/\\[]:;|=,+*?<>@'
+WINDOWS_ACCOUNT_NAMES = (
+	"administrator", "administrators", "defaultaccount", "defaultuser0", "everyone", "guest", "guests", "local service",
+	"network service", "none", "system", "users", "wdagutilityaccount",
+)
+FALLBACK_USERNAMES = ("user", "winuser")
 FALLBACK_COMPUTER_NAME = "WINDOWS-VM"
 COMPUTER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 LOCALTIME_PATH = "/etc/localtime"
@@ -169,6 +174,29 @@ def computer_name_for(vm_name):
 	return name if name and not name.isdigit() else FALLBACK_COMPUTER_NAME
 
 
+def check_username(username, computer_name):
+	"""Raise UnattendError when Windows cannot create the user ``username`` on the computer ``computer_name``."""
+	if not username or len(username) > USERNAME_MAX_LENGTH or any(character in USERNAME_FORBIDDEN_CHARACTERS for character in username) or not username.strip(". "):
+		raise UnattendError("user name '{}' must be 1 to {} characters and must not contain {}".format(username, USERNAME_MAX_LENGTH, USERNAME_FORBIDDEN_CHARACTERS))
+	if username.endswith("."):
+		raise UnattendError("user name '{}' must not end in a dot".format(username))
+	if username.lower() in WINDOWS_ACCOUNT_NAMES:
+		raise UnattendError("Windows already uses the name '{}'. Pick another user name".format(username))
+	if username.lower() == computer_name.lower():
+		raise UnattendError("user name '{}' must differ from the Windows computer name {}, which comes from the VM name".format(username, computer_name))
+
+
+def username_for(mac_username, computer_name):
+	"""Return ``mac_username`` changed as little as needed to be a valid Windows user name."""
+	allowed = "".join(character for character in mac_username if character not in USERNAME_FORBIDDEN_CHARACTERS)
+	for username in (mac_username, allowed[:USERNAME_MAX_LENGTH].strip(". ")) + FALLBACK_USERNAMES:
+		try:
+			check_username(username, computer_name)
+			return username
+		except UnattendError:
+			continue
+
+
 def _on_payload_drive(command):
 	"""Wrap ``command`` so it runs once with ``%d:`` set to the drive that holds the wn payload."""
 	letters = " ".join(PAYLOAD_DRIVE_LETTERS)
@@ -228,9 +256,7 @@ def _validate(options):
 	name = options.computer_name
 	if not name or len(name) > COMPUTER_NAME_MAX_LENGTH or not COMPUTER_NAME_PATTERN.match(name) or name.isdigit():
 		raise UnattendError("computer name '{}' must be 1 to {} letters, digits, or hyphens, and not only digits".format(name, COMPUTER_NAME_MAX_LENGTH))
-	username = options.username
-	if not username or len(username) > USERNAME_MAX_LENGTH or any(character in USERNAME_FORBIDDEN_CHARACTERS for character in username) or not username.strip(". "):
-		raise UnattendError("user name '{}' must be 1 to {} characters and must not contain {}".format(username, USERNAME_MAX_LENGTH, USERNAME_FORBIDDEN_CHARACTERS))
+	check_username(options.username, name)
 	for command in options.first_logon_commands:
 		if len(command) > COMMAND_LINE_MAX_LENGTH:
 			raise UnattendError("first logon command is longer than {} characters: {}".format(COMMAND_LINE_MAX_LENGTH, command[:80]))

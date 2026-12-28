@@ -26,6 +26,7 @@ from wn.qmp import QMPConnectionError, qmp_client_for
 from wn.shares import FIRST_PORT
 from wn.unattend import EDITIONS as EDITION_TABLE
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
+from wn.vm_size import MacHardware
 
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
@@ -1882,11 +1883,13 @@ class SetupCommandTests(CLITestCase):
 		super().setUp()
 		os.remove(os.path.join(self.home.name, ".config", "wn", "config.json"))
 		self.utm = FakeBackend(state="stopped")
+		self.mac = MacHardware(cores=12, performance_cores=8, memory_mib=24576)
+		self.mac_username = "macuser"
 
 	def run_setup(self, *argv, answers="", stdin_type=io.StringIO, stdout_type=io.StringIO):
 		stdout = stdout_type()
 		stderr = io.StringIO()
-		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.getpass.getuser", return_value="macuser"), mock.patch("wn.cli.getpass.getpass", return_value=""), mock.patch("wn.cli.agent.fix_battery") as self.fix_battery:
+		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.read_mac_hardware", return_value=self.mac), mock.patch("wn.cli.getpass.getuser", return_value=self.mac_username), mock.patch("wn.cli.getpass.getpass", return_value=""), mock.patch("wn.cli.agent.fix_battery") as self.fix_battery:
 			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=stdin_type(answers))
 		options = installer_class.call_args[0][0] if installer_class.called else None
 		return exit_code, options, stdout.getvalue(), stderr.getvalue()
@@ -1934,7 +1937,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Numbers separated by commas, 0 for none [{}]: ".format(menu_numbers("nvda")), stdout)
 
 	def test_prompts_take_answers(self):
-		answers = "\n".join(["Work", "carter", "secret", "6", "6144", "100", "yes", "0", "Education"]) + "\n"
+		answers = "\n".join(["Work", "carter", "secret", "6", "6", "100", "yes", "0", "Education"]) + "\n"
 		_, options, _, _ = self.run_setup(answers=answers)
 		self.assertEqual((options.name, options.username, options.password), ("Work", "carter", "secret"))
 		self.assertEqual((options.cpus, options.memory_mib, options.disk_gib, options.headless), (6, 6144, 100, True))
@@ -2062,14 +2065,20 @@ class SetupCommandTests(CLITestCase):
 		exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9)
 		self.assertEqual(exit_code, 1)
 		self.assertIsNone(options)
-		self.assertEqual(stdout, "VM name [Windows]: ")
+		self.assertNotIn("Windows user name", stdout)
 		self.assertIn("the config already has a VM named 'Windows'", stderr)
+
+	def test_typed_name_in_the_config_asks_again(self):
+		write_one_vm_config(self.home.name)
+		exit_code, options, stdout, _ = self.run_setup(answers="\nWork\n" + "\n" * 8)
+		self.assertEqual((exit_code, options.name), (0, "Work"))
+		self.assertIn("run wn delete Windows first\nVM name [Windows]: ", stdout)
 
 	def test_name_with_a_space_and_the_battery_stops_setup_before_any_question(self):
 		exit_code, options, stdout, stderr = self.run_setup("--name", "My VM", answers="\n" * 9)
 		self.assertEqual(exit_code, 1)
 		self.assertIsNone(options)
-		self.assertEqual(stdout, "VM name [My VM]: ")
+		self.assertEqual(stdout, "")
 		self.assertEqual(stderr, "wn: error: QEMU cannot open the battery file {} because its name has a space. Pick a VM name without spaces, or add --no-battery\n".format(default_battery_file("My VM")))
 
 	def test_name_with_a_space_and_the_battery_stops_setup_with_yes(self):
@@ -2083,12 +2092,81 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(options.name, "My VM")
 
-	def test_bad_name_stops_setup_before_the_other_questions(self):
-		exit_code, options, stdout, stderr = self.run_setup(answers="a/b\n" + "\n" * 8)
-		self.assertEqual(exit_code, 1)
-		self.assertIsNone(options)
-		self.assertNotIn("Windows user name", stdout)
-		self.assertIn("the VM name 'a/b' must not be empty or contain '/'", stderr)
+	def test_typed_bad_name_asks_again(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="a/b\nWork\n" + "\n" * 8)
+		self.assertEqual((exit_code, options.name), (0, "Work"))
+		self.assertIn("the VM name 'a/b' must not be empty or contain '/'\nVM name [Windows]: ", stdout)
+
+	def test_refused_flags_stop_setup_before_any_question(self):
+		for flags, message in (
+			(("--name", "a/b"), "the VM name 'a/b' must not be empty or contain '/'"),
+			(("--username", "Guest"), "Windows already uses the name 'Guest'. Pick another user name"),
+			(("--cpus", "13"), "the VM cannot have 13 CPU cores. This Mac has 12 CPU cores"),
+			(("--memory-mib", "32768"), "the VM cannot have 32 GB of memory. This Mac has 24 GB of memory"),
+			(("--disk-gib", "-1"), "the VM cannot have a -1 GB disk"),
+		):
+			for yes in ((), ("--yes",)):
+				with self.subTest(flags=flags, yes=yes):
+					self.assertEqual(self.run_setup(*flags, *yes, answers="\n" * 10), (1, None, "", "wn: error: {}\n".format(message)))
+
+	def test_refused_typed_sizes_ask_again(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="\n\n\n-3\n4\n8192\n6\n0\n80\n" + "\n" * 5)
+		self.assertEqual((exit_code, options.cpus, options.memory_mib, options.disk_gib), (0, 4, 6144, 80))
+		self.assertIn("the VM cannot have -3 CPU cores\nCPU cores [8]: ", stdout)
+		self.assertIn("the VM cannot have 8192 GB of memory. This Mac has 24 GB of memory\nMemory in GB [8]: ", stdout)
+		self.assertIn("the VM cannot have a 0 GB disk\nDisk size in GB [64]: ", stdout)
+
+	def test_small_typed_size_is_used_after_yes(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), 0], answers="\n\n\n2\ny\n" + "\n" * 4)
+		self.assertEqual((exit_code, stderr, options.memory_mib), (0, "", 2048))
+		self.assertEqual(stdout.count("Are you sure? [y/N]: "), 1)
+		self.assertIn("With 2 GB of memory, it may not install or run.\nAre you sure? [y/N]: ", stdout)
+
+	def test_small_typed_size_asks_again_after_no(self):
+		for answer in ("n", ""):
+			with self.subTest(answer=answer):
+				_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), 0], answers="\n\n\n2\n" + answer + "\n6\n" + "\n" * 4)
+				self.assertEqual((exit_code, stderr, options.memory_mib), (0, "", 6144))
+				self.assertIn("Are you sure? [y/N]: Choose another size\nMemory in GB [8]: ", stdout)
+
+	def test_small_size_flag_asks_for_confirmation(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal("--cpus", "1", menu_answers=[menu_indexes("nvda"), 0], answers="\n\n\ny\n" + "\n" * 5)
+		self.assertEqual((exit_code, stderr, options.cpus), (0, "", 1))
+		self.assertEqual(stdout.count("Are you sure? [y/N]: "), 1)
+
+	def test_end_of_input_at_the_confirmation_stops_setup(self):
+		_, (exit_code, options, _, stderr) = self.run_setup_in_terminal("--cpus", "1", menu_answers=[], answers="")
+		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: Choose another size\n"))
+
+	def test_small_size_only_warns_when_nobody_can_answer(self):
+		for arguments in (("--yes",), ()):
+			with self.subTest(arguments=arguments):
+				exit_code, options, stdout, _ = self.run_setup("--disk-gib", "40", *arguments, answers="\n" * 10)
+				self.assertEqual((exit_code, options.disk_gib), (0, 40))
+				self.assertIn("With a 40 GB disk, it may not install or run.\n", stdout)
+				self.assertNotIn("Are you sure?", stdout)
+
+	def test_defaults_follow_the_mac(self):
+		self.mac = MacHardware(cores=8, performance_cores=4, memory_mib=8192)
+		_, options, _, _ = self.run_setup("--yes")
+		self.assertEqual((options.cpus, options.memory_mib), (4, 4096))
+		_, options, stdout, _ = self.run_setup(answers="\n" * 10)
+		self.assertEqual((options.cpus, options.memory_mib), (4, 4096))
+		self.assertIn("CPU cores [4]: Memory in GB [4]: ", stdout)
+
+	def test_typed_bad_user_name_asks_again(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="Work\nwork\nbob\n" + "\n" * 8)
+		self.assertEqual((exit_code, options.username), (0, "bob"))
+		self.assertIn("user name 'work' must differ from the Windows computer name WORK, which comes from the VM name\nWindows user name [macuser]: ", stdout)
+
+	def test_mac_user_name_that_windows_refuses_gets_a_new_default(self):
+		self.mac_username = "guest"
+		_, options, stdout, _ = self.run_setup("--yes")
+		self.assertEqual(options.username, "user")
+		self.assertIn("Windows cannot use your Mac user name 'guest'. The Windows user name is 'user'.\n", stdout)
+		_, options, stdout, _ = self.run_setup(answers="\n" * 10)
+		self.assertEqual(options.username, "user")
+		self.assertIn("Windows user name [user]: ", stdout)
 
 	def test_end_of_input_uses_defaults(self):
 		exit_code, options, _, _ = self.run_setup(answers="")
@@ -2159,7 +2237,7 @@ class SetupCommandTests(CLITestCase):
 				self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
 
 	def test_terminal_that_cannot_show_menus_uses_the_text_prompts(self):
-		answers = "\n".join(["Work", "carter", "6", "6144", "100", "yes", "0", "Education"]) + "\n"
+		answers = "\n".join(["Work", "carter", "6", "6", "100", "yes", "0", "Education"]) + "\n"
 		for error in (
 			OSError(6, "Device not configured"),
 			termios.error(25, "Inappropriate ioctl for device"),

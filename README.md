@@ -67,7 +67,12 @@ ready.
 The interactive setup lets you choose the Windows user and password, VM name,
 CPU and memory, disk size, Windows edition, whether to run without a display
 window, and which apps to install. The defaults create a Windows 11 Pro VM
-with 8 CPU cores, 8 GB of memory, a 64 GB disk, a display window, and the NVDA screen reader.
+with a 64 GB disk, a display window, and the NVDA screen reader. The VM gets up
+to 8 CPU cores and half of your Mac's memory, from 4 GB to 8 GB.
+
+Windows 11 needs at least 2 CPU cores, 4 GB of memory, and a 64 GB disk. If you
+choose less, setup warns you and asks whether to continue. With `--yes`, it
+shows the warning and continues.
 
 For a fully unattended run, pass `--yes` with any settings you want to change:
 
