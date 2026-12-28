@@ -819,7 +819,7 @@ class Prompter:
 		return line.strip()
 
 	def ask(self, question, default, convert=str, secret=False, default_text=None, intro="", check=None):
-		"""Ask until the answer is good. ``check`` raises WnError for a bad value, including a bad default. When the input has ended, raise that error instead of asking again."""
+		"""Ask until the answer is good. ``check`` raises WnError for a bad value, including a bad default. When the input has ended or is not a terminal, raise WnError instead of asking again, so that a piped answer is never read as the answer to another question."""
 		while True:
 			self.stdout.write(intro)
 			answer = self._read(question, default if default_text is None else default_text, secret)
@@ -829,8 +829,8 @@ class Prompter:
 					check(value)
 				return value
 			except (ValueError, WnError) as error:
-				if self.input_ended:
-					raise
+				if self.input_ended or not self.stdin.isatty():
+					raise WnError("{}: {}".format(question, error)) from None
 				self.stdout.write("{}\n".format(error))
 
 	def confirm_size(self, rule, value):

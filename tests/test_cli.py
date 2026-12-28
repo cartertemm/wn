@@ -1944,8 +1944,8 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual((options.software, options.edition), ((), "Education"))
 
 	def test_prompt_repeats_bad_number(self):
-		answers = "\n".join(["", "", "", "many", "4", "", "", "", "", ""]) + "\n"
-		_, options, stdout, _ = self.run_setup(answers=answers)
+		answers = "\n".join(["", "", "many", "4", "", "", "", "", ""]) + "\n"
+		_, options, stdout, _ = self.run_setup(answers=answers, stdin_type=TerminalInput)
 		self.assertEqual(options.cpus, 4)
 		self.assertIn("Enter a whole number", stdout)
 
@@ -1965,15 +1965,15 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(stderr, "wn: error: {}\n".format(one_replacement_message()))
 
 	def test_typed_software_asks_again_after_two_task_manager_replacements(self):
-		answers = "\n" * 7 + menu_numbers(*RIVALS) + "\n" + menu_numbers(RIVALS[1]) + "\n\n"
-		exit_code, options, stdout, stderr = self.run_setup("--software", "none", answers=answers)
+		answers = "\n" * 6 + menu_numbers(*RIVALS) + "\n" + menu_numbers(RIVALS[1]) + "\n\n"
+		exit_code, options, stdout, stderr = self.run_setup("--software", "none", answers=answers, stdin_type=TerminalInput)
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(options.software, RIVALS[1:])
 		app_list = "Install extra applications?\n" + "".join("  {}. {}\n".format(number, app.label) for number, app in enumerate(APPS, start=1))
 		self.assertIn("[0]: {}\n{}Numbers separated by commas, 0 for none [0]: ".format(one_replacement_message(), app_list), stdout)
 
 	def test_typed_edition_lists_the_editions_again_after_a_bad_answer(self):
-		_, options, stdout, _ = self.run_setup(answers="\n" * 8 + "Ultimate\nHome\n\n")
+		_, options, stdout, _ = self.run_setup(answers="\n" * 7 + "Ultimate\nHome\n\n", stdin_type=TerminalInput)
 		self.assertEqual(options.edition, "Home")
 		edition_list = "Windows 11 editions:\n" + "".join("  {}\n".format(edition) for edition in EDITIONS)
 		self.assertIn("Choose from: {}\n{}Windows 11 edition [Pro]: ".format(", ".join(EDITIONS), edition_list), stdout)
@@ -2014,7 +2014,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("[{}]: Which screen reader starts at sign-in?\n  1. NVDA screen reader\n  2. JAWS screen reader\nNumber [1]: Windows 11 editions:\n".format(menu_numbers("nvda", "jaws")), stdout)
 
 	def test_typed_screen_reader_answer_repeats_a_bad_number(self):
-		_, options, stdout, _ = self.run_setup("--software", "nvda,jaws", answers="\n" * 8 + "3\n2\n\n")
+		_, options, stdout, _ = self.run_setup("--software", "nvda,jaws", answers="\n" * 7 + "3\n2\n\n", stdin_type=TerminalInput)
 		self.assertEqual(options.start_screen_reader, "jaws")
 		self.assertIn("Enter a number from 1 to 2\n", stdout)
 
@@ -2070,7 +2070,7 @@ class SetupCommandTests(CLITestCase):
 
 	def test_typed_name_in_the_config_asks_again(self):
 		write_one_vm_config(self.home.name)
-		exit_code, options, stdout, _ = self.run_setup(answers="\nWork\n" + "\n" * 8)
+		exit_code, options, stdout, _ = self.run_setup(answers="\nWork\n" + "\n" * 7, stdin_type=TerminalInput)
 		self.assertEqual((exit_code, options.name), (0, "Work"))
 		self.assertIn("run wn delete Windows first\nVM name [Windows]: ", stdout)
 
@@ -2093,9 +2093,19 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(options.name, "My VM")
 
 	def test_typed_bad_name_asks_again(self):
-		exit_code, options, stdout, _ = self.run_setup(answers="a/b\nWork\n" + "\n" * 8)
+		exit_code, options, stdout, _ = self.run_setup(answers="a/b\nWork\n" + "\n" * 7, stdin_type=TerminalInput)
 		self.assertEqual((exit_code, options.name), (0, "Work"))
 		self.assertIn("the VM name 'a/b' must not be empty or contain '/'\nVM name [Windows]: ", stdout)
+
+	def test_refused_piped_answer_stops_setup(self):
+		for answers, message in (
+			("a/b\ncarter\nsecret\n", "VM name: the VM name 'a/b' must not be empty or contain '/'"),
+			("Work\ncarter\nsecret\n6\n6144\n100\nyes\n0\nEducation\n", "Memory in GB: the VM cannot have 6144 GB of memory. This Mac has 24 GB of memory"),
+			("\n\n\nmany\n4\n", "CPU cores: Enter a whole number"),
+		):
+			with self.subTest(answers=answers):
+				exit_code, options, _, stderr = self.run_setup(answers=answers)
+				self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: {}\n".format(message)))
 
 	def test_refused_flags_stop_setup_before_any_question(self):
 		for flags, message in (
@@ -2110,7 +2120,7 @@ class SetupCommandTests(CLITestCase):
 					self.assertEqual(self.run_setup(*flags, *yes, answers="\n" * 10), (1, None, "", "wn: error: {}\n".format(message)))
 
 	def test_refused_typed_sizes_ask_again(self):
-		exit_code, options, stdout, _ = self.run_setup(answers="\n\n\n-3\n4\n8192\n6\n0\n80\n" + "\n" * 5)
+		exit_code, options, stdout, _ = self.run_setup(answers="\n\n-3\n4\n8192\n6\n0\n80\n" + "\n" * 5, stdin_type=TerminalInput)
 		self.assertEqual((exit_code, options.cpus, options.memory_mib, options.disk_gib), (0, 4, 6144, 80))
 		self.assertIn("the VM cannot have -3 CPU cores\nCPU cores [8]: ", stdout)
 		self.assertIn("the VM cannot have 8192 GB of memory. This Mac has 24 GB of memory\nMemory in GB [8]: ", stdout)
@@ -2136,7 +2146,7 @@ class SetupCommandTests(CLITestCase):
 
 	def test_end_of_input_at_the_confirmation_stops_setup(self):
 		_, (exit_code, options, _, stderr) = self.run_setup_in_terminal("--cpus", "1", menu_answers=[], answers="")
-		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: Choose another size\n"))
+		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: CPU cores: Choose another size\n"))
 
 	def test_small_size_only_warns_when_nobody_can_answer(self):
 		for arguments in (("--yes",), ()):
@@ -2155,7 +2165,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("CPU cores [4]: Memory in GB [4]: ", stdout)
 
 	def test_typed_bad_user_name_asks_again(self):
-		exit_code, options, stdout, _ = self.run_setup(answers="Work\nwork\nbob\n" + "\n" * 8)
+		exit_code, options, stdout, _ = self.run_setup(answers="Work\nwork\nbob\n" + "\n" * 7, stdin_type=TerminalInput)
 		self.assertEqual((exit_code, options.username), (0, "bob"))
 		self.assertIn("user name 'work' must differ from the Windows computer name WORK, which comes from the VM name\nWindows user name [macuser]: ", stdout)
 
@@ -2516,7 +2526,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(options.privacy_off, ())
 
 	def test_privacy_question_asks_again_after_a_bad_answer(self):
-		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "maybe\ny\n")
+		_, options, stdout, _ = self.run_setup(answers="\n" * 9 + "maybe\ny\n", stdin_type=TerminalInput)
 		self.assertEqual(options.privacy_off, PRIVACY_NAMES)
 		self.assertIn("Answer y, n, or c\n", stdout)
 		self.assertEqual(stdout.count(PRIVACY_QUESTION), 2)
@@ -2533,7 +2543,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Numbers separated by commas, 0 for none [0]: ", stdout)
 
 	def test_privacy_typed_numbers_ask_again_when_out_of_range(self):
-		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "c\n7\n2\n")
+		_, options, stdout, _ = self.run_setup(answers="\n" * 9 + "c\n7\n2\n", stdin_type=TerminalInput)
 		self.assertEqual(options.privacy_off, ("find-my-device",))
 		self.assertIn("Enter numbers from 1 to 6, separated by commas\n", stdout)
 
