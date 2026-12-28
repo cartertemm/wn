@@ -40,8 +40,9 @@ or additional instructions.
 ## Quick start
 
 You need an Apple silicon Mac with macOS 15 or later, about 50 GB of free
-space, [UTM 5.0.8 or later](https://mac.getutm.app) in `/Applications`, and
-[uv](https://docs.astral.sh/uv/getting-started/installation/).
+space, and [uv](https://docs.astral.sh/uv/getting-started/installation/). `wn`
+runs Windows in [UTM](https://mac.getutm.app) 5.0.8 or later. If you don't have
+it, setup will offer to install and set it up for you.
 
 ```sh
 git clone https://github.com/cartertemm/wn
