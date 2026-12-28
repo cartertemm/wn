@@ -67,6 +67,7 @@ DESKTOP_TIMEOUT_SECONDS = 3 * 60
 DESKTOP_POLL_SECONDS = 5
 SHORT_POLL_SECONDS = 1
 SECONDS_PER_MINUTE = 60
+SETUP_CANCELED = "setup was canceled. No VM was created"
 CAMERA_PROMPT_TEXT = "macOS will ask whether wn-agent may use the camera. Click Allow."
 
 
@@ -201,6 +202,7 @@ class Installer:
 		self.sleep = sleep
 		self.install_agent = install_agent
 		self.started_at = clock()
+		self.bundle_created = False
 		self.bundle = os.path.join(os.path.expanduser(options.bundle_dir), options.name + BUNDLE_SUFFIX)
 		self.battery_file = options.battery_file or default_battery_file(options.name)
 
@@ -214,6 +216,7 @@ class Installer:
 		downloads = self.fetch(self.options.downloads_dir, apps=apps_named(self.options.software), report=self.report,
 			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso, output=self.output)
 		self.create_bundle(downloads)
+		self.bundle_created = True
 		self.register_vm()
 		self.report("Restarting UTM so it finds the new VM")
 		self.restart_utm_and_wait()
@@ -229,6 +232,12 @@ class Installer:
 		self.update_agent()
 		self.print_summary(address)
 		return address
+
+	def canceled_message(self):
+		"""Say what a canceled setup left behind and how to remove it."""
+		if not self.bundle_created:
+			return SETUP_CANCELED
+		return "setup was canceled. The VM '{0}' is not finished and may still be running. To remove it, run these commands:\n  {1} stop {2} --force\n  {1} delete {2}".format(self.options.name, wn_command(), shlex.quote(self.options.name))
 
 	def check_ready(self):
 		if not os.path.isdir(UTM_APP_PATH):

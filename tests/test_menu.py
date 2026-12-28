@@ -100,6 +100,10 @@ class OpenMenuTests(unittest.TestCase):
 		self.assertNotIsInstance(context.exception, MenuUnavailableError)
 		self.assertEqual(str(context.exception), "the terminal failed while a menu was open ([Errno 5] Input/output error)")
 
+	def test_ctrl_c_that_the_cleanup_hides_is_a_cancel(self):
+		with fake_terminal_menu(ShowError(AssertionError())), self.assertRaises(MenuCanceledError):
+			choose_one("Fruit", ITEMS, 0)
+
 	def test_missing_library(self):
 		with mock.patch.dict(sys.modules, {"simple_term_menu": None}), self.assertRaises(MenuUnavailableError) as context:
 			choose_many("Fruit", ITEMS, [])

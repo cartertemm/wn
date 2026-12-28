@@ -29,7 +29,7 @@ from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, se
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, QMPUnreachableError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
+from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, SETUP_CANCELED, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
@@ -75,7 +75,6 @@ NO_ANSWERS = ("n", "no")
 CHOOSE_ANSWERS = ("c", "choose")
 PRIVACY_QUESTION = "Turn off Windows tracking and data collection? (y = turn all off, n = keep all on, c = choose)"
 PRIVACY_MENU_TITLE = "Windows tracking and data collection to turn off"
-SETUP_CANCELED = "setup was canceled. No VM was created"
 SHARE_DESCRIPTION = """Show a folder on the Mac as a live folder in Windows. dir-on-mac is the Mac folder. dir-on-vm is the Windows folder where it appears. Put a Windows path in single quotes so the Mac shell keeps the backslashes, for example:
 
   {wn} {share} ~/Projects 'C:\\Users\\you\\Projects'
@@ -1036,19 +1035,16 @@ def run_battery(context):
 	run_battery_command(context.arguments, BatteryFile(battery_file_path(context.vm_name, context.vm)), context.stdout, agent.battery_status)
 
 
-def run_setup(context):
+def _setup_options(context):
+	"""Ask the setup questions and return the SetupOptions, or None when the user does not want to use their ISO."""
 	arguments = context.arguments
 	iso = _check_iso(arguments.iso) if arguments.iso is not None else None
-	try:
-		require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
-	except KeyboardInterrupt:
-		raise WnError(SETUP_CANCELED) from None
+	require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
 	check_no_running_vms(context.backend_for(arguments.name))
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):
-		context.print(SETUP_CANCELED)
-		return EXIT_FAILURE
-	options = SetupOptions(
+		return None
+	return SetupOptions(
 		bundle_dir=arguments.output,
 		downloads_dir=arguments.downloads_dir,
 		battery=not arguments.no_battery,
@@ -1056,7 +1052,20 @@ def run_setup(context):
 		iso=iso,
 		**answers
 	)
-	Installer(options, context.stdout).run()
+
+
+def run_setup(context):
+	installer = None
+	try:
+		options = _setup_options(context)
+		if options is None:
+			context.print(SETUP_CANCELED)
+			return EXIT_FAILURE
+		installer = Installer(options, context.stdout)
+		installer.run()
+	except KeyboardInterrupt:
+		context.print("")
+		raise WnError(installer.canceled_message() if installer else SETUP_CANCELED) from None
 	if options.battery:
 		agent.fix_battery(load_config(), context.stdout, _is_interactive(context), options.name)
 

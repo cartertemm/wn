@@ -54,7 +54,9 @@ def _show(items, **settings):
 		try:
 			selection = menu.show()
 		except (AssertionError, OSError, subprocess.CalledProcessError, termios.error) as error:
-			# When the first paint fails, simple-term-menu's cleanup raises an AssertionError that hides the cause.
+			# When the first paint fails, simple-term-menu's cleanup raises an AssertionError that hides the cause. After Ctrl+C there is no cause, because simple-term-menu already handled the KeyboardInterrupt.
+			if isinstance(error, AssertionError) and error.__context__ is None:
+				raise KeyboardInterrupt from None
 			raise WnError("the terminal failed while a menu was open ({})".format(error.__context__ or error)) from None
 	except KeyboardInterrupt:
 		raise MenuCanceledError("the menu was canceled") from None

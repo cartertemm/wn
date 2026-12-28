@@ -456,6 +456,23 @@ class RunTests(InstallerTestCase):
 			self.installer().run()
 		self.assertEqual(self.config_values()["vms"], {"Windows": {"camera": True, "battery_sync": True}})
 
+	def test_cancel_before_the_vm_exists_says_that_no_vm_was_created(self):
+		for step in ("check_ready", "create_bundle"):
+			with self.subTest(step=step):
+				installer = self.installer()
+				with mock.patch.object(installer, step, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+					installer.run()
+				self.assertEqual(installer.canceled_message(), "setup was canceled. No VM was created")
+
+	def test_cancel_after_the_vm_exists_says_how_to_remove_it(self):
+		for step in ("register_vm", "wait_for_install", "print_summary"):
+			with self.subTest(step=step):
+				self.setUp()
+				installer = self.installer(name="My VM", battery=False)
+				with mock.patch.object(installer, step, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+					installer.run()
+				self.assertEqual(installer.canceled_message(), "setup was canceled. The VM 'My VM' is not finished and may still be running. To remove it, run these commands:\n  wn stop 'My VM' --force\n  wn delete 'My VM'")
+
 	def test_vm_is_not_registered_when_the_bundle_is_not_created(self):
 		with mock.patch("wn.setup.create_empty_qcow2", side_effect=OSError("disk full")), self.assertRaises(SetupError):
 			self.installer().run()
