@@ -718,6 +718,18 @@ def fetch_all(downloads_dir, apps=(), report=print, opener=None, pinned_iso=None
 	return Downloads(windows_iso, virtio_iso, guest_tools_iso, app_paths)
 
 
+def latest_utm(opener=None):
+	"""Return the version, the size in bytes, and the source of the newest stable UTM disk image."""
+	release = _Http(opener or _default_opener()).read_json(GITHUB_LATEST_RELEASE_URL.format(owner="utmapp", repo="UTM"), GITHUB_API_HEADERS)
+	asset = _release_asset(release, "UTM.dmg")
+	return release["tag_name"].lstrip("v"), asset["size"], _github_asset_source(asset)
+
+
+def fetch_utm(directory, source, output, opener=None):
+	"""Download the UTM disk image into ``directory``, verify it, and return its path."""
+	return _Fetcher(directory, _Http(opener or _default_opener()), lambda message: output.write(message + "\n"), output).ensure("utm", "UTM", source)
+
+
 def fetch_share_tools(downloads_dir=DEFAULT_DOWNLOADS_DIR, report=print, opener=None, output=None):
 	"""Download and verify the pinned rclone zips and the WinFsp installer into ``downloads_dir``. When ``output`` is a terminal, progress updates in place there."""
 	directory = os.path.abspath(os.path.expanduser(downloads_dir))
