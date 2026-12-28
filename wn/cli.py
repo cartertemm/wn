@@ -29,7 +29,7 @@ from wn.keys import DEFAULT_HOLD_MS, INPUT_SEND_EVENT, combos_to_input_steps, se
 from wn.menu import MenuCanceledError, MenuUnavailableError, choose_many, choose_one
 from wn.qmp import QMPConnectionError, QMPError, QMPUnreachableError, qmp_client_for
 from wn.screendump import save_screenshot
-from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, SETUP_CANCELED, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
+from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, Installer, IsoReadError, SetupOptions, check_new_vm_name, check_no_running_vms
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
@@ -75,6 +75,7 @@ NO_ANSWERS = ("n", "no")
 CHOOSE_ANSWERS = ("c", "choose")
 PRIVACY_QUESTION = "Turn off Windows tracking and data collection? (y = turn all off, n = keep all on, c = choose)"
 PRIVACY_MENU_TITLE = "Windows tracking and data collection to turn off"
+SETUP_CANCELED = "setup was canceled. No VM was created"
 SHARE_DESCRIPTION = """Show a folder on the Mac as a live folder in Windows. dir-on-mac is the Mac folder. dir-on-vm is the Windows folder where it appears. Put a Windows path in single quotes so the Mac shell keeps the backslashes, for example:
 
   {wn} {share} ~/Projects 'C:\\Users\\you\\Projects'
@@ -1054,18 +1055,29 @@ def _setup_options(context):
 	)
 
 
-def run_setup(context):
-	installer = None
+def _run_installer(context, installer):
+	"""Run ``installer``. When it stops early, add what it left behind and what to do next to the error."""
 	try:
-		options = _setup_options(context)
-		if options is None:
-			context.print(SETUP_CANCELED)
-			return EXIT_FAILURE
-		installer = Installer(options, context.stdout)
 		installer.run()
 	except KeyboardInterrupt:
 		context.print("")
-		raise WnError(installer.canceled_message() if installer else SETUP_CANCELED) from None
+		steps = installer.next_steps()
+		raise WnError("setup was canceled. " + steps if steps else SETUP_CANCELED) from None
+	except WnError as error:
+		steps = installer.next_steps()
+		raise WnError("{}\n{}".format(error, steps) if steps else str(error)) from None
+
+
+def run_setup(context):
+	try:
+		options = _setup_options(context)
+	except KeyboardInterrupt:
+		context.print("")
+		raise WnError(SETUP_CANCELED) from None
+	if options is None:
+		context.print(SETUP_CANCELED)
+		return EXIT_FAILURE
+	_run_installer(context, Installer(options, context.stdout))
 	if options.battery:
 		agent.fix_battery(load_config(), context.stdout, _is_interactive(context), options.name)
 
