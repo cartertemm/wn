@@ -39,7 +39,7 @@ or additional instructions.
 
 ## Quick start
 
-You need an Apple silicon Mac with macOS 15 or later, about 20 GB of free
+You need an Apple silicon Mac with macOS 15 or later, about 50 GB of free
 space, [UTM 5.0.8 or later](https://mac.getutm.app) in `/Applications`, and
 [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
