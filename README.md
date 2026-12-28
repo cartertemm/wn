@@ -22,7 +22,7 @@ and 7958 in Parallels.
 
 **Mac hardware in Windows.** Speakers, microphone, camera, keyboard, mouse,
 networking, and battery status work in the guest. Audio is tuned for low
-latency, including screen reader use.
+latency, including screen reader use. You won't notice that  you're using a VM.
 
 **A simple unattended install.** Run setup, answer a few questions, and wait
 for your Windows desktop. `wn` downloads Windows, builds the VM, installs the
@@ -49,7 +49,7 @@ uv tool install -e ./wn
 wn setup
 ```
 
-`uv tool install -e` puts `wn` on your `PATH`, so you can run it from any
+`uv tool install -e` puts `wn` on your `PATH` so you can run it from any
 folder. It runs the code in the cloned folder. To update it, run `git pull` in
 that folder, then run `uv tool upgrade wn` to install any new packages it
 needs. If `wn` is not found, run `uv tool update-shell` and open a new
@@ -58,8 +58,8 @@ terminal.
 Press Return to keep each default. The apps and the Windows edition are menus.
 Use the arrow keys to move through a menu, and press Space to select or
 unselect an app. Press Return to accept your choice, or press Escape or
-Control+C to cancel setup. If `wn` can't show the menus, it tells you why and
-asks you to type your answers instead. Setup will tell you when the VM is
+Control+C to cancel setup.
+Once you've answered all the questions, grab a book or a coffee and wait. Setup will tell you when the VM is
 ready.
 
 ## Unattended setup
@@ -114,7 +114,7 @@ them.
 | `taskmon` | Taskmon, an accessible task manager, in place of Task Manager |
 | `debloat` | Win11Debloat, which removes preinstalled apps and turns off telemetry and ads with its default settings |
 
-For an unattended run, list the apps with `--software`:
+If you are running WN non-interactively, you can list the apps with the `--software` flag:
 
 ```sh
 wn setup --yes --software nvda,jaws,winget
@@ -122,11 +122,11 @@ wn setup --yes --software nvda,jaws,winget
 
 To install no apps, pass `--software none`.
 
-If you choose more than one screen reader, setup asks which one starts when you
+If you choose more than one screen reader, setup will also ask which one should start when you
 sign in. To choose without being asked, pass `--start-screen-reader`, for
 example `--start-screen-reader jaws`. With `--yes`, NVDA starts.
 
-You can choose only one of `taskmgr` and `taskmon`, because both replace Task
+You can choose only one of `taskmgr` and `taskmon` because both replace Task
 Manager.
 
 ## Windows editions
@@ -138,8 +138,8 @@ page.
 
 It can also install Windows 11 IoT Enterprise LTSC 2024. Choose **IoT
 Enterprise LTSC** in the edition menu, or pass `--edition "IoT Enterprise
-LTSC"`. Microsoft doesn't offer this ISO as a public download, so `wn`
-downloads it from a mirror on archive.org. Before it uses the file, `wn`
+LTSC"`. Microsoft doesn't offer this ISO as a public download. To get around this limitation,
+`wn` downloads it from a mirror on archive.org. Before it uses the file, `wn`
 checks it against a pinned SHA256 hash and file size. If the first mirror
 fails, `wn` will try a second (and admittedly less reliable) one.
 
@@ -180,7 +180,7 @@ Before you turn the display on or off, stop the VM. Afterward, quit and reopen
 UTM.
 
 For everyday use, type in the UTM window. Command maps to the Windows key.
-Control and Option together capture or release the keyboard.
+Control and Option together capture or release the keyboard (with Voiceover enabled). If you do not have Voiceover on, press Control+Command+Option.
 
 If you prefer to grab the Mac keyboard directly, or use the VM headless, run
 `wn grab`. Press Control, Option, and Command together to release or
