@@ -8,16 +8,16 @@ experience is slow and leaves audio, the camera, the microphone, and other Mac
 hardware unfinished. Getting everything working takes more tinkering than it
 should.
 
-`wn` handles that work for you by createing a fast Windows 11 ARM virtual
+`wn` handles that work for you by creating a fast Windows 11 ARM virtual
 machine in UTM with working audio, microphone, camera, networking, battery
 status, and optional shared folders. Setup is unattended and the finished VM can be controlled from the
 terminal, either by you, your scripts, or your agents.
 
 ## What you get
 
-**Near native speed.** `wn` uses Apple's hardware virtualization with a UTM
+**Near-native speed.** `wn` uses Apple's hardware virtualization with a UTM
 configuration tested on Apple silicon. Published Geekbench 6 results on an M4
-Mac mini put UTM at 3144 single core and 8788 multi core, compared with 3141
+Mac mini put UTM at 3144 single-core and 8788 multi-core, compared with 3141
 and 7958 in Parallels.
 
 **Mac hardware in Windows.** Speakers, microphone, camera, keyboard, mouse,
@@ -106,9 +106,9 @@ first sign in. Setup asks which apps to install. NVDA is selected by default. He
 | `nvda` | NVDA screen reader |
 | `jaws` | JAWS screen reader |
 | `store` | Microsoft Store, for editions of Windows that don't include it (such as IoT LTSC) |
-| `winget` | Winget package manager, for editions of Windows that don't include it (such as IOT LTSC) |
+| `winget` | Winget package manager, for editions of Windows that don't include it (such as IoT LTSC) |
 | `scoop` | Scoop package manager |
-| `notepad2` | Notepad2 text editor. Replaces the stock Windows notepad. |
+| `notepad2` | Notepad2 text editor. Replaces the stock Windows Notepad. |
 | `taskmgr` | The classic Windows 7 Task Manager, in place of the Windows 11 one |
 | `taskmon` | Taskmon, an accessible task manager, in place of Task Manager |
 | `debloat` | Win11Debloat, which removes preinstalled apps and turns off telemetry and ads with its default settings |
@@ -169,7 +169,7 @@ continues.
 | `wn screenshot screen.png` | Saves the Windows screen as a PNG. |
 | `wn display off` | Makes the VM headless, so UTM opens no window. `wn display on` brings the window back, and `wn display` shows which one the VM uses. Stop the VM first, then quit and reopen UTM. |
 | `wn grab` | Sends every Mac key press to Windows. The first run builds the key helper, which requires the Xcode Command Line Tools (`xcode-select --install`). |
-| `wn delete` | Deletes the default VM, its disk, and everything wn made for it on the Mac. Stop the VM first. Name another VM with `wn delete NAME`. Deleting the last VM in the config also removes the wn agent. Use `--all` instead of a name to delete every VM in the config, the wn agent, the download cache, the share files, wn-agent.app, and the config file. Use `--cache` instead to delete only the download cache. |
+| `wn delete` | Deletes the default VM, its disk, and everything `wn` made for it on the Mac. Stop the VM first. Name another VM with `wn delete NAME`. Deleting the last VM in the config also removes the `wn` agent. Use `--all` instead of a name to delete every VM in the config, the `wn` agent, the download cache, the share files, wn-agent.app, and the config file. Use `--cache` instead to delete only the download cache. |
 
 Run `wn <command> --help` for the options available to a command.
 
@@ -208,16 +208,16 @@ work.
 |---|---|
 | `wn list` | Lists the VMs, their state, and the default VM. |
 | `wn default` | Prints the default VM. |
-| `wn default Work` | Makes Work the default VM. If UTM has a VM named Work that wn does not know yet, this also adds it. |
-| `wn rename Work Office` | Renames the VM Work to Office, in UTM and in wn. Its shares, clipboard, battery, and camera keep working. Stop every VM first, because UTM restarts. The Windows computer name stays the same. |
+| `wn default Work` | Makes Work the default VM. If UTM has a VM named Work that `wn` does not know yet, this also adds it. |
+| `wn rename Work Office` | Renames the VM Work to Office, in UTM and in `wn`. Its shares, clipboard, battery, and camera keep working. Stop every VM first, because UTM restarts. The Windows computer name stays the same. |
 
 With no name, `wn status`, `wn shares`, and `wn agent status` report every
 VM. Each share name can be used by only one VM, so two VMs cannot both have a
 share named Projects. One Mac folder can be shared with only one VM. Each VM
 needs a name that no other VM in UTM uses.
 
-One wn agent serves every VM. It picks up new VMs and changed settings within
-30 seconds. After you update wn, run `wn agent --install` so the agent runs
+One `wn` agent serves every VM. It picks up new VMs and changed settings within
+30 seconds. After you update `wn`, run `wn agent --install` so the agent runs
 the new code.
 
 ## Shared folders
@@ -243,7 +243,7 @@ do not receive change notifications and may need a manual refresh. Mac
 symlinks do not appear in Windows. Run `wn share --help` for the full
 list of file name, attribute, and path limitations.
 
-The wn agent must be running while a folder is shared. If the Mac is asleep or
+The `wn` agent must be running while a folder is shared. If the Mac is asleep or
 the agent is stopped, Windows file operations wait until the Mac side is
 available again without losing data.
 
@@ -259,7 +259,7 @@ wn clipboard on
 ```
 
 This installs wn-clipboard in Windows. It starts when you sign in and gets
-each text you copy on the Mac from the wn agent, which must be running. Only
+any text you copy on the Mac from the `wn` agent, which must be running. Only
 plain text is sent. Check the connection with `wn clipboard status`, and stop
 sending with `wn clipboard off`.
 
@@ -308,7 +308,7 @@ Windows VM. The repository contains the CLI and its help, which gives the
 agent everything it needs to start Windows, inspect the screen, and send
 keyboard or mouse input.
 
-No plugin, server, or agent specific configuration is required.
+No plugin, server, or agent-specific configuration is required.
 
 ## Key map
 
@@ -332,7 +332,7 @@ press Windows+Ctrl+O to open the On-Screen Keyboard, choose **Options**, turn
 on the numeric keypad, and then press **NumLock** on the On-Screen Keyboard.
 Also make sure that **Num Lock is forced on** is turned off in UTM's settings.
 
-Older versions of wn told you to set up the screen reader key with Karabiner-Elements. However, you no longer need to do this. If you followed those steps, set Caps Lock back to Caps Lock in System Settings > Keyboard > Keyboard Shortcuts > Modifier Keys.
+Older versions of `wn` told you to set up the screen reader key with Karabiner-Elements. However, you no longer need to do this. If you followed those steps, set Caps Lock back to Caps Lock in System Settings > Keyboard > Keyboard Shortcuts > Modifier Keys.
 
 ## Current limitations
 
@@ -357,7 +357,7 @@ understood, tested, and thoughtfully integrated. Pull requests that amount to
 careless AI slop will be rejected.
 
 A lot of thought and deliberate work has gone into `wn`. While Claude has been used to write substantial portions of
-the code, it only did so after considerable pushback by someone that spent time understanding what he was doing.
+the code, it only did so after considerable pushback by someone who spent time understanding what he was doing.
 This is not a vibecoded product, and contributions should respect the same standard.
 
 ## Development
