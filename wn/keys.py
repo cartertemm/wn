@@ -1,6 +1,8 @@
 """Parse key combos such as ``ctrl+alt+del`` into QEMU qcode names."""
 
+import contextlib
 import difflib
+import signal
 import time
 
 from wn.errors import WnError
@@ -10,6 +12,7 @@ MAX_CLOSE_MATCHES = 3
 MILLISECONDS_PER_SECOND = 1000
 DEFAULT_HOLD_MS = 50
 INPUT_SEND_EVENT = "input-send-event"
+INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 
 MODIFIER_QCODES = ("ctrl", "ctrl_r", "shift", "shift_r", "alt", "alt_r", "meta_l", "meta_r")
 
@@ -140,9 +143,55 @@ def combos_to_input_steps(combos, delay_ms, hold_ms=None):
 	return steps
 
 
+def ignore_interrupt_signals():
+	for number in INTERRUPT_SIGNALS:
+		signal.signal(number, signal.SIG_IGN)
+
+
+def _interrupt_once(signal_number, frame):
+	ignore_interrupt_signals()
+	raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def one_interrupt():
+	"""Turn the first Ctrl+C, closed terminal, or SIGTERM into KeyboardInterrupt and ignore later ones, so that cleanup inside the block always finishes. A signal that was already ignored, as under nohup, stays ignored."""
+	previous = {number: signal.getsignal(number) for number in INTERRUPT_SIGNALS}
+	for number, handler in previous.items():
+		if handler is not signal.SIG_IGN:
+			signal.signal(number, _interrupt_once)
+	try:
+		yield
+	finally:
+		for number, handler in previous.items():
+			signal.signal(number, handler)
+
+
+def _is_press(event):
+	return bool(event["data"].get("down"))
+
+
+def _release(client, held):
+	"""Release the pressed events, last pressed first. This runs after an earlier error, which matters more than a new one."""
+	if held:
+		with contextlib.suppress(WnError):
+			client.execute(INPUT_SEND_EVENT, {"events": [dict(event, data=dict(event["data"], down=False)) for event in reversed(held)]})
+
+
 def send_input_steps(client, steps, sleep=None):
-	"""Send each step with ``input-send-event`` and pause after it."""
+	"""Send each step with ``input-send-event`` and pause after it. If a step fails or is interrupted, release what is still pressed."""
 	sleep = sleep or time.sleep
-	for arguments, pause_ms in steps:
-		client.execute(INPUT_SEND_EVENT, arguments)
-		sleep(pause_ms / MILLISECONDS_PER_SECOND)
+	held = []
+	with one_interrupt():
+		try:
+			for arguments, pause_ms in steps:
+				presses = [event for event in arguments["events"] if _is_press(event)]
+				held += presses
+				client.execute(INPUT_SEND_EVENT, arguments)
+				if not presses:
+					held.clear()
+				sleep(pause_ms / MILLISECONDS_PER_SECOND)
+		except BaseException:
+			ignore_interrupt_signals()
+			_release(client, held)
+			raise
