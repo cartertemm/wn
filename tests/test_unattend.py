@@ -19,6 +19,7 @@ from wn.unattend import (
 	mac_time_zone,
 	privacy_label,
 	setup_commands,
+	username_for,
 	windows_time_zone,
 )
 
@@ -328,9 +329,15 @@ class ValidationTests(unittest.TestCase):
 				build_unattend(options(computer_name=name))
 
 	def test_rejects_bad_username(self):
-		for name in ("", "a/b", "x" * 21):
-			with self.assertRaises(UnattendError):
+		for name in ("", "a/b", "x" * 21, "bob.", "Administrator", "SYSTEM", "windows"):
+			with self.subTest(name=name), self.assertRaises(UnattendError):
 				build_unattend(options(username=name))
+
+	def test_username_for_mac_username(self):
+		for mac_username, username in (("carter", "carter"), ("a+b", "ab"), ("x" * 19 + ".yz", "x" * 19), ("bob.", "bob"), ("guest", "user"), ("windows", "user"), ("@", "user")):
+			with self.subTest(mac_username=mac_username):
+				self.assertEqual(username_for(mac_username, "WINDOWS"), username)
+		self.assertEqual(username_for("user", "USER"), "winuser")
 
 	def test_rejects_long_command(self):
 		with self.assertRaises(UnattendError):
