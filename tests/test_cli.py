@@ -1979,6 +1979,26 @@ class SetupCommandTests(CLITestCase):
 			exit_code, options, _, stderr = self.run_setup("--yes")
 		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
 
+	def test_ctrl_c_at_a_question_cancels_setup(self):
+		with mock.patch("wn.cli.Prompter.ask", side_effect=KeyboardInterrupt):
+			exit_code, options, stdout, stderr = self.run_setup()
+		self.assertEqual((exit_code, options, stdout, stderr), (1, None, "\n", "wn: error: setup was canceled. No VM was created\n"))
+
+	def test_setup_that_stops_early_says_what_to_do_next(self):
+		for error, next_steps, message in (
+			(KeyboardInterrupt(), "Do this.", "setup was canceled. Do this."),
+			(KeyboardInterrupt(), "", "setup was canceled. No VM was created"),
+			(WnError("it failed"), "Do this.", "it failed\nDo this."),
+			(WnError("it failed"), "", "it failed"),
+		):
+			with self.subTest(error=error, next_steps=next_steps), mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.agent.fix_battery") as fix_battery:
+				installer_class.return_value.run.side_effect = error
+				installer_class.return_value.next_steps.return_value = next_steps
+				stderr = io.StringIO()
+				exit_code = main(["setup", "--yes"], backend_factory=lambda config, name: self.utm, stdout=io.StringIO(), stderr=stderr, stdin=io.StringIO())
+				self.assertEqual((exit_code, stderr.getvalue()), (1, "wn: error: {}\n".format(message)))
+				fix_battery.assert_not_called()
+
 	def test_yes_with_flags(self):
 		_, options, _, _ = self.run_setup("--yes", "--name", "Win", "--username", "carter", "--password", "pw", "--cpus", "4",
 			"--memory-mib", "4096", "--disk-gib", "80", "--headless", "--software", "none", "--edition", "Home", "--downloads-dir", "/tmp/dl")

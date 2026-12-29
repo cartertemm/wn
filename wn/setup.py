@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import enum
 import os
 import shlex
 import shutil
@@ -197,6 +198,14 @@ def wait_for_vm(backend, name, sleep=time.sleep, clock=time.monotonic):
 		sleep(SHORT_POLL_SECONDS)
 
 
+class Stage(enum.Enum):
+	"""How far wn setup got, which decides what the user must do after it stops early."""
+	NO_VM = enum.auto()
+	NOT_IN_UTM = enum.auto()
+	INSTALLING = enum.auto()
+	INSTALLED = enum.auto()
+
+
 class Installer:
 	"""Runs every step of ``wn setup``. The collaborators are parameters so tests can replace them."""
 
@@ -214,6 +223,7 @@ class Installer:
 		self.install_agent = install_agent
 		self.keep_awake = keep_awake
 		self.started_at = clock()
+		self.stage = Stage.NO_VM
 		self.bundle = os.path.join(os.path.expanduser(options.bundle_dir), options.name + BUNDLE_SUFFIX)
 		self.battery_file = options.battery_file or default_battery_file(options.name)
 
@@ -231,13 +241,16 @@ class Installer:
 		downloads = self.fetch(self.options.downloads_dir, apps=apps_named(self.options.software), report=self.report,
 			pinned_iso=EDITIONS[self.options.edition].pinned_iso, local_iso=self.options.iso, output=self.output)
 		self.create_bundle(downloads)
+		self.stage = Stage.NOT_IN_UTM
 		self.register_vm()
 		self.report("Restarting UTM so it finds the new VM")
 		self.restart_utm_and_wait()
+		self.stage = Stage.INSTALLING
 		self.report("Starting the VM. Windows Setup runs on its own from here")
 		self.backend.start()
 		self.press_keys_at_boot_prompt()
 		self.wait_for_install()
+		self.stage = Stage.INSTALLED
 		if not self.options.headless:
 			self.switch_to_final_display()
 		else:
@@ -246,6 +259,20 @@ class Installer:
 		self.update_agent()
 		self.print_summary(address)
 		return address
+
+	def next_steps(self):
+		"""Say what a setup that stopped early left behind and what to do about it. Return an empty string when it left no VM."""
+		name = self.options.name
+		wn = wn_command()
+		if self.stage is Stage.NO_VM:
+			return ""
+		if self.stage is Stage.INSTALLED:
+			text = "Windows is installed in the VM '{}'.".format(name)
+			return text + " To finish, run this command:\n  {} agent --install".format(wn) if self.needs_agent() else text
+		delete = "\n  {} delete {}\nFinished downloads are kept for the next {} setup.".format(wn, shlex.quote(name), wn)
+		if self.stage is Stage.NOT_IN_UTM:
+			return "The VM '{}' is not finished. To remove it, quit UTM, open it again, and run this command:{}".format(name, delete)
+		return "The VM '{}' is not finished and may still be running. To remove it, run these commands:\n  {} stop {} --force{}".format(name, wn, shlex.quote(name), delete)
 
 	def check_ready(self):
 		if not os.path.isdir(UTM_APP_PATH):
@@ -340,7 +367,7 @@ class Installer:
 	def restart_utm_and_wait(self):
 		running = running_vm_names(self.backend)
 		if running:
-			raise SetupError("wn setup restarts UTM, which stops every running VM. Running: {}. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run {} setup again".format(", ".join(running), self.bundle, wn_command()))
+			raise SetupError("wn setup restarts UTM, which stops every running VM. Running: {}. Stop them first".format(", ".join(running)))
 		self.restart()
 		wait_for_vm(self.backend, self.options.name, self.sleep, self.clock)
 
@@ -477,8 +504,11 @@ class Installer:
 			update_config_file({"keymap": dict(load_config().keymap, caps_lock=CAPS_LOCK_TARGET)})
 		self.report("Added {} to {}".format(self.options.name, config_path()))
 
+	def needs_agent(self):
+		return self.options.battery or self.options.camera or self.options.remap_caps_lock
+
 	def update_agent(self):
-		if self.options.battery or self.options.camera or self.options.remap_caps_lock:
+		if self.needs_agent():
 			self.start_agent()
 		elif os.path.exists(launch_agent_path()) and not agent_has_work(load_config()):
 			self.output.write("If you no longer want the wn agent, run {} agent --uninstall\n".format(wn_command()))

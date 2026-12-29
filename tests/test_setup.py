@@ -483,6 +483,42 @@ class RunTests(InstallerTestCase):
 			self.installer().run()
 		self.assertEqual(self.config_values()["vms"], {"Windows": {"camera": True, "battery_sync": True}})
 
+	def next_steps_after_stop_in(self, step, **options):
+		"""Stop setup in ``step`` in each way it can stop, and return what it says to do next."""
+		steps = set()
+		for error in (KeyboardInterrupt(), SetupError("it failed")):
+			self.setUp()
+			installer = self.installer(**options)
+			with mock.patch.object(installer, step, side_effect=error), self.assertRaises(type(error)):
+				installer.run()
+			steps.add(installer.next_steps())
+		self.assertEqual(len(steps), 1)
+		return steps.pop()
+
+	def test_stop_before_the_vm_exists_needs_no_steps(self):
+		for step in ("check_ready", "fetch", "create_bundle"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step), "")
+
+	def test_stop_before_utm_has_the_vm_says_to_reopen_utm(self):
+		for step in ("register_vm", "restart_utm_and_wait"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step),
+					"The VM 'Windows' is not finished. To remove it, quit UTM, open it again, and run this command:\n  wn delete Windows\nFinished downloads are kept for the next wn setup.")
+
+	def test_stop_during_the_install_says_how_to_remove_the_vm(self):
+		for step in ("press_keys_at_boot_prompt", "wait_for_install"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step, name="My VM", battery=False),
+					"The VM 'My VM' is not finished and may still be running. To remove it, run these commands:\n  wn stop 'My VM' --force\n  wn delete 'My VM'\nFinished downloads are kept for the next wn setup.")
+
+	def test_stop_after_windows_is_installed_keeps_the_vm(self):
+		for step in ("finish_bundle", "wait_for_ip", "update_agent", "print_summary"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step, headless=True), "Windows is installed in the VM 'Windows'. To finish, run this command:\n  wn agent --install")
+		self.assertEqual(self.next_steps_after_stop_in("wait_for_ip", headless=True, battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
+		self.assertEqual(self.next_steps_after_stop_in("switch_to_final_display", battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
+
 	def test_vm_is_not_registered_when_the_bundle_is_not_created(self):
 		with mock.patch("wn.setup.create_empty_qcow2", side_effect=OSError("disk full")), self.assertRaises(SetupError):
 			self.installer().run()
@@ -624,7 +660,7 @@ class FailureTests(InstallerTestCase):
 		with self.assertRaises(SetupError) as context:
 			installer.run()
 		self.assertIn("Linux", str(context.exception))
-		self.assertEqual(str(context.exception), "wn setup restarts UTM, which stops every running VM. Running: Linux. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run wn setup again".format(installer.bundle))
+		self.assertEqual(str(context.exception), "wn setup restarts UTM, which stops every running VM. Running: Linux. Stop them first")
 		self.assertEqual(self.restarts, [])
 
 	def test_vm_started_during_install_blocks_the_second_restart(self):

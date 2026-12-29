@@ -1125,19 +1125,16 @@ def run_battery(context):
 	run_battery_command(context.arguments, BatteryFile(battery_file_path(context.vm_name, context.vm)), context.stdout, agent.battery_status)
 
 
-def run_setup(context):
+def _setup_options(context):
+	"""Ask the setup questions and return the SetupOptions, or None when the user does not want to use their ISO."""
 	arguments = context.arguments
 	iso = _check_iso(arguments.iso) if arguments.iso is not None else None
-	try:
-		require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
-	except KeyboardInterrupt:
-		raise WnError(SETUP_CANCELED) from None
+	require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
 	check_no_running_vms(context.backend_for(arguments.name))
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):
-		context.print(SETUP_CANCELED)
-		return EXIT_FAILURE
-	options = SetupOptions(
+		return None
+	return SetupOptions(
 		bundle_dir=arguments.output,
 		downloads_dir=arguments.downloads_dir,
 		battery=not arguments.no_battery,
@@ -1145,7 +1142,31 @@ def run_setup(context):
 		iso=iso,
 		**answers
 	)
-	Installer(options, context.stdout).run()
+
+
+def _run_installer(context, installer):
+	"""Run ``installer``. When it stops early, add what it left behind and what to do next to the error."""
+	try:
+		installer.run()
+	except KeyboardInterrupt:
+		context.print("")
+		steps = installer.next_steps()
+		raise WnError("setup was canceled. " + steps if steps else SETUP_CANCELED) from None
+	except WnError as error:
+		steps = installer.next_steps()
+		raise WnError("{}\n{}".format(error, steps) if steps else str(error)) from None
+
+
+def run_setup(context):
+	try:
+		options = _setup_options(context)
+	except KeyboardInterrupt:
+		context.print("")
+		raise WnError(SETUP_CANCELED) from None
+	if options is None:
+		context.print(SETUP_CANCELED)
+		return EXIT_FAILURE
+	_run_installer(context, Installer(options, context.stdout))
 	if options.battery:
 		agent.fix_battery(load_config(), context.stdout, _is_interactive(context), options.name)
 
