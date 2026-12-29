@@ -7,6 +7,7 @@ import tempfile
 
 from wn.downloads import BYTES_PER_MB, fetch_utm, latest_utm
 from wn.errors import WnError
+from wn.payload import mounted
 from wn.setup import UTM_APP_PATH, open_utm, quit_utm
 
 MINIMUM_VERSION = "5.0.8"
@@ -46,7 +47,7 @@ def require_utm(output, ask, check_no_running_vms):
 	if not ask("Download UTM {} ({} MB) from its official GitHub page and install it in /Applications?".format(new_version, size // BYTES_PER_MB)):
 		raise manual
 	with tempfile.TemporaryDirectory(prefix="wn-utm-") as directory:
-		_install(fetch_utm(directory, source, output), os.path.join(directory, "mount"), replace=version is not None)
+		_install(fetch_utm(directory, source, output), replace=version is not None)
 	output.write("Installed UTM {}\n".format(new_version))
 	open_utm()
 
@@ -57,9 +58,8 @@ def _run(*command):
 		raise WnError("cannot install UTM. {} failed: {}".format(command[0], result.stderr.strip()))
 
 
-def _install(image, mount, replace):
-	_run("hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount, image)
-	try:
+def _install(image, replace):
+	with mounted(image) as mount:
 		app = os.path.join(mount, "UTM.app")
 		_run("codesign", "--verify", "--strict", "--deep", "-R", SIGNATURE_REQUIREMENT, app)
 		with tempfile.TemporaryDirectory(dir=os.path.dirname(UTM_APP_PATH), prefix=".wn-utm-") as staging:
@@ -73,5 +73,3 @@ def _install(image, mount, replace):
 					open_utm()
 					raise
 			os.rename(staged_app, UTM_APP_PATH)
-	finally:
-		subprocess.run(["hdiutil", "detach", mount], capture_output=True)
