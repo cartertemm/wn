@@ -480,16 +480,17 @@ class RunTests(InstallerTestCase):
 					"The VM 'Windows' is not finished. To remove it, quit UTM, open it again, and run this command:\n  wn delete Windows\nFinished downloads are kept for the next wn setup.")
 
 	def test_stop_during_the_install_says_how_to_remove_the_vm(self):
-		for step in ("press_keys_at_boot_prompt", "wait_for_install", "finish_bundle"):
+		for step in ("press_keys_at_boot_prompt", "wait_for_install"):
 			with self.subTest(step=step):
 				self.assertEqual(self.next_steps_after_stop_in(step, name="My VM", battery=False),
 					"The VM 'My VM' is not finished and may still be running. To remove it, run these commands:\n  wn stop 'My VM' --force\n  wn delete 'My VM'\nFinished downloads are kept for the next wn setup.")
 
 	def test_stop_after_windows_is_installed_keeps_the_vm(self):
-		for step in ("wait_for_ip", "update_agent", "print_summary"):
+		for step in ("finish_bundle", "wait_for_ip", "update_agent", "print_summary"):
 			with self.subTest(step=step):
 				self.assertEqual(self.next_steps_after_stop_in(step, headless=True), "Windows is installed in the VM 'Windows'. To finish, run this command:\n  wn agent --install")
 		self.assertEqual(self.next_steps_after_stop_in("wait_for_ip", headless=True, battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
+		self.assertEqual(self.next_steps_after_stop_in("switch_to_final_display", battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
 
 	def test_vm_is_not_registered_when_the_bundle_is_not_created(self):
 		with mock.patch("wn.setup.create_empty_qcow2", side_effect=OSError("disk full")), self.assertRaises(SetupError):

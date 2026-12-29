@@ -233,11 +233,11 @@ class Installer:
 		self.backend.start()
 		self.press_keys_at_boot_prompt()
 		self.wait_for_install()
+		self.stage = Stage.INSTALLED
 		if not self.options.headless:
 			self.switch_to_final_display()
 		else:
 			self.finish_bundle(display=None)
-		self.stage = Stage.INSTALLED
 		address = self.wait_for_ip()
 		self.update_agent()
 		self.print_summary(address)
