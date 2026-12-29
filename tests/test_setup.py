@@ -519,6 +519,12 @@ class RunTests(InstallerTestCase):
 		self.assertEqual(self.next_steps_after_stop_in("wait_for_ip", headless=True, battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
 		self.assertEqual(self.next_steps_after_stop_in("switch_to_final_display", battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
 
+	def test_unknown_mac_time_zone_warns_and_uses_utc(self):
+		with mock.patch("wn.setup.mac_time_zone", return_value=None):
+			self.installer().run()
+		self.assertEqual(self.payload_calls[0][0].time_zone, "UTC")
+		self.assertIn("Warning: cannot find the Windows time zone that matches this Mac. Windows will use UTC\n", self.output.getvalue())
+
 	def test_vm_is_not_registered_when_the_bundle_is_not_created(self):
 		with mock.patch("wn.setup.create_empty_qcow2", side_effect=OSError("disk full")), self.assertRaises(SetupError):
 			self.installer().run()

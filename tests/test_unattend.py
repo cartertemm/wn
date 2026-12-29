@@ -353,9 +353,12 @@ class TimeZoneTests(unittest.TestCase):
 	def test_known_zone(self):
 		self.assertEqual(windows_time_zone("America/Phoenix"), "US Mountain Standard Time")
 		self.assertEqual(windows_time_zone("Europe/Berlin"), "W. Europe Standard Time")
+		self.assertEqual(windows_time_zone("Asia/Kolkata"), "India Standard Time")
+		self.assertEqual(windows_time_zone("Europe/Kyiv"), "FLE Standard Time")
+		self.assertEqual(windows_time_zone("UTC"), "UTC")
 
-	def test_unknown_zone_is_utc(self):
-		self.assertEqual(windows_time_zone("Mars/Olympus"), "UTC")
+	def test_unknown_zone_is_none(self):
+		self.assertIsNone(windows_time_zone("Mars/Olympus"))
 
 	def test_mac_time_zone_from_link(self):
 		with tempfile.TemporaryDirectory() as directory:
@@ -364,7 +367,7 @@ class TimeZoneTests(unittest.TestCase):
 			self.assertEqual(mac_time_zone(link), "Eastern Standard Time")
 
 	def test_mac_time_zone_missing_link(self):
-		self.assertEqual(mac_time_zone("/nonexistent/localtime"), "UTC")
+		self.assertIsNone(mac_time_zone("/nonexistent/localtime"))
 
 
 GUEST_TOOLS = "utm-guest-tools-0.1.271.exe"

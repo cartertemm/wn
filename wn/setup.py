@@ -24,7 +24,7 @@ from wn.payload import BATTERY_DRIVER, build_payload_iso, clone_file
 from wn.qcow2 import create_empty_qcow2
 from wn.qmp import QMPConnectionError, QMPError, qmp_client_for
 from wn.screendump import looks_drawn, take_screendump
-from wn.unattend import DEFAULT_EDITION, EDITIONS, SETUP_DONE_MARKER, SETUP_DONE_TEXT, SETUP_REBOOTING_TEXT, UnattendOptions, computer_name_for, mac_time_zone
+from wn.unattend import DEFAULT_EDITION, DEFAULT_TIME_ZONE, EDITIONS, SETUP_DONE_MARKER, SETUP_DONE_TEXT, SETUP_REBOOTING_TEXT, UnattendOptions, computer_name_for, mac_time_zone
 from wn.utm_config import (
 	BUNDLE_SUFFIX,
 	DATA_DIRECTORY_NAME,
@@ -354,12 +354,15 @@ class Installer:
 
 	def unattend_options(self):
 		options = self.options
+		time_zone = mac_time_zone()
+		if time_zone is None:
+			self.report("Warning: cannot find the Windows time zone that matches this Mac. Windows will use {}".format(DEFAULT_TIME_ZONE))
 		return UnattendOptions(
 			username=options.username,
 			password=options.password,
 			computer_name=computer_name_for(options.name),
 			edition=options.edition,
-			time_zone=mac_time_zone(),
+			time_zone=time_zone or DEFAULT_TIME_ZONE,
 			num_lock_off=options.remap_caps_lock,
 			privacy_off=options.privacy_off,
 		)

@@ -1,5 +1,6 @@
 """Generate an ``autounattend.xml`` that installs Windows 11 ARM64 with no questions."""
 
+import ctypes
 import dataclasses
 import os
 import re
@@ -9,7 +10,6 @@ from typing import Optional, Tuple
 from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, PinnedIso
 from wn.apps import apps_named
 from wn.errors import WnError
-from wn.windows_timezones import IANA_TO_WINDOWS
 
 UNATTEND_NAMESPACE = "urn:schemas-microsoft-com:unattend"
 WCM_NAMESPACE = "http://schemas.microsoft.com/WMIConfig/2002/State"
@@ -42,6 +42,8 @@ FALLBACK_COMPUTER_NAME = "WINDOWS-VM"
 COMPUTER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 LOCALTIME_PATH = "/etc/localtime"
 ZONEINFO_MARKER = "zoneinfo/"
+ICU_PATH = "/usr/lib/libicucore.dylib"
+WINDOWS_TIME_ZONE_MAX_LENGTH = 128
 
 PAYLOAD_TAG = r"wn\payload.tag"
 VIRTIO_FOLDER = "virtio"
@@ -156,17 +158,26 @@ class UnattendOptions:
 
 
 def windows_time_zone(iana_name):
-	return IANA_TO_WINDOWS.get(iana_name, DEFAULT_TIME_ZONE)
+	"""Return the Windows time zone ID that macOS has for ``iana_name``, or None when it has none."""
+	windows_id = (ctypes.c_uint16 * WINDOWS_TIME_ZONE_MAX_LENGTH)()
+	status = ctypes.c_int()
+	try:
+		length = ctypes.CDLL(ICU_PATH).ucal_getWindowsTimeZoneID(iana_name.encode("utf-16-le"), len(iana_name), windows_id, len(windows_id), ctypes.byref(status))
+	except (OSError, AttributeError):
+		return None
+	if status.value > 0:
+		return None
+	return "".join(map(chr, windows_id[:length])) or None
 
 
 def mac_time_zone(localtime_path=LOCALTIME_PATH):
-	"""Return the Windows time zone ID that matches the Mac's time zone, or UTC."""
+	"""Return the Windows time zone ID that matches the Mac's time zone, or None when it is not known."""
 	try:
 		target = os.readlink(localtime_path)
 	except OSError:
-		return DEFAULT_TIME_ZONE
+		return None
 	_, marker, iana_name = target.partition(ZONEINFO_MARKER)
-	return windows_time_zone(iana_name) if marker else DEFAULT_TIME_ZONE
+	return windows_time_zone(iana_name) if marker else None
 
 
 def computer_name_for(vm_name):
