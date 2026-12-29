@@ -231,8 +231,6 @@ class Installer:
 		return address
 
 	def check_ready(self):
-		if not os.path.isdir(UTM_APP_PATH):
-			raise SetupError("UTM is not installed. Get it from https://mac.getutm.app and put it in /Applications")
 		check_new_vm_name(self.options.name, self.battery_file if self.options.battery else None)
 		if self.backend.exists():
 			raise SetupError("UTM already has a VM named '{}'. Pick another name, or delete that VM first".format(self.options.name))
