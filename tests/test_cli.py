@@ -1947,7 +1947,7 @@ class SetupCommandTests(CLITestCase):
 	def run_setup(self, *argv, answers="", stdin_type=io.StringIO, stdout_type=io.StringIO):
 		stdout = stdout_type()
 		stderr = io.StringIO()
-		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.read_mac_hardware", return_value=self.mac), mock.patch("wn.cli.getpass.getuser", return_value=self.mac_username), mock.patch("wn.cli.getpass.getpass", return_value=""), mock.patch("wn.cli.agent.fix_battery") as self.fix_battery:
+		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.require_utm") as self.require_utm, mock.patch("wn.cli.read_mac_hardware", return_value=self.mac), mock.patch("wn.cli.getpass.getuser", return_value=self.mac_username), mock.patch("wn.cli.getpass.getpass", return_value=""), mock.patch("wn.cli.agent.fix_battery") as self.fix_battery:
 			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=stdin_type(answers))
 		options = installer_class.call_args[0][0] if installer_class.called else None
 		return exit_code, options, stdout.getvalue(), stderr.getvalue()
@@ -1978,6 +1978,16 @@ class SetupCommandTests(CLITestCase):
 		with mock.patch("wn.cli.require_utm_folders", side_effect=KeyboardInterrupt):
 			exit_code, options, _, stderr = self.run_setup("--yes")
 		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
+
+	def test_asks_about_utm_only_when_someone_can_answer(self):
+		self.run_setup("--yes", stdin_type=TerminalInput, stdout_type=TerminalOutput)
+		self.assertIsNone(self.require_utm.call_args[0][1])
+		self.run_setup(answers="\n" * 10)
+		self.assertIsNone(self.require_utm.call_args[0][1])
+		self.run_setup_in_terminal(menu_answers=[FakeTerminalMenu.CANCEL])
+		ask = self.require_utm.call_args[0][1]
+		with mock.patch("wn.cli.Prompter._read", side_effect=["", "n"]):
+			self.assertEqual([ask("Install?"), ask("Install?")], [True, False])
 
 	def test_ctrl_c_at_a_question_cancels_setup(self):
 		with mock.patch("wn.cli.Prompter.ask", side_effect=KeyboardInterrupt):

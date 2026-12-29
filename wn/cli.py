@@ -35,6 +35,7 @@ from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
 from wn.unattend import DEFAULT_EDITION, EDITIONS, PRIVACY_SETTING_NAMES, PRIVACY_SETTINGS, check_username, computer_name_for, privacy_label, username_for
+from wn.utm_app import require_utm
 from wn.utm_config import (
 	BLOCK_AUDIO,
 	BLOCK_BATTERY,
@@ -1129,8 +1130,12 @@ def _setup_options(context):
 	"""Ask the setup questions and return the SetupOptions, or None when the user does not want to use their ISO."""
 	arguments = context.arguments
 	iso = _check_iso(arguments.iso) if arguments.iso is not None else None
-	require_utm_folders(arguments.output, context.stdout, _is_interactive(context))
-	check_no_running_vms(context.backend_for(arguments.name))
+	interactive = _is_interactive(context)
+	check_vms = lambda: check_no_running_vms(context.backend_for(arguments.name))
+	ask = lambda question: Prompter(context.stdin, context.stdout).ask(question, True, _yes_or_no, default_text="Y/n")
+	require_utm(context.stdout, ask if interactive and not arguments.yes else None, check_vms)
+	check_vms()
+	require_utm_folders(arguments.output, context.stdout, interactive)
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):
 		return None
