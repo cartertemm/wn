@@ -67,7 +67,11 @@ def _install(image, mount, replace):
 			_run("ditto", app, staged_app)
 			if replace:
 				quit_utm()
-				_run("trash", UTM_APP_PATH)
+				try:
+					_run("trash", UTM_APP_PATH)
+				except WnError:
+					open_utm()
+					raise
 			os.rename(staged_app, UTM_APP_PATH)
 	finally:
 		subprocess.run(["hdiutil", "detach", mount], capture_output=True)

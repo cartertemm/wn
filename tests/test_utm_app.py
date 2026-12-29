@@ -40,7 +40,7 @@ class RequireUTMTests(unittest.TestCase):
 		self.commands.append(command[0])
 		if command[0] == "ditto":
 			os.makedirs(command[2])
-		if command[0] == "trash":
+		if command[0] == "trash" and self.failing_tool != "trash":
 			shutil.rmtree(command[1])
 		return subprocess.CompletedProcess(command, int(command[0] == self.failing_tool), "", "it broke\n")
 
@@ -123,3 +123,13 @@ class RequireUTMTests(unittest.TestCase):
 		self.assertTrue(os.path.exists(os.path.join(self.app, "Contents", "Info.plist")))
 		self.assertEqual(os.listdir(os.path.dirname(self.app)), ["UTM.app"])
 		self.quit.assert_not_called()
+
+	def test_failed_trash_keeps_the_old_utm_and_opens_it_again(self):
+		self.install("5.0.7")
+		self.failing_tool = "trash"
+		with self.assertRaisesRegex(WnError, "trash failed"):
+			self.require()
+		self.assertTrue(os.path.exists(os.path.join(self.app, "Contents", "Info.plist")))
+		self.assertEqual(os.listdir(os.path.dirname(self.app)), ["UTM.app"])
+		self.quit.assert_called_once_with()
+		self.open.assert_called_once_with()
