@@ -2,7 +2,6 @@
 
 import os
 import plistlib
-import shutil
 import subprocess
 import tempfile
 
@@ -63,13 +62,12 @@ def _install(image, mount, replace):
 	try:
 		app = os.path.join(mount, "UTM.app")
 		_run("codesign", "--verify", "--strict", "--deep", "-R", SIGNATURE_REQUIREMENT, app)
-		if replace:
-			quit_utm()
-			_run("trash", UTM_APP_PATH)
-		try:
-			_run("ditto", app, UTM_APP_PATH)
-		except BaseException:
-			shutil.rmtree(UTM_APP_PATH, ignore_errors=True)
-			raise
+		with tempfile.TemporaryDirectory(dir=os.path.dirname(UTM_APP_PATH), prefix=".wn-utm-") as staging:
+			staged_app = os.path.join(staging, "UTM.app")
+			_run("ditto", app, staged_app)
+			if replace:
+				quit_utm()
+				_run("trash", UTM_APP_PATH)
+			os.rename(staged_app, UTM_APP_PATH)
 	finally:
 		subprocess.run(["hdiutil", "detach", mount], capture_output=True)

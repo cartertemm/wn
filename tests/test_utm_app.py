@@ -76,7 +76,7 @@ class RequireUTMTests(unittest.TestCase):
 	def test_replaces_an_old_utm(self):
 		self.install("5.0.7")
 		self.require()
-		self.assertEqual(self.commands, ["hdiutil", "codesign", "trash", "ditto", "hdiutil"])
+		self.assertEqual(self.commands, ["hdiutil", "codesign", "ditto", "trash", "hdiutil"])
 		self.check_vms.assert_called_once_with()
 		self.quit.assert_called_once_with()
 
@@ -113,3 +113,13 @@ class RequireUTMTests(unittest.TestCase):
 		with self.assertRaisesRegex(WnError, "ditto failed"):
 			self.require()
 		self.assertFalse(os.path.exists(self.app))
+
+	def test_failed_copy_keeps_the_old_utm(self):
+		self.install("5.0.7")
+		self.failing_tool = "ditto"
+		with self.assertRaisesRegex(WnError, "ditto failed"):
+			self.require()
+		self.assertEqual(self.commands, ["hdiutil", "codesign", "ditto", "hdiutil"])
+		self.assertTrue(os.path.exists(os.path.join(self.app, "Contents", "Info.plist")))
+		self.assertEqual(os.listdir(os.path.dirname(self.app)), ["UTM.app"])
+		self.quit.assert_not_called()
