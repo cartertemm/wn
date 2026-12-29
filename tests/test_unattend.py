@@ -19,6 +19,7 @@ from wn.unattend import (
 	mac_time_zone,
 	privacy_label,
 	setup_commands,
+	username_for,
 	windows_time_zone,
 )
 
@@ -328,9 +329,15 @@ class ValidationTests(unittest.TestCase):
 				build_unattend(options(computer_name=name))
 
 	def test_rejects_bad_username(self):
-		for name in ("", "a/b", "x" * 21):
-			with self.assertRaises(UnattendError):
+		for name in ("", "a/b", "x" * 21, "bob.", "Administrator", "SYSTEM", "windows"):
+			with self.subTest(name=name), self.assertRaises(UnattendError):
 				build_unattend(options(username=name))
+
+	def test_username_for_mac_username(self):
+		for mac_username, username in (("carter", "carter"), ("a+b", "ab"), ("x" * 19 + ".yz", "x" * 19), ("bob.", "bob"), ("guest", "user"), ("windows", "user"), ("@", "user")):
+			with self.subTest(mac_username=mac_username):
+				self.assertEqual(username_for(mac_username, "WINDOWS"), username)
+		self.assertEqual(username_for("user", "USER"), "winuser")
 
 	def test_rejects_long_command(self):
 		with self.assertRaises(UnattendError):
@@ -346,9 +353,12 @@ class TimeZoneTests(unittest.TestCase):
 	def test_known_zone(self):
 		self.assertEqual(windows_time_zone("America/Phoenix"), "US Mountain Standard Time")
 		self.assertEqual(windows_time_zone("Europe/Berlin"), "W. Europe Standard Time")
+		self.assertEqual(windows_time_zone("Asia/Kolkata"), "India Standard Time")
+		self.assertEqual(windows_time_zone("Europe/Kyiv"), "FLE Standard Time")
+		self.assertEqual(windows_time_zone("UTC"), "UTC")
 
-	def test_unknown_zone_is_utc(self):
-		self.assertEqual(windows_time_zone("Mars/Olympus"), "UTC")
+	def test_unknown_zone_is_none(self):
+		self.assertIsNone(windows_time_zone("Mars/Olympus"))
 
 	def test_mac_time_zone_from_link(self):
 		with tempfile.TemporaryDirectory() as directory:
@@ -357,7 +367,7 @@ class TimeZoneTests(unittest.TestCase):
 			self.assertEqual(mac_time_zone(link), "Eastern Standard Time")
 
 	def test_mac_time_zone_missing_link(self):
-		self.assertEqual(mac_time_zone("/nonexistent/localtime"), "UTC")
+		self.assertIsNone(mac_time_zone("/nonexistent/localtime"))
 
 
 GUEST_TOOLS = "utm-guest-tools-0.1.271.exe"

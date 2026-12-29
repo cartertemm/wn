@@ -7,6 +7,7 @@ import getpass
 import json
 import os
 import shlex
+import signal
 import sys
 import time
 
@@ -33,7 +34,7 @@ from wn.setup import CAPS_LOCK_TARGET, DEFAULT_DISK_GIB, Installer, IsoReadError
 from wn.share_commands import ShareCommands
 from wn.shares import LIST_COMMAND, REMOVE_COMMAND, SHARE_COMMAND, SUPPORT_DIRECTORY
 from wn.text_input import text_to_combos
-from wn.unattend import DEFAULT_EDITION, EDITIONS, PRIVACY_SETTING_NAMES, PRIVACY_SETTINGS, privacy_label
+from wn.unattend import DEFAULT_EDITION, EDITIONS, PRIVACY_SETTING_NAMES, PRIVACY_SETTINGS, check_username, computer_name_for, privacy_label, username_for
 from wn.utm_app import require_utm
 from wn.utm_config import (
 	BLOCK_AUDIO,
@@ -44,7 +45,6 @@ from wn.utm_config import (
 	BLOCK_RAMFB,
 	BUNDLE_SUFFIX,
 	DEFAULT_BUNDLE_DIRECTORY,
-	DEFAULT_OPTIONS,
 	DISPLAY_HARDWARE_CHOICES,
 	FALLBACK_DISPLAY,
 	WINDOW_DISPLAY,
@@ -56,6 +56,7 @@ from wn.utm_config import (
 	set_headless,
 	update_additional_arguments,
 )
+from wn.vm_size import memory_gb_text, parse_memory_gb, read_mac_hardware, size_rules
 
 EXIT_SUCCESS = 0
 EXIT_FAILURE = 1
@@ -93,6 +94,39 @@ SHARE_EPILOG = """Limits:
   Mac symlinks do not appear in Windows.
   Paths longer than 260 characters need an app with long path support.
   While the Mac side cannot be reached (wn agent stopped, Mac asleep), file operations in the shared folder wait until it is back. Nothing is lost."""
+
+
+OVERVIEW = """wn runs Windows 11 on your Mac and controls it from the terminal.
+
+Get started:
+  {wn} setup                     Create a Windows 11 VM and install it
+  {wn} start                     Start Windows
+  {wn} stop                      Shut down Windows
+  {wn} status                    Show whether each VM is running
+
+Use Windows:
+  {wn} grab                      Send every Mac key press to Windows
+  {wn} key ctrl+alt+del          Press key combinations
+  {wn} type TEXT                 Type text
+  {wn} screenshot FILE           Save the Windows screen as a PNG file
+  {wn} display on                Give the VM a window (off: run it with no window)
+
+Work with the Mac:
+  {wn} share MAC-DIR VM-DIR      Show a Mac folder in Windows
+  {wn} shares                    List the shared folders
+  {wn} unshare NAME              Stop sharing a folder
+  {wn} clipboard on              Send the text you copy on the Mac to Windows
+  {wn} keymap set FROM TO        Make a Mac key reach Windows as another key
+
+Manage VMs:
+  {wn} list                      List the VMs and show the default VM
+  {wn} default NAME              Make NAME the default VM
+  {wn} rename OLD NEW            Rename a VM
+  {wn} delete NAME               Delete a VM and its disk
+
+Run {wn} --help to see every command.
+Run {wn} COMMAND --help to see the options of one command.
+"""
 
 
 def build_parser():
@@ -166,8 +200,8 @@ def _add_setup_parser(subcommands):
 	setup.add_argument("--name", default=DEFAULT_VM_NAME, help="VM name in UTM (default: %(default)s)")
 	setup.add_argument("--username", help="Windows user name (default: your Mac user name)")
 	setup.add_argument("--password", default="", help="Windows password (default: none)")
-	setup.add_argument("--cpus", type=int, default=DEFAULT_OPTIONS["cpu_count"], help="number of CPU cores (default: %(default)s)")
-	setup.add_argument("--memory-mib", type=int, default=DEFAULT_OPTIONS["memory_mib"], help="memory in MiB (default: %(default)s)")
+	setup.add_argument("--cpus", type=int, help="number of CPU cores (default: the Mac's performance cores, up to 8)")
+	setup.add_argument("--memory-mib", type=int, help="memory in MiB (default: half of the Mac's memory, from 4096 to 8192)")
 	setup.add_argument("--disk-gib", type=int, default=DEFAULT_DISK_GIB, help="disk size in GiB (default: %(default)s)")
 	setup.add_argument("--headless", action="store_true", help="create the VM without a display window")
 	setup.add_argument("--software", default=",".join(DEFAULT_APP_NAMES), help="comma separated apps to install, or none. Apps: {} (default: %(default)s)".format(", ".join(APP_NAMES)))
@@ -300,9 +334,15 @@ def _add_update_vm_args_parser(subcommands, vm_option):
 	update.add_argument("--extra-args", metavar="ARGS", help="QEMU arguments that replace every argument that is not QMP, ramfb, audio, battery, or camera, such as \"-device virtio-keyboard-pci,id=vkbd\"")
 
 
+def _milliseconds(text):
+	if not text.isdecimal():
+		raise argparse.ArgumentTypeError("'{}' is not a whole number of milliseconds, 0 or more".format(text))
+	return int(text)
+
+
 def _add_key_options(parser):
-	parser.add_argument("--delay-ms", type=int, help="pause after each key press (default: key_delay_ms from the config)")
-	parser.add_argument("--hold-ms", type=int, help="how long each combo stays down before it is released (default: {})".format(DEFAULT_HOLD_MS))
+	parser.add_argument("--delay-ms", type=_milliseconds, help="pause after each key press (default: key_delay_ms from the config)")
+	parser.add_argument("--hold-ms", type=_milliseconds, help="how long each combo stays down before it is released (default: {})".format(DEFAULT_HOLD_MS))
 	parser.add_argument("--dry-run", action="store_true", help="print the QMP commands as JSON instead of sending them")
 
 
@@ -350,6 +390,7 @@ def run_start(context):
 		context.print("{}: already running".format(status.name))
 		return
 	context.backend.start()
+	context.print("{}: started".format(status.name))
 
 
 def run_stop(context):
@@ -523,6 +564,8 @@ def _send_or_print_steps(context, steps):
 def _send_or_print_combos(context, combos):
 	arguments = context.arguments
 	delay_ms = context.config.key_delay_ms if arguments.delay_ms is None else arguments.delay_ms
+	if delay_ms < 0:
+		raise WnError("key_delay_ms in the config must be 0 or more, not {}".format(delay_ms))
 	_send_or_print_steps(context, combos_to_input_steps(combos, delay_ms, arguments.hold_ms))
 
 
@@ -805,6 +848,7 @@ class Prompter:
 	def __init__(self, stdin, stdout):
 		self.stdin = stdin
 		self.stdout = stdout
+		self.input_ended = False
 
 	def _read(self, question, default_text, secret=False):
 		prompt = "{} [{}]: ".format(question, default_text)
@@ -813,20 +857,35 @@ class Prompter:
 		self.stdout.write(prompt)
 		self.stdout.flush()
 		line = self.stdin.readline()
-		if not line:
+		self.input_ended = not line
+		if self.input_ended:
 			self.stdout.write("\n")
 		return line.strip()
 
-	def ask(self, question, default, convert=str, secret=False, default_text=None, intro=""):
+	def ask(self, question, default, convert=str, secret=False, default_text=None, intro="", check=None):
+		"""Ask until the answer is good. ``check`` raises WnError for a bad value, including a bad default. When the input has ended or is not a terminal, raise WnError instead of asking again, so that a piped answer is never read as the answer to another question."""
 		while True:
 			self.stdout.write(intro)
 			answer = self._read(question, default if default_text is None else default_text, secret)
-			if not answer:
-				return default
 			try:
-				return convert(answer)
+				value = convert(answer) if answer else default
+				if check is not None:
+					check(value)
+				return value
 			except (ValueError, WnError) as error:
+				if self.input_ended or not self.stdin.isatty():
+					raise WnError("{}: {}".format(question, error)) from None
 				self.stdout.write("{}\n".format(error))
+
+	def confirm_size(self, rule, value):
+		"""Raise WnError when ``value`` breaks ``rule``, or when it is less than Windows needs and the user does not want it. Without a terminal, only warn."""
+		rule.check(value)
+		warning = rule.warning(value)
+		if warning is None:
+			return
+		self.stdout.write(warning + "\n")
+		if self.stdin.isatty() and not self.ask("Are you sure?", False, _yes_or_no, default_text="y/N"):
+			raise WnError("Choose another size")
 
 
 def _whole_number(text):
@@ -969,14 +1028,44 @@ def _check_setup_name(arguments, name):
 	check_new_vm_name(name, None if arguments.no_battery else default_battery_file(name))
 
 
+def _username_check(vm_name):
+	return lambda username: check_username(username, computer_name_for(vm_name))
+
+
+def _default_username(arguments, vm_name):
+	return arguments.username or username_for(getpass.getuser(), computer_name_for(vm_name))
+
+
+def _check_setup_flags(arguments, answers, rules):
+	"""Raise WnError for a flag with a value that setup refuses, before the first question."""
+	if arguments.yes or arguments.name != DEFAULT_VM_NAME:
+		_check_setup_name(arguments, arguments.name)
+	if arguments.username is not None:
+		_username_check(arguments.name)(arguments.username)
+	for name, rule in rules.items():
+		rule.check(answers[name])
+
+
+def _report_unattended_answers(arguments, answers, rules, stdout):
+	mac_username = getpass.getuser()
+	if arguments.username is None and answers["username"] != mac_username:
+		stdout.write("Windows cannot use your Mac user name '{}'. The Windows user name is '{}'.\n".format(mac_username, answers["username"]))
+	for name, rule in rules.items():
+		warning = rule.warning(answers[name])
+		if warning is not None:
+			stdout.write(warning + "\n")
+
+
 def _setup_answers(arguments, stdin, stdout):
+	mac = read_mac_hardware()
+	rules = size_rules(mac)
 	caps_lock_target = load_config().keymap.get("caps_lock")
 	answers = {
 		"name": arguments.name,
-		"username": arguments.username or getpass.getuser(),
+		"username": _default_username(arguments, arguments.name),
 		"password": arguments.password,
-		"cpus": arguments.cpus,
-		"memory_mib": arguments.memory_mib,
+		"cpus": mac.default_cores() if arguments.cpus is None else arguments.cpus,
+		"memory_mib": mac.default_memory_mib() if arguments.memory_mib is None else arguments.memory_mib,
 		"disk_gib": arguments.disk_gib,
 		"headless": arguments.headless,
 		"software": _parse_software(arguments.software),
@@ -984,18 +1073,18 @@ def _setup_answers(arguments, stdin, stdout):
 		"remap_caps_lock": arguments.remap_capslock or caps_lock_target == CAPS_LOCK_TARGET,
 		"privacy_off": PRIVACY_SETTING_NAMES if arguments.privacy_off else (),
 	}
+	_check_setup_flags(arguments, answers, rules)
 	if arguments.yes:
-		_check_setup_name(arguments, answers["name"])
+		_report_unattended_answers(arguments, answers, rules, stdout)
 		answers["start_screen_reader"] = _start_without_asking(arguments.start_screen_reader, answers["software"])
 		return answers
 	prompter = Prompter(stdin, stdout)
-	answers["name"] = prompter.ask("VM name", answers["name"])
-	_check_setup_name(arguments, answers["name"])
-	answers["username"] = prompter.ask("Windows user name", answers["username"])
+	answers["name"] = prompter.ask("VM name", answers["name"], check=lambda name: _check_setup_name(arguments, name))
+	answers["username"] = prompter.ask("Windows user name", _default_username(arguments, answers["name"]), check=_username_check(answers["name"]))
 	answers["password"] = prompter.ask("Windows password", answers["password"], secret=True, default_text="none" if not answers["password"] else "as given")
-	answers["cpus"] = prompter.ask("CPU cores", answers["cpus"], _whole_number)
-	answers["memory_mib"] = prompter.ask("Memory in MiB", answers["memory_mib"], _whole_number)
-	answers["disk_gib"] = prompter.ask("Disk size in GiB", answers["disk_gib"], _whole_number)
+	answers["cpus"] = prompter.ask("CPU cores", answers["cpus"], _whole_number, check=lambda cpus: prompter.confirm_size(rules["cpus"], cpus))
+	answers["memory_mib"] = prompter.ask("Memory in GB", answers["memory_mib"], parse_memory_gb, default_text=memory_gb_text(answers["memory_mib"]), check=lambda memory: prompter.confirm_size(rules["memory_mib"], memory))
+	answers["disk_gib"] = prompter.ask("Disk size in GB", answers["disk_gib"], _whole_number, check=lambda disk: prompter.confirm_size(rules["disk_gib"], disk))
 	answers["headless"] = prompter.ask("Run without a display window (yes or no)", answers["headless"], _yes_or_no, default_text="yes" if answers["headless"] else "no")
 	_ask_software_and_edition(answers, arguments.start_screen_reader, prompter, stdin, stdout)
 	if not answers["remap_caps_lock"] and screen_readers(answers["software"]) and caps_lock_target is None:
@@ -1037,23 +1126,20 @@ def run_battery(context):
 	run_battery_command(context.arguments, BatteryFile(battery_file_path(context.vm_name, context.vm)), context.stdout, agent.battery_status)
 
 
-def run_setup(context):
+def _setup_options(context):
+	"""Ask the setup questions and return the SetupOptions, or None when the user does not want to use their ISO."""
 	arguments = context.arguments
 	iso = _check_iso(arguments.iso) if arguments.iso is not None else None
 	interactive = _is_interactive(context)
 	check_vms = lambda: check_no_running_vms(context.backend_for(arguments.name))
 	ask = lambda question: Prompter(context.stdin, context.stdout).ask(question, True, _yes_or_no, default_text="Y/n")
-	try:
-		require_utm(context.stdout, ask if interactive and not arguments.yes else None, check_vms)
-		check_vms()
-		require_utm_folders(arguments.output, context.stdout, interactive)
-	except KeyboardInterrupt:
-		raise WnError(SETUP_CANCELED) from None
+	require_utm(context.stdout, ask if interactive and not arguments.yes else None, check_vms)
+	check_vms()
+	require_utm_folders(arguments.output, context.stdout, interactive)
 	answers = _setup_answers(arguments, context.stdin, context.stdout)
 	if iso is not None and not _confirm_iso(context, iso, answers["edition"]):
-		context.print(SETUP_CANCELED)
-		return EXIT_FAILURE
-	options = SetupOptions(
+		return None
+	return SetupOptions(
 		bundle_dir=arguments.output,
 		downloads_dir=arguments.downloads_dir,
 		battery=not arguments.no_battery,
@@ -1061,7 +1147,31 @@ def run_setup(context):
 		iso=iso,
 		**answers
 	)
-	Installer(options, context.stdout).run()
+
+
+def _run_installer(context, installer):
+	"""Run ``installer``. When it stops early, add what it left behind and what to do next to the error."""
+	try:
+		installer.run()
+	except KeyboardInterrupt:
+		context.print("")
+		steps = installer.next_steps()
+		raise WnError("setup was canceled. " + steps if steps else SETUP_CANCELED) from None
+	except WnError as error:
+		steps = installer.next_steps()
+		raise WnError("{}\n{}".format(error, steps) if steps else str(error)) from None
+
+
+def run_setup(context):
+	try:
+		options = _setup_options(context)
+	except KeyboardInterrupt:
+		context.print("")
+		raise WnError(SETUP_CANCELED) from None
+	if options is None:
+		context.print(SETUP_CANCELED)
+		return EXIT_FAILURE
+	_run_installer(context, Installer(options, context.stdout))
 	if options.battery:
 		agent.fix_battery(load_config(), context.stdout, _is_interactive(context), options.name)
 
@@ -1233,9 +1343,20 @@ def _command_vm_name(arguments, config):
 	return None
 
 
+def _end_by_interrupt():
+	"""End wn the way Ctrl+C ends a program with no handler. A shell script that runs wn then stops too."""
+	signal.signal(signal.SIGINT, signal.SIG_DFL)
+	os.kill(os.getpid(), signal.SIGINT)
+
+
 def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_client_for, stdout=None, stderr=None, stdin=None):
 	stdout = stdout or sys.stdout
 	stderr = stderr or sys.stderr
+	if argv is None:
+		argv = sys.argv[1:]
+	if not argv:
+		stdout.write(OVERVIEW.format(wn=wn_command()))
+		return EXIT_SUCCESS
 	arguments = build_parser().parse_args(argv)
 	if arguments.command == "display":
 		_split_display_state(arguments)
@@ -1246,4 +1367,9 @@ def main(argv=None, backend_factory=create_backend, qmp_client_factory=qmp_clien
 	except WnError as error:
 		stderr.write("wn: error: {}\n".format(error))
 		return EXIT_FAILURE
+	except KeyboardInterrupt:
+		stderr.write("\nwn: canceled\n")
+		stdout.flush()
+		stderr.flush()
+		return _end_by_interrupt()
 	return EXIT_SUCCESS if exit_code is None else exit_code

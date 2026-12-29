@@ -5,10 +5,12 @@ import io
 import json
 import os
 import plistlib
+import signal
 import stat
 import subprocess
 import sys
 import termios
+import time
 import unittest
 from unittest import mock
 
@@ -18,7 +20,7 @@ from fakes import FakeBackend, FakeBackends, FakeTerminalMenu, RecordingQMPClien
 from wn.agent import launch_agent_path, pid_file_path
 from wn.apps import APP_NAMES, APPS, apps_named
 from wn.backends.utm import DuplicateVMError
-from wn.cli import main
+from wn.cli import COMMANDS, main
 from wn.config import config_path
 from wn.errors import WnError
 from wn.keys import combo_to_input_events
@@ -26,7 +28,12 @@ from wn.qmp import QMPConnectionError, qmp_client_for
 from wn.shares import FIRST_PORT
 from wn.unattend import EDITIONS as EDITION_TABLE
 from wn.utm_config import UTM_GROUP_CONTAINER, default_battery_file, qmp_socket_file
+from wn.vm_size import MacHardware
 
+REPOSITORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROCESS_TIMEOUT_SECONDS = 10
+# Python handles a signal that lands just before a sleep only after that sleep, so the hold must end before the timeout.
+INTERRUPTED_HOLD_MS = "3000"
 EDITIONS = list(EDITION_TABLE)
 LTSC = "IoT Enterprise LTSC"
 REMAP_QUESTION = "Remap the capslock key to numpad zero so it can be used as the screen reader modifier?"
@@ -122,13 +129,28 @@ class CLITestCase(unittest.TestCase):
 		return exit_code, stdout.getvalue(), stderr.getvalue()
 
 
+class OverviewTests(CLITestCase):
+	def test_no_arguments_prints_the_overview(self):
+		exit_code, stdout, stderr = self.run_cli()
+		self.assertEqual(exit_code, 0)
+		self.assertEqual(stderr, "")
+		self.assertIn("wn setup", stdout)
+		self.assertIn("wn --help", stdout)
+
+	def test_every_overview_command_parses(self):
+		_, stdout, _ = self.run_cli()
+		commands = {line.split()[1] for line in stdout.splitlines() if line.startswith("  wn ")}
+		self.assertGreater(len(commands), 10)
+		self.assertLessEqual(commands, set(COMMANDS))
+
+
 class LifecycleCommandTests(CLITestCase):
 	def test_start(self):
 		for state in ("stopped", "paused"):
 			with self.subTest(state=state):
 				self.backend.calls = []
 				self.backend.state = state
-				self.assertEqual(self.run_cli("start"), (0, "", ""))
+				self.assertEqual(self.run_cli("start"), (0, "Windows: started\n", ""))
 				self.assertEqual(self.backend.calls, [("status",), ("start",)])
 
 	def test_start_when_already_running(self):
@@ -234,12 +256,6 @@ class LifecycleCommandTests(CLITestCase):
 				self.run_cli(command)
 			self.assertEqual(context.exception.code, 2)
 			self.assertIn("invalid choice", error_output.getvalue())
-
-	def test_missing_subcommand_is_usage_error(self):
-		with mock.patch("sys.stderr", io.StringIO()):
-			with self.assertRaises(SystemExit) as context:
-				self.run_cli()
-		self.assertEqual(context.exception.code, 2)
 
 
 class ShareCommandTests(CLITestCase):
@@ -580,6 +596,21 @@ class KeyCommandTests(CLITestCase):
 		self.assertIn("enter", stderr)
 		self.assertEqual(self.qmp_log, [])
 
+	def test_negative_pauses_are_usage_errors(self):
+		for option in ("--hold-ms", "--delay-ms"):
+			with self.subTest(option=option), mock.patch("sys.stderr", io.StringIO()) as stderr:
+				with self.assertRaises(SystemExit):
+					self.run_cli("key", "a", "{}=-1".format(option))
+				self.assertIn("0 or more", stderr.getvalue())
+		self.assertEqual(self.qmp_log, [])
+
+	def test_negative_delay_in_the_config_is_reported(self):
+		write_config(self.home.name, {"key_delay_ms": -1, "vms": {"Windows": {}}})
+		exit_code, _, stderr = self.run_cli("key", "a")
+		self.assertEqual(exit_code, 1)
+		self.assertIn("key_delay_ms", stderr)
+		self.assertEqual(self.qmp_log, [])
+
 
 class TypeCommandTests(CLITestCase):
 	def test_dry_run(self):
@@ -685,6 +716,34 @@ class UTMWiringTests(CLITestCase):
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual([request["execute"] for request in server.received], ["qmp_capabilities", "input-send-event", "input-send-event"])
 		self.assertEqual([request["arguments"] for request in server.received[1:]], list(combo_to_input_events("win+r")))
+
+	def interrupt_wn(self, signal_number, *argv):
+		"""Run wn in its own process, send it ``signal_number`` after the first key press, and return the sent input, exit code, and stderr."""
+		write_one_vm_config(self.home.name, backend="utm")
+		with self.vm_qmp_server({"input-send-event": lambda request: [reply(request, {})]}) as server:
+			process = subprocess.Popen([sys.executable, "-m", "wn", *argv], cwd=REPOSITORY, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+			try:
+				deadline = time.monotonic() + PROCESS_TIMEOUT_SECONDS
+				while len(server.received) < 2 and time.monotonic() < deadline:
+					time.sleep(0.01)
+				process.send_signal(signal_number)
+				_, stderr = process.communicate(timeout=PROCESS_TIMEOUT_SECONDS)
+			finally:
+				process.kill()
+				process.wait()
+		return [request["arguments"] for request in server.received[1:]], process.returncode, stderr
+
+	def test_interrupted_key_is_released(self):
+		for signal_number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+			with self.subTest(signal=signal_number):
+				sent, exit_code, stderr = self.interrupt_wn(signal_number, "key", "win+ctrl+c", "--hold-ms", INTERRUPTED_HOLD_MS)
+				self.assertEqual(sent, list(combo_to_input_events("win+ctrl+c")))
+				self.assertEqual(exit_code, -signal.SIGINT)
+				self.assertEqual(stderr, "\nwn: canceled\n")
+
+	def test_interrupted_text_is_released(self):
+		sent, _, _ = self.interrupt_wn(signal.SIGINT, "type", "HELLO", "--hold-ms", INTERRUPTED_HOLD_MS)
+		self.assertEqual(sent, list(combo_to_input_events("shift+h")))
 
 	def screendump_handlers(self):
 		container = os.path.expanduser(UTM_GROUP_CONTAINER)
@@ -1882,11 +1941,13 @@ class SetupCommandTests(CLITestCase):
 		super().setUp()
 		os.remove(os.path.join(self.home.name, ".config", "wn", "config.json"))
 		self.utm = FakeBackend(state="stopped")
+		self.mac = MacHardware(cores=12, performance_cores=8, memory_mib=24576)
+		self.mac_username = "macuser"
 
 	def run_setup(self, *argv, answers="", stdin_type=io.StringIO, stdout_type=io.StringIO):
 		stdout = stdout_type()
 		stderr = io.StringIO()
-		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.require_utm") as self.require_utm, mock.patch("wn.cli.getpass.getuser", return_value="macuser"), mock.patch("wn.cli.getpass.getpass", return_value=""), mock.patch("wn.cli.agent.fix_battery") as self.fix_battery:
+		with mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.require_utm") as self.require_utm, mock.patch("wn.cli.read_mac_hardware", return_value=self.mac), mock.patch("wn.cli.getpass.getuser", return_value=self.mac_username), mock.patch("wn.cli.getpass.getpass", return_value=""), mock.patch("wn.cli.agent.fix_battery") as self.fix_battery:
 			exit_code = main(["setup"] + list(argv), backend_factory=lambda config, name: self.utm, stdout=stdout, stderr=stderr, stdin=stdin_type(answers))
 		options = installer_class.call_args[0][0] if installer_class.called else None
 		return exit_code, options, stdout.getvalue(), stderr.getvalue()
@@ -1928,6 +1989,26 @@ class SetupCommandTests(CLITestCase):
 		with mock.patch("wn.cli.Prompter._read", side_effect=["", "n"]):
 			self.assertEqual([ask("Install?"), ask("Install?")], [True, False])
 
+	def test_ctrl_c_at_a_question_cancels_setup(self):
+		with mock.patch("wn.cli.Prompter.ask", side_effect=KeyboardInterrupt):
+			exit_code, options, stdout, stderr = self.run_setup()
+		self.assertEqual((exit_code, options, stdout, stderr), (1, None, "\n", "wn: error: setup was canceled. No VM was created\n"))
+
+	def test_setup_that_stops_early_says_what_to_do_next(self):
+		for error, next_steps, message in (
+			(KeyboardInterrupt(), "Do this.", "setup was canceled. Do this."),
+			(KeyboardInterrupt(), "", "setup was canceled. No VM was created"),
+			(WnError("it failed"), "Do this.", "it failed\nDo this."),
+			(WnError("it failed"), "", "it failed"),
+		):
+			with self.subTest(error=error, next_steps=next_steps), mock.patch("wn.cli.Installer") as installer_class, mock.patch("wn.cli.agent.fix_battery") as fix_battery:
+				installer_class.return_value.run.side_effect = error
+				installer_class.return_value.next_steps.return_value = next_steps
+				stderr = io.StringIO()
+				exit_code = main(["setup", "--yes"], backend_factory=lambda config, name: self.utm, stdout=io.StringIO(), stderr=stderr, stdin=io.StringIO())
+				self.assertEqual((exit_code, stderr.getvalue()), (1, "wn: error: {}\n".format(message)))
+				fix_battery.assert_not_called()
+
 	def test_yes_with_flags(self):
 		_, options, _, _ = self.run_setup("--yes", "--name", "Win", "--username", "carter", "--password", "pw", "--cpus", "4",
 			"--memory-mib", "4096", "--disk-gib", "80", "--headless", "--software", "none", "--edition", "Home", "--downloads-dir", "/tmp/dl")
@@ -1944,15 +2025,15 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Numbers separated by commas, 0 for none [{}]: ".format(menu_numbers("nvda")), stdout)
 
 	def test_prompts_take_answers(self):
-		answers = "\n".join(["Work", "carter", "secret", "6", "6144", "100", "yes", "0", "Education"]) + "\n"
+		answers = "\n".join(["Work", "carter", "secret", "6", "6", "100", "yes", "0", "Education"]) + "\n"
 		_, options, _, _ = self.run_setup(answers=answers)
 		self.assertEqual((options.name, options.username, options.password), ("Work", "carter", "secret"))
 		self.assertEqual((options.cpus, options.memory_mib, options.disk_gib, options.headless), (6, 6144, 100, True))
 		self.assertEqual((options.software, options.edition), ((), "Education"))
 
 	def test_prompt_repeats_bad_number(self):
-		answers = "\n".join(["", "", "", "many", "4", "", "", "", "", ""]) + "\n"
-		_, options, stdout, _ = self.run_setup(answers=answers)
+		answers = "\n".join(["", "", "many", "4", "", "", "", "", ""]) + "\n"
+		_, options, stdout, _ = self.run_setup(answers=answers, stdin_type=TerminalInput)
 		self.assertEqual(options.cpus, 4)
 		self.assertIn("Enter a whole number", stdout)
 
@@ -1972,15 +2053,15 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(stderr, "wn: error: {}\n".format(one_replacement_message()))
 
 	def test_typed_software_asks_again_after_two_task_manager_replacements(self):
-		answers = "\n" * 7 + menu_numbers(*RIVALS) + "\n" + menu_numbers(RIVALS[1]) + "\n\n"
-		exit_code, options, stdout, stderr = self.run_setup("--software", "none", answers=answers)
+		answers = "\n" * 6 + menu_numbers(*RIVALS) + "\n" + menu_numbers(RIVALS[1]) + "\n\n"
+		exit_code, options, stdout, stderr = self.run_setup("--software", "none", answers=answers, stdin_type=TerminalInput)
 		self.assertEqual((exit_code, stderr), (0, ""))
 		self.assertEqual(options.software, RIVALS[1:])
 		app_list = "Install extra applications?\n" + "".join("  {}. {}\n".format(number, app.label) for number, app in enumerate(APPS, start=1))
 		self.assertIn("[0]: {}\n{}Numbers separated by commas, 0 for none [0]: ".format(one_replacement_message(), app_list), stdout)
 
 	def test_typed_edition_lists_the_editions_again_after_a_bad_answer(self):
-		_, options, stdout, _ = self.run_setup(answers="\n" * 8 + "Ultimate\nHome\n\n")
+		_, options, stdout, _ = self.run_setup(answers="\n" * 7 + "Ultimate\nHome\n\n", stdin_type=TerminalInput)
 		self.assertEqual(options.edition, "Home")
 		edition_list = "Windows 11 editions:\n" + "".join("  {}\n".format(edition) for edition in EDITIONS)
 		self.assertIn("Choose from: {}\n{}Windows 11 edition [Pro]: ".format(", ".join(EDITIONS), edition_list), stdout)
@@ -2021,7 +2102,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("[{}]: Which screen reader starts at sign-in?\n  1. NVDA screen reader\n  2. JAWS screen reader\nNumber [1]: Windows 11 editions:\n".format(menu_numbers("nvda", "jaws")), stdout)
 
 	def test_typed_screen_reader_answer_repeats_a_bad_number(self):
-		_, options, stdout, _ = self.run_setup("--software", "nvda,jaws", answers="\n" * 8 + "3\n2\n\n")
+		_, options, stdout, _ = self.run_setup("--software", "nvda,jaws", answers="\n" * 7 + "3\n2\n\n", stdin_type=TerminalInput)
 		self.assertEqual(options.start_screen_reader, "jaws")
 		self.assertIn("Enter a number from 1 to 2\n", stdout)
 
@@ -2072,14 +2153,20 @@ class SetupCommandTests(CLITestCase):
 		exit_code, options, stdout, stderr = self.run_setup(answers="\n" * 9)
 		self.assertEqual(exit_code, 1)
 		self.assertIsNone(options)
-		self.assertEqual(stdout, "VM name [Windows]: ")
+		self.assertNotIn("Windows user name", stdout)
 		self.assertIn("the config already has a VM named 'Windows'", stderr)
+
+	def test_typed_name_in_the_config_asks_again(self):
+		write_one_vm_config(self.home.name)
+		exit_code, options, stdout, _ = self.run_setup(answers="\nWork\n" + "\n" * 7, stdin_type=TerminalInput)
+		self.assertEqual((exit_code, options.name), (0, "Work"))
+		self.assertIn("run wn delete Windows first\nVM name [Windows]: ", stdout)
 
 	def test_name_with_a_space_and_the_battery_stops_setup_before_any_question(self):
 		exit_code, options, stdout, stderr = self.run_setup("--name", "My VM", answers="\n" * 9)
 		self.assertEqual(exit_code, 1)
 		self.assertIsNone(options)
-		self.assertEqual(stdout, "VM name [My VM]: ")
+		self.assertEqual(stdout, "")
 		self.assertEqual(stderr, "wn: error: QEMU cannot open the battery file {} because its name has a space. Pick a VM name without spaces, or add --no-battery\n".format(default_battery_file("My VM")))
 
 	def test_name_with_a_space_and_the_battery_stops_setup_with_yes(self):
@@ -2093,12 +2180,91 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(exit_code, 0, stderr)
 		self.assertEqual(options.name, "My VM")
 
-	def test_bad_name_stops_setup_before_the_other_questions(self):
-		exit_code, options, stdout, stderr = self.run_setup(answers="a/b\n" + "\n" * 8)
-		self.assertEqual(exit_code, 1)
-		self.assertIsNone(options)
-		self.assertNotIn("Windows user name", stdout)
-		self.assertIn("the VM name 'a/b' must not be empty or contain '/'", stderr)
+	def test_typed_bad_name_asks_again(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="a/b\nWork\n" + "\n" * 7, stdin_type=TerminalInput)
+		self.assertEqual((exit_code, options.name), (0, "Work"))
+		self.assertIn("the VM name 'a/b' must not be empty or contain '/'\nVM name [Windows]: ", stdout)
+
+	def test_refused_piped_answer_stops_setup(self):
+		for answers, message in (
+			("a/b\ncarter\nsecret\n", "VM name: the VM name 'a/b' must not be empty or contain '/'"),
+			("Work\ncarter\nsecret\n6\n6144\n100\nyes\n0\nEducation\n", "Memory in GB: the VM cannot have 6144 GB of memory. This Mac has 24 GB of memory"),
+			("\n\n\nmany\n4\n", "CPU cores: Enter a whole number"),
+		):
+			with self.subTest(answers=answers):
+				exit_code, options, _, stderr = self.run_setup(answers=answers)
+				self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: {}\n".format(message)))
+
+	def test_refused_flags_stop_setup_before_any_question(self):
+		for flags, message in (
+			(("--name", "a/b"), "the VM name 'a/b' must not be empty or contain '/'"),
+			(("--username", "Guest"), "Windows already uses the name 'Guest'. Pick another user name"),
+			(("--cpus", "13"), "the VM cannot have 13 CPU cores. This Mac has 12 CPU cores"),
+			(("--memory-mib", "32768"), "the VM cannot have 32 GB of memory. This Mac has 24 GB of memory"),
+			(("--disk-gib", "-1"), "the VM cannot have a -1 GB disk"),
+		):
+			for yes in ((), ("--yes",)):
+				with self.subTest(flags=flags, yes=yes):
+					self.assertEqual(self.run_setup(*flags, *yes, answers="\n" * 10), (1, None, "", "wn: error: {}\n".format(message)))
+
+	def test_refused_typed_sizes_ask_again(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="\n\n-3\n4\n8192\n6\n0\n80\n" + "\n" * 5, stdin_type=TerminalInput)
+		self.assertEqual((exit_code, options.cpus, options.memory_mib, options.disk_gib), (0, 4, 6144, 80))
+		self.assertIn("the VM cannot have -3 CPU cores\nCPU cores [8]: ", stdout)
+		self.assertIn("the VM cannot have 8192 GB of memory. This Mac has 24 GB of memory\nMemory in GB [8]: ", stdout)
+		self.assertIn("the VM cannot have a 0 GB disk\nDisk size in GB [64]: ", stdout)
+
+	def test_small_typed_size_is_used_after_yes(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), 0], answers="\n\n\n2\ny\n" + "\n" * 4)
+		self.assertEqual((exit_code, stderr, options.memory_mib), (0, "", 2048))
+		self.assertEqual(stdout.count("Are you sure? [y/N]: "), 1)
+		self.assertIn("With 2 GB of memory, it may not install or run.\nAre you sure? [y/N]: ", stdout)
+
+	def test_small_typed_size_asks_again_after_no(self):
+		for answer in ("n", ""):
+			with self.subTest(answer=answer):
+				_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal(menu_answers=[menu_indexes("nvda"), 0], answers="\n\n\n2\n" + answer + "\n6\n" + "\n" * 4)
+				self.assertEqual((exit_code, stderr, options.memory_mib), (0, "", 6144))
+				self.assertIn("Are you sure? [y/N]: Choose another size\nMemory in GB [8]: ", stdout)
+
+	def test_small_size_flag_asks_for_confirmation(self):
+		_, (exit_code, options, stdout, stderr) = self.run_setup_in_terminal("--cpus", "1", menu_answers=[menu_indexes("nvda"), 0], answers="\n\n\ny\n" + "\n" * 5)
+		self.assertEqual((exit_code, stderr, options.cpus), (0, "", 1))
+		self.assertEqual(stdout.count("Are you sure? [y/N]: "), 1)
+
+	def test_end_of_input_at_the_confirmation_stops_setup(self):
+		_, (exit_code, options, _, stderr) = self.run_setup_in_terminal("--cpus", "1", menu_answers=[], answers="")
+		self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: CPU cores: Choose another size\n"))
+
+	def test_small_size_only_warns_when_nobody_can_answer(self):
+		for arguments in (("--yes",), ()):
+			with self.subTest(arguments=arguments):
+				exit_code, options, stdout, _ = self.run_setup("--disk-gib", "40", *arguments, answers="\n" * 10)
+				self.assertEqual((exit_code, options.disk_gib), (0, 40))
+				self.assertIn("With a 40 GB disk, it may not install or run.\n", stdout)
+				self.assertNotIn("Are you sure?", stdout)
+
+	def test_defaults_follow_the_mac(self):
+		self.mac = MacHardware(cores=8, performance_cores=4, memory_mib=8192)
+		_, options, _, _ = self.run_setup("--yes")
+		self.assertEqual((options.cpus, options.memory_mib), (4, 4096))
+		_, options, stdout, _ = self.run_setup(answers="\n" * 10)
+		self.assertEqual((options.cpus, options.memory_mib), (4, 4096))
+		self.assertIn("CPU cores [4]: Memory in GB [4]: ", stdout)
+
+	def test_typed_bad_user_name_asks_again(self):
+		exit_code, options, stdout, _ = self.run_setup(answers="Work\nwork\nbob\n" + "\n" * 7, stdin_type=TerminalInput)
+		self.assertEqual((exit_code, options.username), (0, "bob"))
+		self.assertIn("user name 'work' must differ from the Windows computer name WORK, which comes from the VM name\nWindows user name [macuser]: ", stdout)
+
+	def test_mac_user_name_that_windows_refuses_gets_a_new_default(self):
+		self.mac_username = "guest"
+		_, options, stdout, _ = self.run_setup("--yes")
+		self.assertEqual(options.username, "user")
+		self.assertIn("Windows cannot use your Mac user name 'guest'. The Windows user name is 'user'.\n", stdout)
+		_, options, stdout, _ = self.run_setup(answers="\n" * 10)
+		self.assertEqual(options.username, "user")
+		self.assertIn("Windows user name [user]: ", stdout)
 
 	def test_end_of_input_uses_defaults(self):
 		exit_code, options, _, _ = self.run_setup(answers="")
@@ -2169,7 +2335,7 @@ class SetupCommandTests(CLITestCase):
 				self.assertEqual((exit_code, options, stderr), (1, None, "wn: error: setup was canceled. No VM was created\n"))
 
 	def test_terminal_that_cannot_show_menus_uses_the_text_prompts(self):
-		answers = "\n".join(["Work", "carter", "6", "6144", "100", "yes", "0", "Education"]) + "\n"
+		answers = "\n".join(["Work", "carter", "6", "6", "100", "yes", "0", "Education"]) + "\n"
 		for error in (
 			OSError(6, "Device not configured"),
 			termios.error(25, "Inappropriate ioctl for device"),
@@ -2448,7 +2614,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertEqual(options.privacy_off, ())
 
 	def test_privacy_question_asks_again_after_a_bad_answer(self):
-		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "maybe\ny\n")
+		_, options, stdout, _ = self.run_setup(answers="\n" * 9 + "maybe\ny\n", stdin_type=TerminalInput)
 		self.assertEqual(options.privacy_off, PRIVACY_NAMES)
 		self.assertIn("Answer y, n, or c\n", stdout)
 		self.assertEqual(stdout.count(PRIVACY_QUESTION), 2)
@@ -2465,7 +2631,7 @@ class SetupCommandTests(CLITestCase):
 		self.assertIn("Numbers separated by commas, 0 for none [0]: ", stdout)
 
 	def test_privacy_typed_numbers_ask_again_when_out_of_range(self):
-		_, options, stdout, _ = self.run_setup(answers="\n" * 10 + "c\n7\n2\n")
+		_, options, stdout, _ = self.run_setup(answers="\n" * 9 + "c\n7\n2\n", stdin_type=TerminalInput)
 		self.assertEqual(options.privacy_off, ("find-my-device",))
 		self.assertIn("Enter numbers from 1 to 6, separated by commas\n", stdout)
 

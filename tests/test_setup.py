@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import io
 import json
@@ -25,6 +26,7 @@ from wn.setup import (
 	SetupError,
 	SetupOptions,
 	clone_file,
+	keep_awake,
 	open_utm,
 	quit_utm,
 	restart_utm,
@@ -139,6 +141,7 @@ class InstallerTestCase(unittest.TestCase):
 		self.fetch_calls = []
 		self.fetch_windows_isos = []
 		self.agent_installs = []
+		self.awake_log = []
 		self.output = io.StringIO()
 		self.group_container = os.path.join(root, "Library", "Group Containers", "WDNLXAD4W8.com.utmapp.UTM")
 		os.makedirs(self.group_container)
@@ -174,13 +177,21 @@ class InstallerTestCase(unittest.TestCase):
 		self.agent_installs.append(self.clock())
 		return os.path.join(self.directory.name, "Library", "LaunchAgents", "com.wn.agent.plist")
 
+	@contextlib.contextmanager
+	def keep_awake(self):
+		self.awake_log.append("awake")
+		try:
+			yield
+		finally:
+			self.awake_log.append("released")
+
 	def installer(self, **overrides):
 		values = {"name": "Windows", "username": "carter", "bundle_dir": self.bundle_dir, "downloads_dir": "/dl"}
 		values.update(overrides)
 		return Installer(
 			SetupOptions(**values), self.output, backend=self.backend, fetch=self.fetch, build_payload=self.build_payload,
 			restart=self.restart_utm, qmp_client_factory=FakeQMP(self.qmp_log),
-			clock=self.clock, sleep=self.clock.sleep, install_agent=self.install_agent,
+			clock=self.clock, sleep=self.clock.sleep, install_agent=self.install_agent, keep_awake=self.keep_awake,
 		)
 
 	def bundle_config(self):
@@ -448,10 +459,68 @@ class RunTests(InstallerTestCase):
 		self.assertEqual(self.config_values(), {"default_vm": "Home", "vms": {"Home": {}, "Windows": {"camera": True, "battery_sync": True}}})
 		self.assertNotIn("Warning", self.output.getvalue())
 
+	def test_mac_stays_awake_from_the_download_to_the_summary(self):
+		installer = self.installer()
+		fetch, print_summary = installer.fetch, installer.print_summary
+		installer.fetch = lambda *args, **kwargs: self.awake_log.append("fetch") or fetch(*args, **kwargs)
+		installer.print_summary = lambda address: self.awake_log.append("summary") or print_summary(address)
+		installer.run()
+		self.assertEqual(self.awake_log, ["awake", "fetch", "summary", "released"])
+
+	def test_mac_may_sleep_again_after_setup_fails_or_is_canceled(self):
+		for error in (SetupError("no space"), KeyboardInterrupt()):
+			with self.subTest(error=error):
+				self.awake_log.clear()
+				with mock.patch("wn.setup.Installer.check_ready", side_effect=error), self.assertRaises(type(error)):
+					self.installer().run()
+				self.assertEqual(self.awake_log, ["awake", "released"])
+
 	def test_vm_is_registered_when_the_install_wait_is_interrupted(self):
 		with mock.patch("wn.setup.Installer.wait_for_install", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
 			self.installer().run()
 		self.assertEqual(self.config_values()["vms"], {"Windows": {"camera": True, "battery_sync": True}})
+
+	def next_steps_after_stop_in(self, step, **options):
+		"""Stop setup in ``step`` in each way it can stop, and return what it says to do next."""
+		steps = set()
+		for error in (KeyboardInterrupt(), SetupError("it failed")):
+			self.setUp()
+			installer = self.installer(**options)
+			with mock.patch.object(installer, step, side_effect=error), self.assertRaises(type(error)):
+				installer.run()
+			steps.add(installer.next_steps())
+		self.assertEqual(len(steps), 1)
+		return steps.pop()
+
+	def test_stop_before_the_vm_exists_needs_no_steps(self):
+		for step in ("check_ready", "fetch", "create_bundle"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step), "")
+
+	def test_stop_before_utm_has_the_vm_says_to_reopen_utm(self):
+		for step in ("register_vm", "restart_utm_and_wait"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step),
+					"The VM 'Windows' is not finished. To remove it, quit UTM, open it again, and run this command:\n  wn delete Windows\nFinished downloads are kept for the next wn setup.")
+
+	def test_stop_during_the_install_says_how_to_remove_the_vm(self):
+		for step in ("press_keys_at_boot_prompt", "wait_for_install"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step, name="My VM", battery=False),
+					"The VM 'My VM' is not finished and may still be running. To remove it, run these commands:\n  wn stop 'My VM' --force\n  wn delete 'My VM'\nFinished downloads are kept for the next wn setup.")
+
+	def test_stop_after_windows_is_installed_keeps_the_vm(self):
+		for step in ("finish_bundle", "wait_for_ip", "update_agent", "print_summary"):
+			with self.subTest(step=step):
+				self.assertEqual(self.next_steps_after_stop_in(step, headless=True), "Windows is installed in the VM 'Windows'. To finish, run this command:\n  wn agent --install")
+		self.assertEqual(self.next_steps_after_stop_in("wait_for_ip", headless=True, battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
+		self.assertEqual(self.next_steps_after_stop_in("switch_to_final_display", battery=False, camera=False), "Windows is installed in the VM 'Windows'.")
+
+	def test_unknown_mac_time_zone_warns_and_uses_utc(self):
+		with mock.patch("wn.setup.mac_time_zone", return_value=None):
+			self.installer().run()
+		self.assertEqual(self.payload_calls[0][0].time_zone, "UTC")
+		self.assertIn("Warning: cannot find the Windows time zone that matches this Mac. Windows will use UTC\n", self.output.getvalue())
 
 	def test_vm_is_not_registered_when_the_bundle_is_not_created(self):
 		with mock.patch("wn.setup.create_empty_qcow2", side_effect=OSError("disk full")), self.assertRaises(SetupError):
@@ -594,7 +663,7 @@ class FailureTests(InstallerTestCase):
 		with self.assertRaises(SetupError) as context:
 			installer.run()
 		self.assertIn("Linux", str(context.exception))
-		self.assertEqual(str(context.exception), "wn setup restarts UTM, which stops every running VM. Running: Linux. Setup stopped before it restarted UTM, so {} is not finished. Stop them, remove it, and run wn setup again".format(installer.bundle))
+		self.assertEqual(str(context.exception), "wn setup restarts UTM, which stops every running VM. Running: Linux. Stop them first")
 		self.assertEqual(self.restarts, [])
 
 	def test_vm_started_during_install_blocks_the_second_restart(self):
@@ -809,6 +878,15 @@ class RestartUTMTests(unittest.TestCase):
 		with self.assertRaises(SetupError) as context:
 			wait_for_vm(FakeBackend(in_utm=False), "Work", sleep=clock.sleep, clock=clock)
 		self.assertIn("UTM did not list the VM 'Work'", str(context.exception))
+
+
+class KeepAwakeTests(unittest.TestCase):
+	def test_caffeinate_runs_until_the_block_ends(self):
+		popen = mock.Mock()
+		with keep_awake(popen=popen):
+			popen.assert_called_once_with(["caffeinate", "-i", "-w", str(os.getpid())])
+			popen.return_value.terminate.assert_not_called()
+		self.assertEqual(popen.return_value.mock_calls, [mock.call.terminate(), mock.call.wait()])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Generate an ``autounattend.xml`` that installs Windows 11 ARM64 with no questions."""
 
+import ctypes
 import dataclasses
 import os
 import re
@@ -9,7 +10,6 @@ from typing import Optional, Tuple
 from wn.downloads import IOT_ENTERPRISE_LTSC_ISO, PinnedIso
 from wn.apps import apps_named
 from wn.errors import WnError
-from wn.windows_timezones import IANA_TO_WINDOWS
 
 UNATTEND_NAMESPACE = "urn:schemas-microsoft-com:unattend"
 WCM_NAMESPACE = "http://schemas.microsoft.com/WMIConfig/2002/State"
@@ -33,10 +33,17 @@ COMMAND_LINE_MAX_LENGTH = 1024
 COMPUTER_NAME_MAX_LENGTH = 15
 USERNAME_MAX_LENGTH = 20
 USERNAME_FORBIDDEN_CHARACTERS = '"/\\[]:;|=,+*?<>@'
+WINDOWS_ACCOUNT_NAMES = (
+	"administrator", "administrators", "defaultaccount", "defaultuser0", "everyone", "guest", "guests", "local service",
+	"network service", "none", "system", "users", "wdagutilityaccount",
+)
+FALLBACK_USERNAMES = ("user", "winuser")
 FALLBACK_COMPUTER_NAME = "WINDOWS-VM"
 COMPUTER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 LOCALTIME_PATH = "/etc/localtime"
 ZONEINFO_MARKER = "zoneinfo/"
+ICU_PATH = "/usr/lib/libicucore.dylib"
+WINDOWS_TIME_ZONE_MAX_LENGTH = 128
 
 PAYLOAD_TAG = r"wn\payload.tag"
 VIRTIO_FOLDER = "virtio"
@@ -151,22 +158,54 @@ class UnattendOptions:
 
 
 def windows_time_zone(iana_name):
-	return IANA_TO_WINDOWS.get(iana_name, DEFAULT_TIME_ZONE)
+	"""Return the Windows time zone ID that macOS has for ``iana_name``, or None when it has none."""
+	windows_id = (ctypes.c_uint16 * WINDOWS_TIME_ZONE_MAX_LENGTH)()
+	status = ctypes.c_int()
+	try:
+		length = ctypes.CDLL(ICU_PATH).ucal_getWindowsTimeZoneID(iana_name.encode("utf-16-le"), len(iana_name), windows_id, len(windows_id), ctypes.byref(status))
+	except (OSError, AttributeError):
+		return None
+	if status.value > 0:
+		return None
+	return "".join(map(chr, windows_id[:length])) or None
 
 
 def mac_time_zone(localtime_path=LOCALTIME_PATH):
-	"""Return the Windows time zone ID that matches the Mac's time zone, or UTC."""
+	"""Return the Windows time zone ID that matches the Mac's time zone, or None when it is not known."""
 	try:
 		target = os.readlink(localtime_path)
 	except OSError:
-		return DEFAULT_TIME_ZONE
+		return None
 	_, marker, iana_name = target.partition(ZONEINFO_MARKER)
-	return windows_time_zone(iana_name) if marker else DEFAULT_TIME_ZONE
+	return windows_time_zone(iana_name) if marker else None
 
 
 def computer_name_for(vm_name):
 	name = re.sub(r"[^A-Za-z0-9-]", "", vm_name).upper()[:COMPUTER_NAME_MAX_LENGTH].strip("-")
 	return name if name and not name.isdigit() else FALLBACK_COMPUTER_NAME
+
+
+def check_username(username, computer_name):
+	"""Raise UnattendError when Windows cannot create the user ``username`` on the computer ``computer_name``."""
+	if not username or len(username) > USERNAME_MAX_LENGTH or any(character in USERNAME_FORBIDDEN_CHARACTERS for character in username) or not username.strip(". "):
+		raise UnattendError("user name '{}' must be 1 to {} characters and must not contain {}".format(username, USERNAME_MAX_LENGTH, USERNAME_FORBIDDEN_CHARACTERS))
+	if username.endswith("."):
+		raise UnattendError("user name '{}' must not end in a dot".format(username))
+	if username.lower() in WINDOWS_ACCOUNT_NAMES:
+		raise UnattendError("Windows already uses the name '{}'. Pick another user name".format(username))
+	if username.lower() == computer_name.lower():
+		raise UnattendError("user name '{}' must differ from the Windows computer name {}, which comes from the VM name".format(username, computer_name))
+
+
+def username_for(mac_username, computer_name):
+	"""Return ``mac_username`` changed as little as needed to be a valid Windows user name."""
+	allowed = "".join(character for character in mac_username if character not in USERNAME_FORBIDDEN_CHARACTERS)
+	for username in (mac_username, allowed[:USERNAME_MAX_LENGTH].strip(". ")) + FALLBACK_USERNAMES:
+		try:
+			check_username(username, computer_name)
+			return username
+		except UnattendError:
+			continue
 
 
 def _on_payload_drive(command):
@@ -228,9 +267,7 @@ def _validate(options):
 	name = options.computer_name
 	if not name or len(name) > COMPUTER_NAME_MAX_LENGTH or not COMPUTER_NAME_PATTERN.match(name) or name.isdigit():
 		raise UnattendError("computer name '{}' must be 1 to {} letters, digits, or hyphens, and not only digits".format(name, COMPUTER_NAME_MAX_LENGTH))
-	username = options.username
-	if not username or len(username) > USERNAME_MAX_LENGTH or any(character in USERNAME_FORBIDDEN_CHARACTERS for character in username) or not username.strip(". "):
-		raise UnattendError("user name '{}' must be 1 to {} characters and must not contain {}".format(username, USERNAME_MAX_LENGTH, USERNAME_FORBIDDEN_CHARACTERS))
+	check_username(options.username, name)
 	for command in options.first_logon_commands:
 		if len(command) > COMMAND_LINE_MAX_LENGTH:
 			raise UnattendError("first logon command is longer than {} characters: {}".format(COMMAND_LINE_MAX_LENGTH, command[:80]))

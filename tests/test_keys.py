@@ -1,7 +1,10 @@
+import signal
 import unittest
 
+from wn.errors import WnError
 from wn.keys import (
 	DEFAULT_HOLD_MS,
+	INTERRUPT_SIGNALS,
 	KeyNameError,
 	combo_to_input_events,
 	combos_to_input_steps,
@@ -9,6 +12,7 @@ from wn.keys import (
 	parse_combo,
 	send_input_steps,
 )
+from wn.mouse import click_steps, press_steps
 
 
 class ParseComboTests(unittest.TestCase):
@@ -112,6 +116,18 @@ class RecordingClient:
 		return {}
 
 
+class FailingClient(RecordingClient):
+	def __init__(self, failing_call):
+		super().__init__()
+		self.failing_call = failing_call
+
+	def execute(self, command, arguments=None):
+		super().execute(command, arguments)
+		if len(self.commands) == self.failing_call:
+			raise WnError("call {} failed".format(self.failing_call))
+		return {}
+
+
 class SendInputStepsTests(unittest.TestCase):
 	def test_sends_input_events_and_sleeps_for_hold_and_delay(self):
 		client = RecordingClient()
@@ -128,6 +144,49 @@ class SendInputStepsTests(unittest.TestCase):
 	def test_validates_all_combos_before_any_step(self):
 		with self.assertRaises(KeyNameError):
 			combos_to_input_steps(["a", "bogus"], delay_ms=0)
+
+	def send_and_fail(self, error, steps, client=None, failing_sleep=1):
+		client = client or RecordingClient()
+		sleeps = []
+
+		def sleep(seconds):
+			sleeps.append(seconds)
+			if len(sleeps) == failing_sleep:
+				raise error
+		with self.assertRaises(type(error)):
+			send_input_steps(client, steps, sleep=sleep)
+		return [arguments for _, arguments in client.commands]
+
+	def test_interrupted_hold_releases_the_combo_last_key_first(self):
+		sent = self.send_and_fail(KeyboardInterrupt(), combos_to_input_steps(["win+ctrl+c"], delay_ms=0))
+		self.assertEqual(sent, [press("meta_l", "ctrl", "c"), release("c", "ctrl", "meta_l")])
+
+	def test_interrupted_delay_sends_no_extra_release(self):
+		sent = self.send_and_fail(KeyboardInterrupt(), combos_to_input_steps(["a", "b"], delay_ms=0), failing_sleep=2)
+		self.assertEqual(sent, [press("a"), release("a")])
+
+	def test_interrupted_click_releases_the_button(self):
+		sent = self.send_and_fail(KeyboardInterrupt(), click_steps("right"))
+		self.assertEqual(sent, [arguments for arguments, _ in click_steps("right")])
+
+	def test_failed_release_is_sent_again(self):
+		client = FailingClient(failing_call=2)
+		with self.assertRaisesRegex(WnError, "call 2"):
+			send_input_steps(client, combos_to_input_steps(["shift+a"], delay_ms=0), sleep=lambda seconds: None)
+		self.assertEqual([arguments for _, arguments in client.commands], [press("shift", "a"), release("a", "shift"), release("a", "shift")])
+
+	def test_failed_cleanup_keeps_the_first_error(self):
+		self.send_and_fail(KeyboardInterrupt(), combos_to_input_steps(["a"], delay_ms=0), client=FailingClient(failing_call=2))
+
+	def test_mouse_down_stays_down(self):
+		client = RecordingClient()
+		send_input_steps(client, press_steps("left"), sleep=lambda seconds: None)
+		self.assertEqual([arguments for _, arguments in client.commands], [press_steps("left")[0][0]])
+
+	def test_signal_handlers_are_restored(self):
+		before = [signal.getsignal(number) for number in INTERRUPT_SIGNALS]
+		self.send_and_fail(KeyboardInterrupt(), combos_to_input_steps(["a"], delay_ms=0))
+		self.assertEqual([signal.getsignal(number) for number in INTERRUPT_SIGNALS], before)
 
 
 if __name__ == "__main__":
