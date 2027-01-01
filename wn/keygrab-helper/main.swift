@@ -460,8 +460,9 @@ func printUsage(to stream: UnsafeMutablePointer<FILE>) {
 	Stdin commands, one per line: "grab on", "grab off", "quit". Stdin EOF,
 	SIGINT and SIGTERM all exit cleanly after releasing held keys.
 
-	The tap needs Accessibility permission for the process that creates it.
-	Grant it in System Settings > Privacy & Security > Accessibility.
+	The tap needs permission for the process that creates it. Grant it in
+	System Settings > Privacy & Security > System & App Protection Override.
+	On older macOS versions, the page is named Accessibility.
 	"""
 	fputs(usage + "\n", stream)
 }
@@ -523,8 +524,9 @@ if !grabber.start() {
 	writeStderr("""
 	\(programName): cannot create the keyboard event tap.
 
-	Grant Accessibility permission in System Settings > Privacy & Security >
-	Accessibility to the terminal application you are running this from, and to
+	Grant permission in System Settings > Privacy & Security > System & App
+	Protection Override to the terminal application you are running this from
+	(on older macOS versions, the page is named Accessibility), and to
 	\(CommandLine.arguments[0]) if it appears in the list. Toggle an existing
 	entry off and on again after a rebuild, because the permission follows the
 	signed binary. Input Monitoring also works if your setup grants that instead.

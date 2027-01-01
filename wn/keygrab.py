@@ -35,10 +35,11 @@ EXIT_NO_PERMISSION = 2
 EXIT_USAGE = 64
 
 PERMISSION_INSTRUCTIONS = (
-	"wn-keygrab needs Accessibility permission to read the keyboard. "
-	"Open System Settings > Privacy & Security > Accessibility and turn it on for your terminal application, "
+	"wn-keygrab needs permission to read the keyboard. "
+	"Open System Settings > Privacy & Security > System & App Protection Override and turn it on for your terminal application, "
 	"and for {helper} if it is in the list. After a rebuild of the helper, turn its entry off and on again, "
-	"because the permission follows the signed binary."
+	"because the permission follows the signed binary. "
+	"On older macOS versions, the page is named Accessibility."
 )
 
 
@@ -213,7 +214,7 @@ def _status_message(line, hotkey_name):
 	if line_type == "tap":
 		return "keys may have been lost (event tap {}: {}). Released all held keys.".format(line.get("state"), line.get("reason"))
 	if line_type == "error" and line.get("reason") == "accessibility-permission":
-		return "permission needed: wn-keygrab has no Accessibility permission."
+		return "permission needed: macOS did not let wn-keygrab read the keyboard."
 	return None
 
 

@@ -308,14 +308,14 @@ class RunGrabTests(unittest.TestCase):
 		helper_path, _ = self.make_helper([{"type": "error", "reason": "accessibility-permission"}], exit_code=keygrab.EXIT_NO_PERMISSION)
 		with self.assertRaises(WnError) as context:
 			run_grab(RecordingQMPClient([]), helper_path, TABLE, RELEASE_HOTKEY, False, self.stdout)
-		self.assertIn("Privacy & Security > Accessibility", str(context.exception))
+		self.assertIn("Privacy & Security > System & App Protection Override", str(context.exception))
 		self.assertIn("permission needed", self.stdout.getvalue())
 
 	def test_cleanup_runs_after_helper_exits_with_error(self):
 		helper_path, log_path = self.make_helper([], exit_code=keygrab.EXIT_NO_PERMISSION)
 		with self.assertRaises(WnError) as context:
 			run_grab(RecordingQMPClient([]), helper_path, TABLE, RELEASE_HOTKEY, False, self.stdout)
-		self.assertIn("Privacy & Security > Accessibility", str(context.exception))
+		self.assertIn("Privacy & Security > System & App Protection Override", str(context.exception))
 		self.assertEqual(read_log(log_path), (["--release-hotkey", RELEASE_HOTKEY], [["--cleanup"]]))
 
 	def test_other_helper_failure(self):
